@@ -19,6 +19,9 @@
 #include "PreRTS.h"
 
 #include "GameLogic/ArchipelagoState.h"
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameLogic/APTestFixture.h"
+#endif
 #include "GameLogic/APMoneyOpening.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
@@ -415,7 +418,9 @@ ArchipelagoState::ArchipelagoState( void ) :
 	m_missionStartOptionsEarliestFrame(0),
 	m_missionStartOptionsLatestFrame(0),
 	m_localFallbackUnlockSeed(0x41A7C3u),
-	m_localFallbackConsumedCount(0)
+	m_localFallbackConsumedCount(0),
+	m_upgradeMode("legacy"),
+	m_promotionMode("earned")
 {
 }
 
@@ -3544,6 +3549,25 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 	ArchipelagoProgress::intSet(options, "starterGenerals", optionStarters);
 
 	Bool changed = !current.bound();
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	const bool wasAlreadyBound = current.bound();
+	std::set<AsciiString> previousUnlockedGroups = m_unlockedGroupIds;
+	if (TheUnlockRegistry != NULL)
+	{
+		for (Int gi = 0; gi < TheUnlockRegistry->getGroupCount(); ++gi)
+		{
+			const UnlockGroup* grp = TheUnlockRegistry->getGroupAt(gi);
+			if (grp != NULL && isGroupSatisfied(grp))
+				previousUnlockedGroups.insert(grp->groupName);
+		}
+	}
+	const size_t previousUnlockedUnitsCount = m_unlockedUnits.size();
+	const size_t previousUnlockedBuildingsCount = m_unlockedBuildings.size();
+	const size_t previousPromotionsCount = m_receivedPromotions.size();
+	const size_t previousUpgradesCount = m_receivedUpgrades.size();
+	const size_t previousUnitItemsCount = m_receivedUnitItems.size();
+	const size_t preMergeGeneralsCount = m_unlockedGenerals.size();
+#endif
 	// A genuinely fresh entry-aware profile replaces only registry defaults.
 	// admitIdentity above has already refused any unbound earned progress.
 	if((entryPolicy.enabled() || freshImplicitStarter) && !current.bound()){m_startingGenerals.clear();m_unlockedGenerals.clear();}
@@ -3572,6 +3596,10 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 	// may omit the field; mission/check completions never grant these items.
 	for (std::set<AsciiString>::const_iterator it = medals.begin(); it != medals.end(); ++it)
 		changed |= m_receivedVictoryMedals.insert(*it).second;
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	const size_t preReceiptGeneralsCount = m_unlockedGenerals.size();
+	const size_t preReceiptEntriesCount = m_receivedMissionEntries.size();
+#endif
 	const bool appliedAll = ArchipelagoProgress::applyReceipts(receipts, m_lastAppliedReceivedItemSequence,
 		[this](const std::string& groupId) {
 			const UnlockItemOutcome result = applyUnlockGroupById(groupId.c_str(), "bridge-received-item", FALSE);
@@ -3645,6 +3673,31 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 		reconcileFreeUpgrades();
 		if (TheControlBar)
 			TheControlBar->markUIDirty();
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		if (TheAPTestFixture != NULL && TheAPTestFixture->isActive())
+		{
+			std::vector<AsciiString> newlyUnlocked;
+			for (std::set<AsciiString>::const_iterator git = m_unlockedGroupIds.begin(); git != m_unlockedGroupIds.end(); ++git)
+			{
+				if (previousUnlockedGroups.find(*git) == previousUnlockedGroups.end())
+					newlyUnlocked.push_back(*git);
+			}
+			const bool deliveredUnlock = !newlyUnlocked.empty()
+				|| (m_unlockedUnits.size() > previousUnlockedUnitsCount)
+				|| (m_unlockedBuildings.size() > previousUnlockedBuildingsCount)
+				|| (m_receivedPromotions.size() > previousPromotionsCount)
+				|| (m_receivedUpgrades.size() > previousUpgradesCount)
+				|| (m_receivedUnitItems.size() > previousUnitItemsCount)
+				|| (m_receivedVictoryMedals.size() > previousMedals.size())
+				|| (m_unlockedGenerals.size() > preReceiptGeneralsCount)
+				|| (m_receivedMissionEntries.size() > preReceiptEntriesCount)
+				|| (wasAlreadyBound && m_unlockedGenerals.size() > preMergeGeneralsCount);
+			if (deliveredUnlock)
+			{
+				TheAPTestFixture->onBridgeStateImported(previousWatermark, m_lastAppliedReceivedItemSequence, newlyUnlocked);
+			}
+		}
+#endif
 	}
 	if (changed && logChanges)
 		DEBUG_LOG(("[Archipelago] Imported bridge state from %s", m_bridgeInboundFilePath.str()));
@@ -3741,6 +3794,60 @@ void ArchipelagoState::cancelChallengeMissionSelection( void )
 	m_pendingChallengeSeed.clear();
 	m_pendingChallengeSlot.clear();
 	m_pendingChallengeSourceHash.clear();
+}
+
+void ArchipelagoState::forceBridgePollNow( void )
+{
+	m_bridgePollCountdown = 0;
+	importBridgeState(TRUE);
+}
+
+Bool ArchipelagoState::recordChallengeMissionVictoryIfApplicable( void )
+{
+	const Bool isChallengeCampaign = (TheCampaignManager != NULL && TheCampaignManager->getCurrentCampaign() != NULL)
+		? TheCampaignManager->getCurrentCampaign()->isChallengeCampaign()
+		: FALSE;
+	if (!isChallengeCampaign || TheCampaignManager == NULL || !TheCampaignManager->isVictorious())
+		return FALSE;
+
+	const Mission* mission = TheCampaignManager->getCurrentMission();
+	if (hasVerifiedSlotData())
+	{
+		const ArchipelagoSlotData* slotData = getSlotData();
+		const std::string leaf = APMapNames::leafFromPath(mission ? mission->m_mapName.str() : NULL);
+		const ArchipelagoSlotMap* selectedMap = slotData != NULL
+			? slotData->findMapByLeafName(AsciiString(leaf.c_str())) : NULL;
+		const std::string loadedLeaf = APMapNames::leafFromPath(TheGlobalData ? TheGlobalData->m_mapName.str() : NULL);
+		const ArchipelagoSlotMap* loadedMap = slotData != NULL
+			? slotData->findMapByLeafName(AsciiString(loadedLeaf.c_str())) : NULL;
+		if (selectedMap && selectedMap == loadedMap && slotData->isMissionRuntimeKey(selectedMap->missionRuntimeKey))
+		{
+			return markRuntimeCheckComplete(selectedMap->missionRuntimeKey, AsciiString("mission-victory"));
+		}
+		DEBUG_LOG(("[Archipelago] No selected mission victory key for map %s", leaf.c_str()));
+		return FALSE;
+	}
+	else if (hasSlotDataReference())
+	{
+		DEBUG_LOG(("[Archipelago] Mission victory ignored because slot-data reference is present but not verified"));
+		return FALSE;
+	}
+	else if (mission != NULL)
+	{
+		static const char* const kCanonicalMapKeys[8] = {
+			"air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss"
+		};
+		const std::string fallbackLeaf = APMapNames::leafFromPath(mission->m_mapName.str());
+		for (Int slotIndex = 0; slotIndex < 8; ++slotIndex)
+		{
+			if (APMapNames::matches(kCanonicalMapKeys[slotIndex], fallbackLeaf.c_str()))
+			{
+				markLocationComplete(270000000 + slotIndex);
+				return TRUE;
+			}
+		}
+	}
+	return FALSE;
 }
 
 void ArchipelagoState::exportBridgeState( void ) const

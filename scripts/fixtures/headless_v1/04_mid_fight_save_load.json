@@ -1,0 +1,116 @@
+{
+  "scenarioId": "04_mid_fight_save_load",
+  "description": "Mid-fight GameState save_load verifying CHUNK_UnlockableCheckSpawner (ObjectID, guardPos, baselineMaxHP, clusterId, m_creditedObjectIds) persistence and single check credit.",
+  "map": "GC_TankGeneral",
+  "playerGeneral": "superweapon",
+  "difficulty": "normal",
+  "telemetryIntervalFrames": 5,
+  "maxFrames": 5400,
+  "maxWallClockSeconds": 90,
+  "runnerSetup": {
+    "mode": "seeded",
+    "seedId": "headless-v1-saveload-seed",
+    "slotName": "FixturePlayer",
+    "sessionNonce": "saveload-01",
+    "starterGenerals": [2]
+  },
+  "actions": [
+    {
+      "type": "fast_forward",
+      "frames": 15,
+      "untilSpawnedChecksMin": 6,
+      "maxFrames": 240
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_fight_cash"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaTankOverlord",
+      "owner": "local",
+      "count": 2,
+      "veterancy": 3,
+      "upgrades": ["Upgrade_ChinaUraniumShells"],
+      "tag": "duel_tank",
+      "pos": {
+        "anchorCheckId": "cluster.tank.c02.u01",
+        "dx": -115,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "template": "ChinaTankOverlord",
+      "targetCheckId": "cluster.tank.c02.u01",
+      "bindTargetTag": "overlord_target"
+    },
+    {
+      "type": "fast_forward",
+      "targetTag": "overlord_target",
+      "untilTargetHpBelowPct": 88.0,
+      "maxFrames": 450
+    },
+    {
+      "type": "assert",
+      "label": "target_damaged_mid_fight_before_save",
+      "tagAlive": "overlord_target",
+      "checkNotComplete": "cluster.tank.c02.u01",
+      "spawnedChecksAliveEquals": 6
+    },
+    {
+      "type": "save_load",
+      "filename": "APFixture_MidFight_04.sav",
+      "verifySpawnerSnapshot": true
+    },
+    {
+      "type": "assert",
+      "label": "spawner_snapshot_preserved_across_load",
+      "spawnedCheckSnapshotRestored": true,
+      "spawnedChecksAliveEquals": 6,
+      "tagAlive": "overlord_target",
+      "checkNotComplete": "cluster.tank.c02.u01"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaTankOverlord",
+      "owner": "local",
+      "veterancy": 3,
+      "upgrades": ["Upgrade_ChinaUraniumShells"],
+      "count": 3,
+      "tag": "reinforce_tank",
+      "pos": {
+        "anchorCheckId": "cluster.tank.c02.u01",
+        "dx": -130,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "template": "ChinaTankOverlord",
+      "targetCheckId": "cluster.tank.c02.u01"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": "cluster.tank.c02.u01",
+      "maxFrames": 900
+    },
+    {
+      "type": "command",
+      "verb": "despawn",
+      "template": "ChinaTankOverlord"
+    },
+    {
+      "type": "assert",
+      "label": "post_load_kill_credited_once_with_hard_tier_3000",
+      "checkComplete": "cluster.tank.c02.u01",
+      "outboundHasCheck": "cluster.tank.c02.u01",
+      "cashRef": "pre_fight_cash",
+      "cashDeltaEquals": 3000,
+      "checkKillsEquals": 1,
+      "spawnedChecksAliveEquals": 5
+    }
+  ]
+}

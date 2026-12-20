@@ -76,6 +76,9 @@
 #include "GameLogic/Armor.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/ArchipelagoState.h"
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameLogic/APTestFixture.h"
+#endif
 #include "GameLogic/CaveSystem.h"
 #include "GameLogic/CrateSystem.h"
 #include "GameLogic/Damage.h"
@@ -629,7 +632,8 @@ void GameEngine::init()
 		initSubsystem(TheDeepCRCSanityCheck, "TheDeepCRCSanityCheck", MSGNEW("GameEngineSubystem") DeepCRCSanityCheck, nullptr);
 #endif // DEBUG_CRC
 		initSubsystem(TheGameText, "TheGameText", CreateGameTextInterface(), nullptr);
-		updateWindowTitle();
+		if (!TheGlobalData->m_headless)
+			updateWindowTitle();
 
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
 	GetPrecisionTimer(&endTime64);//////////////////////////////////////////////////////////////////
@@ -820,6 +824,15 @@ void GameEngine::init()
 		// load the initial shell screen
 		//TheShell->push( "Menus/MainMenu.wnd" );
 
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		Bool handledByAPTestFixture = FALSE;
+		if (TheAPTestFixture != nullptr && TheAPTestFixture->isActive())
+		{
+			TheAPTestFixture->onEngineInitialized();
+			handledByAPTestFixture = TheAPTestFixture->prepareInitialMissionLaunch();
+		}
+		if (!handledByAPTestFixture)
+#endif
 		// This allows us to run a map from the command line
 		if (TheGlobalData->m_initialFile.isEmpty() == FALSE)
 		{
@@ -903,11 +916,20 @@ void GameEngine::init()
 void GameEngine::reset()
 {
 
-	WindowLayout *background = TheWindowManager->winCreateLayout("Menus/BlankWindow.wnd");
-	DEBUG_ASSERTCRASH(background,("We Couldn't Load Menus/BlankWindow.wnd"));
-	background->hide(FALSE);
-	background->bringForward();
-	background->getFirstWindow()->winClearStatus(WIN_STATUS_IMAGE);
+	WindowLayout *background = (TheGlobalData && TheGlobalData->m_headless)
+		? nullptr
+		: TheWindowManager->winCreateLayout("Menus/BlankWindow.wnd");
+	if (!TheGlobalData || !TheGlobalData->m_headless)
+	{
+		DEBUG_ASSERTCRASH(background,("We Couldn't Load Menus/BlankWindow.wnd"));
+	}
+	if (background)
+	{
+		background->hide(FALSE);
+		background->bringForward();
+		if (background->getFirstWindow())
+			background->getFirstWindow()->winClearStatus(WIN_STATUS_IMAGE);
+	}
 	Bool deleteNetwork = false;
 	if (TheGameLogic->isInMultiplayerGame())
 		deleteNetwork = true;
@@ -1042,8 +1064,13 @@ void GameEngine::update()
 		}
 
 		const Bool canUpdate = canUpdateGameLogic();
-		const Bool canUpdateLogic = canUpdate && !TheFramePacer->isGameHalted() && !TheFramePacer->isTimeFrozen();
-		const Bool canUpdateScript = canUpdate && !TheFramePacer->isGameHalted();
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		const Bool fixturePaused = (TheAPTestFixture != nullptr && TheAPTestFixture->shouldPauseLogicStep());
+#else
+		const Bool fixturePaused = FALSE;
+#endif
+		const Bool canUpdateLogic = canUpdate && !fixturePaused && !TheFramePacer->isGameHalted() && !TheFramePacer->isTimeFrozen();
+		const Bool canUpdateScript = canUpdate && !fixturePaused && !TheFramePacer->isGameHalted();
 
 		if (canUpdateLogic)
 		{
@@ -1064,6 +1091,13 @@ void GameEngine::update()
 		{
 			TheArchipelagoState->update();
 		}
+
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		if (TheAPTestFixture != nullptr && TheAPTestFixture->isActive())
+		{
+			TheAPTestFixture->onPostFrameTick();
+		}
+#endif
 	}
 }
 

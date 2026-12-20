@@ -94,6 +94,7 @@ $args += "-DFETCHCONTENT_SOURCE_DIR_LZHL=$lzhl"
 $args += $privateCompilerArgs
 if ($candidateContract) { $args += "-DRTS_AP_FOUNDRY_CONTRACT_ROOT=$candidateContract" }
 $args += "-DRTS_AP_SYNTHETIC_CONNECTION_ACCEPTANCE=$(if ($SyntheticConnectionAcceptance) { 'ON' } else { 'OFF' })"
+$args += "-DARCHIPELAGO_ENABLE_TEST_FIXTURE=OFF"
 $sourceLock = Join-Path $output 'player-release-source.json'
 $snapshot = Join-Path $root 'scripts\archipelago_integration_snapshot.py'
 if ($PlayerRelease) {
@@ -152,8 +153,9 @@ if ($PlayerRelease) {
     $releaseCommands = @((Get-Content -LiteralPath $commands -Raw | ConvertFrom-Json) | Where-Object { $_.output -match '(?:^|[/\\])Release[/\\]' })
     if (!(Select-String -LiteralPath $cache -Pattern '^RTS_DEBUG_CHEATS:BOOL=OFF$' -Quiet) -or
         !(Select-String -LiteralPath $cache -Pattern '^RTS_AP_SYNTHETIC_CONNECTION_ACCEPTANCE:BOOL=OFF$' -Quiet) -or
-        !$releaseCommands.Count -or ($releaseCommands.command -match '(?:^|\s)[/-]D(?:RTS_DEBUG|_ALLOW_DEBUG_CHEATS_IN_RELEASE)(?:\s|=|$)')) {
-        throw 'Unable to verify Release commands with debug cheats and synthetic connection acceptance disabled'
+        !(Select-String -LiteralPath $cache -Pattern '^ARCHIPELAGO_ENABLE_TEST_FIXTURE:BOOL=OFF$' -Quiet) -or
+        !$releaseCommands.Count -or ($releaseCommands.command -match '(?:^|\s)[/-]D(?:RTS_DEBUG|_ALLOW_DEBUG_CHEATS_IN_RELEASE|ARCHIPELAGO_ENABLE_TEST_FIXTURE)(?:\s|=|$)')) {
+        throw 'Unable to verify Release commands with debug cheats, synthetic connection acceptance, and test fixture disabled'
     }
     $verifiedInputs = Join-Path $output 'player-release-source-verified.json'
     & $python -B $snapshot @snapshotArgs --verify $sourceLock --out $verifiedInputs

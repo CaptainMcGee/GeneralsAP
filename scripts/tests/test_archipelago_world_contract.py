@@ -97,10 +97,14 @@ def install_archipelago_stubs() -> None:
             def connect(self, region, name, rule=None):
                 self.exits.append((name, region, rule))
 
+        class CollectionState:
+            pass
+
         baseclasses.ItemClassification = ItemClassification
         baseclasses.Item = Item
         baseclasses.Location = Location
         baseclasses.Region = Region
+        baseclasses.CollectionState = CollectionState
         sys.modules["BaseClasses"] = baseclasses
 
     if "Options" not in sys.modules:
@@ -108,11 +112,50 @@ def install_archipelago_stubs() -> None:
 
         class Choice:
             current_key = "default"
+            default = 0
+
+            def __init__(self, value=None):
+                self.value = self.default if value is None else value
+
+            @classmethod
+            def from_text(cls, text: str):
+                return cls()
+
+        class Toggle:
+            default = 0
+
+            def __init__(self, value=None):
+                self.value = self.default if value is None else value
+
+        class DefaultOnToggle(Toggle):
+            default = 1
+
+        class Range:
+            range_start = 0
+            range_end = 0
+            default = 0
+
+            def __init__(self, value=None):
+                self.value = self.default if value is None else value
+
+        class NamedRange(Range):
+            special_range_names: dict[str, int] = {}
+
+        class OptionSet:
+            default: set[str] = set()
+
+            def __init__(self, value=None):
+                self.value = set(self.default) if value is None else set(value)
 
         class PerGameCommonOptions:
             pass
 
         options.Choice = Choice
+        options.Toggle = Toggle
+        options.DefaultOnToggle = DefaultOnToggle
+        options.Range = Range
+        options.NamedRange = NamedRange
+        options.OptionSet = OptionSet
         options.PerGameCommonOptions = PerGameCommonOptions
         sys.modules["Options"] = options
 

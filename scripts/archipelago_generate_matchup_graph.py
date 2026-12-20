@@ -1189,7 +1189,7 @@ def main() -> int:
     out_json.write_text(json.dumps(graph, indent=2, sort_keys=False), encoding="utf-8")
     out_readable.parent.mkdir(parents=True, exist_ok=True)
 
-    with out_csv.open("w", encoding="utf-8", newline="") as f:
+    with out_csv.open("w", encoding="utf-8") as f:
         fields = [
             "attacker_template",
             "attacker_name",

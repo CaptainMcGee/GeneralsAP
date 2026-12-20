@@ -677,7 +677,7 @@ void W3DTerrainVisual::enableWaterGrid( Bool enable )
 {
 
 	//Get default water type
-	m_isWaterGridRenderingEnabled = enable;
+	m_isWaterGridRenderingEnabled = m_waterRenderObject ? enable : FALSE;
 
 	// make the changes in the water render object
 	if( m_waterRenderObject )
@@ -1175,7 +1175,7 @@ void W3DTerrainVisual::xfer( Xfer *xfer )
 	}
 
 	// xfer grid data if enabled
-	if( gridEnabled )
+	if( gridEnabled && m_waterRenderObject )
 		xfer->xferSnapshot( m_waterRenderObject );
 
 /*

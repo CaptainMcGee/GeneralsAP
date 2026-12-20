@@ -1,0 +1,158 @@
+{
+  "scenarioId": "02a_tiered_cash_seeded",
+  "description": "Tiered $500 Easy / $1,000 Medium / $3,000 Hard check-kill cash on verified Seed-Slot-Data.json run with zero duplicate double-pay.",
+  "map": "GC_TankGeneral",
+  "playerGeneral": "superweapon",
+  "difficulty": "normal",
+  "telemetryIntervalFrames": 5,
+  "maxFrames": 5400,
+  "maxWallClockSeconds": 90,
+  "runnerSetup": {
+    "mode": "seeded",
+    "seedId": "headless-v1-cash-seeded",
+    "slotName": "FixturePlayer",
+    "sessionNonce": "cash-seeded-01",
+    "starterGenerals": [2]
+  },
+  "actions": [
+    {
+      "type": "fast_forward",
+      "frames": 15,
+      "untilSpawnedChecksMin": 6,
+      "maxFrames": 240
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_easy_kill"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaTankGattling",
+      "owner": "local",
+      "count": 3,
+      "veterancy": 3,
+      "pos": {
+        "anchorCheckId": "cluster.tank.c00.u02",
+        "dx": -85,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "template": "ChinaTankGattling",
+      "targetCheckId": "cluster.tank.c00.u02"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": "cluster.tank.c00.u02",
+      "maxFrames": 600
+    },
+    {
+      "type": "command",
+      "verb": "despawn",
+      "template": "ChinaTankGattling"
+    },
+    {
+      "type": "assert",
+      "label": "easy_tier_paid_exact_500",
+      "cashRef": "pre_easy_kill",
+      "cashDeltaEquals": 500,
+      "checkComplete": "cluster.tank.c00.u02",
+      "outboundHasCheck": "cluster.tank.c00.u02",
+      "checkKillsEquals": 1
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_medium_kill"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaTankOverlord",
+      "owner": "local",
+      "count": 4,
+      "veterancy": 3,
+      "upgrades": ["Upgrade_ChinaUraniumShells"],
+      "pos": {
+        "anchorCheckId": "cluster.tank.c01.u01",
+        "dx": -115,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "template": "ChinaTankOverlord",
+      "targetCheckId": "cluster.tank.c01.u01"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": "cluster.tank.c01.u01",
+      "maxFrames": 600
+    },
+    {
+      "type": "command",
+      "verb": "despawn",
+      "template": "ChinaTankOverlord"
+    },
+    {
+      "type": "assert",
+      "label": "medium_tier_paid_exact_1000",
+      "cashRef": "pre_medium_kill",
+      "cashDeltaEquals": 1000,
+      "checkComplete": "cluster.tank.c01.u01",
+      "outboundHasCheck": "cluster.tank.c01.u01",
+      "checkKillsEquals": 2
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_hard_kill"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaTankOverlord",
+      "owner": "local",
+      "count": 4,
+      "veterancy": 3,
+      "upgrades": ["Upgrade_ChinaUraniumShells"],
+      "pos": {
+        "anchorCheckId": "cluster.tank.c02.u02",
+        "dx": -115,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "template": "ChinaTankOverlord",
+      "targetCheckId": "cluster.tank.c02.u02"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": "cluster.tank.c02.u02",
+      "maxFrames": 600
+    },
+    {
+      "type": "command",
+      "verb": "despawn",
+      "template": "ChinaTankOverlord"
+    },
+    {
+      "type": "assert",
+      "label": "hard_tier_paid_exact_3000_no_double_pay",
+      "cashRef": "pre_hard_kill",
+      "cashDeltaEquals": 3000,
+      "checkComplete": [
+        "cluster.tank.c00.u02",
+        "cluster.tank.c01.u01",
+        "cluster.tank.c02.u02"
+      ],
+      "outboundHasCheck": [
+        "cluster.tank.c00.u02",
+        "cluster.tank.c01.u01",
+        "cluster.tank.c02.u02"
+      ],
+      "checkKillsEquals": 3
+    }
+  ]
+}

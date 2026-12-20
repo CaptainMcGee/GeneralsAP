@@ -32,6 +32,10 @@
 
 #include "Common/CRCDebug.h"
 #include "GameLogic/ArchipelagoState.h"
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameClient/CampaignManager.h"
+#include "GameLogic/APTestFixture.h"
+#endif
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
@@ -274,6 +278,22 @@ void GameLogic::clearGameData( Bool showScoreScreen, Bool quitInitialFile )
 
 		void FixupScoreScreenMovieWindow( void );
 		FixupScoreScreenMovieWindow();
+	}
+	else if ((!isInShellGame() || !isInGame()) && showScoreScreen && TheGlobalData->m_headless)
+	{
+		// Headless runs skip Menus/ScoreScreen.wnd (GameWindowManagerDummy), so record
+		// canonical Challenge / Boss victory checks here prior to GameEngine::reset().
+		if (TheArchipelagoState != nullptr && !isInReplayGame())
+		{
+			TheArchipelagoState->recordChallengeMissionVictoryIfApplicable();
+		}
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		if (TheAPTestFixture != nullptr && TheAPTestFixture->isActive())
+		{
+			const Bool wasVictorious = (TheCampaignManager != nullptr && TheCampaignManager->isVictorious());
+			TheAPTestFixture->onMissionEnded(wasVictorious);
+		}
+#endif
 	}
 
 	TheGameEngine->reset();
@@ -540,7 +560,17 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		//---------------------------------------------------------------------------------------------
 		case GameMessage::MSG_COMBATDROP_AT_OBJECT:
 		{
+			if (TheArchipelagoState != nullptr && ThePlayerList != nullptr
+				&& thisPlayer == ThePlayerList->getLocalPlayer()
+				&& thisPlayer->getPlayerType() == PLAYER_HUMAN
+				&& !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop"))
+			{
+				break;
+			}
+
 			Object *targetObject = findObjectByID( msg->getArgument( 0 )->objectID );
+			if( targetObject == nullptr )
+				break;
 
 			// issue command for either single object or for selected group
 			if( currentlySelectedGroup )
@@ -566,6 +596,14 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		//---------------------------------------------------------------------------------------------
 		case GameMessage::MSG_COMBATDROP_AT_LOCATION:
 		{
+			if (TheArchipelagoState != nullptr && ThePlayerList != nullptr
+				&& thisPlayer == ThePlayerList->getLocalPlayer()
+				&& thisPlayer->getPlayerType() == PLAYER_HUMAN
+				&& !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop"))
+			{
+				break;
+			}
+
 			Coord3D targetLoc = msg->getArgument( 0 )->location;
 
 			if( currentlySelectedGroup )

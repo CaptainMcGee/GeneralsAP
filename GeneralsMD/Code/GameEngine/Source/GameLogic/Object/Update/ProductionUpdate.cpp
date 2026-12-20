@@ -224,7 +224,10 @@ ProductionUpdate::~ProductionUpdate()
 //-------------------------------------------------------------------------------------------------
 CanMakeType ProductionUpdate::canQueueUpgrade( const UpgradeTemplate *upgrade ) const
 {
-	if (upgrade != nullptr && TheArchipelagoState != nullptr && getObject() != nullptr)
+	if (upgrade == nullptr || getObject() == nullptr)
+		return CANMAKE_NO_PREREQ;
+
+	if (TheArchipelagoState != nullptr)
 	{
 		Player *player = getObject()->getControllingPlayer();
 		const Bool freeChoice = TheArchipelagoState->isFreeUpgradeChoiceAvailable(const_cast<Object*>(getObject()), upgrade);
@@ -232,6 +235,9 @@ CanMakeType ProductionUpdate::canQueueUpgrade( const UpgradeTemplate *upgrade ) 
 		if (!freeChoice && !freeDrone && TheArchipelagoState->isUpgradeBuildBlockedForPlayer(player, upgrade))
 			return CANMAKE_NO_PREREQ;
 	}
+
+	if (!const_cast<Object*>(getObject())->canProduceUpgrade(upgrade))
+		return CANMAKE_NO_PREREQ;
 
 	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
 		return CANMAKE_QUEUE_FULL;

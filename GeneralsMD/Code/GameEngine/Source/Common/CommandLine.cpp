@@ -35,6 +35,9 @@
 #include "GameClient/TerrainVisual.h" // for TERRAIN_LOD_MIN definition
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameLogic/APTestFixture.h"
+#endif
 #include "trim.h"
 
 
@@ -416,8 +419,47 @@ Int parseHeadless(char *args[], int num)
 	TheWritableGlobalData->m_playIntro = FALSE;
 	TheWritableGlobalData->m_afterIntro = TRUE;
 	TheWritableGlobalData->m_playSizzle = FALSE;
+	TheWritableGlobalData->m_shellMapOn = FALSE;
+	TheWritableGlobalData->m_audioOn = false;
+	TheWritableGlobalData->m_speechOn = false;
+	TheWritableGlobalData->m_soundsOn = false;
+	TheWritableGlobalData->m_sounds3DOn = false;
+	TheWritableGlobalData->m_musicOn = false;
+	TheWritableGlobalData->m_videoOn = false;
+	TheWritableGlobalData->m_useFpsLimit = false;
+	TheWritableGlobalData->m_framesPerSecondLimit = 30000;
+
+	// Never collide with desktop Zero Hour or parallel headless workers.
+	if (!rts::ClientInstance::isInitialized())
+	{
+		rts::ClientInstance::setMultiInstance(TRUE);
+		rts::ClientInstance::skipPrimaryInstance();
+	}
 	return 1;
 }
+
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+Int parseAPTestFixture(char *args[], int num)
+{
+	if (num > 1)
+	{
+		APTestFixture::configureFromCommandLine(args[1]);
+		return 2;
+	}
+	APTestFixture::configureFromCommandLine("");
+	return 1;
+}
+
+Int parseAPTestOutputDir(char *args[], int num)
+{
+	if (num > 1)
+	{
+		APTestFixture::configureOutputDirFromCommandLine(args[1]);
+		return 2;
+	}
+	return 1;
+}
+#endif
 
 Int parseReplay(char *args[], int num)
 {
@@ -1062,6 +1104,9 @@ Int parseUserDataDir(char *args[], int num)
 {
 	if ( num > 1 )
 	{
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		APTestFixture::notifyExplicitUserDataDir( args[1] );
+#endif
 		TheWritableGlobalData->setPath_UserData( AsciiString( args[1] ) );
 		return 2;
 	}
@@ -1164,6 +1209,11 @@ static CommandLineParam paramsForStartup[] =
 	// This runs the game without a window, graphics, input and audio. You can combine this with -replay
 	{ "-headless", parseHeadless },
 
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	{ "-apTestFixture", parseAPTestFixture },
+	{ "-apTestOutputDir", parseAPTestOutputDir },
+#endif
+
 	// TheSuperHackers @feature helmutbuhler 13/04/2025
 	// Play back a replay. Pass the filename including .rep afterwards.
 	// You can pass this multiple times to play back multiple replays.
@@ -1194,6 +1244,8 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-noshaders", parseNoShaders },
 	{ "-quickstart", parseQuickStart },
 	{ "-useWaveEditor", parseUseWaveEditor },
+	{ "-noFPSLimit", parseNoFPSLimit },
+	{ "-headless", parseHeadless },
 
 	// TheSuperHackers @feature xezon 03/08/2025 Force full viewport for 'Control Bar Pro' Addons like GenTool did it.
 	{ "-forcefullviewport", parseFullViewport },

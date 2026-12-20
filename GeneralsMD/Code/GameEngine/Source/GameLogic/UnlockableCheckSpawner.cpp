@@ -59,6 +59,9 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/UnlockRegistry.h"
 #include "GameLogic/UnlockableCheckSpawner.h"
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameLogic/APTestFixture.h"
+#endif
 #include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/ArchipelagoSlotData.h"
 #include "GameLogic/APCombatBehavior.h"
@@ -1969,7 +1972,7 @@ void UnlockableCheckSpawner::crc( Xfer * /*xfer*/ )
 // ------------------------------------------------------------------------------------------------
 void UnlockableCheckSpawner::xfer( Xfer *xfer )
 {
-	const XferVersion currentVersion = 1;
+	const XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1997,6 +2000,16 @@ void UnlockableCheckSpawner::xfer( Xfer *xfer )
 			xfer->xferObjectID( &entry.retaliationTargetId );
 			xfer->xferUnsignedInt( &entry.lastLocalPlayerDamageFrame );
 		}
+		if ( version >= 2 )
+		{
+			UnsignedShort creditedCount = static_cast<UnsignedShort>( m_creditedObjectIds.size() );
+			xfer->xferUnsignedShort( &creditedCount );
+			for ( std::set<ObjectID>::const_iterator it = m_creditedObjectIds.begin(); it != m_creditedObjectIds.end(); ++it )
+			{
+				ObjectID id = *it;
+				xfer->xferObjectID( &id );
+			}
+		}
 	}
 	else
 	{
@@ -2021,6 +2034,19 @@ void UnlockableCheckSpawner::xfer( Xfer *xfer )
 			xfer->xferUnsignedInt( &entry.lastLocalPlayerDamageFrame );
 			if ( entry.objectId != INVALID_ID )
 				m_pendingLoadedUnitStates[entry.objectId] = entry;
+		}
+		m_creditedObjectIds.clear();
+		if ( version >= 2 )
+		{
+			UnsignedShort creditedCount = 0;
+			xfer->xferUnsignedShort( &creditedCount );
+			for ( UnsignedShort i = 0; i < creditedCount; ++i )
+			{
+				ObjectID id = INVALID_ID;
+				xfer->xferObjectID( &id );
+				if ( id != INVALID_ID )
+					m_creditedObjectIds.insert( id );
+			}
 		}
 	}
 }
@@ -3403,8 +3429,11 @@ Bool UnlockableCheckSpawner::isArtillerySupportTemplate( const AsciiString& cano
 // ------------------------------------------------------------------------------------------------
 void UnlockableCheckSpawner::prepareCampTeams( const MapConfig& config, Bool loadingSaveGame )
 {
-	// Legacy demo configurations keep their existing creation path.
-	if ( !config.usesSlotData || !TheAPCampSetup->ready() )
+	// Legacy and v2 slot-data configurations keep their existing creation path on new games,
+	// while saved-game loads must prepare configured cluster TeamPrototypes before TeamFactory::xfer.
+	if ( config.clusterIds.empty() )
+		return;
+	if ( !loadingSaveGame && ( !config.usesSlotData || !TheAPCampSetup->ready() ) )
 		return;
 	Team* ownerTeam = getEnemyTeam( config );
 	if ( !ownerTeam )
@@ -3508,6 +3537,7 @@ void UnlockableCheckSpawner::clearTrackingWithoutDestroy()
 {
 	m_spawnedUnits.clear();
 	m_pendingLoadedUnitStates.clear();
+	m_creditedObjectIds.clear();
 	m_clusterAlertUntilFrames.clear();
 	m_clusterAlertThreatPositions.clear();
 	m_clusterRetaliationTargetIds.clear();
@@ -4388,18 +4418,41 @@ void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Boo
 	if ( std::find( m_currentMapAllCheckIds.begin(), m_currentMapAllCheckIds.end(), checkId ) == m_currentMapAllCheckIds.end() )
 		return;
 
-	const Int tierCashPayout = ArchipelagoState::getCheckKillCashPayoutForTier( getCampTier( victim ) );
+	// Guard per-ObjectID check credit so scoreTheKill + onDie on the same death (or destroying
+	// an already pilot-sniped/Neutron-neutralized vehicle hulk) never double-pays or double-toasts.
+	if ( victim->getID() != INVALID_ID && !m_creditedObjectIds.insert( victim->getID() ).second )
+	{
+		DEBUG_LOG( ( "[Archipelago] Ignored duplicate kill callback for already-credited object %d (%s)",
+			(Int)victim->getID(), checkId.str() ) );
+		return;
+	}
+
+	const AsciiString campTier = getCampTier( victim );
+	const Int tierCashPayout = ArchipelagoState::getCheckKillCashPayoutForTier( campTier );
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	Player* localPlayerForCash = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+	const UnsignedInt cashBefore = ( localPlayerForCash && localPlayerForCash->getMoney() )
+		? localPlayerForCash->getMoney()->countMoney() : 0u;
+#endif
 
 	if ( !isNewCheck )
 	{
 		m_unlockedCheckIds.insert( checkId );
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		Int awardedCash = 0;
+#endif
 		if ( !m_currentMapUsesSlotData && m_repeatLocalRewardsForCompletedChecks && TheArchipelagoState )
 		{
 			AsciiString rewardGroupId = getAssignedRewardGroupIdForCheck( checkId );
 			ArchipelagoState::UnlockItemOutcome replayOutcome = TheArchipelagoState->replayConfiguredCheckReward( checkId, rewardGroupId, TRUE, tierCashPayout );
 			Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
 			if ( localPlayer && replayOutcome.cashAward > 0 )
+			{
 				localPlayer->getMoney()->deposit( replayOutcome.cashAward );
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+				awardedCash = replayOutcome.cashAward;
+#endif
+			}
 			DEBUG_LOG( ( "[Archipelago] Replayed duplicate check reward for %s cash=%d group=%s",
 				checkId.str(),
 				replayOutcome.cashAward,
@@ -4409,6 +4462,14 @@ void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Boo
 		{
 			DEBUG_LOG( ( "[Archipelago] Ignored duplicate check completion for %s", checkId.str() ) );
 		}
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		if ( TheAPTestFixture != NULL && TheAPTestFixture->isActive() )
+		{
+			const UnsignedInt cashAfter = ( localPlayerForCash && localPlayerForCash->getMoney() )
+				? localPlayerForCash->getMoney()->countMoney() : cashBefore;
+			TheAPTestFixture->onCheckKilled( victim, checkId, campTier, awardedCash, cashBefore, cashAfter, FALSE, m_currentMapUsesSlotData );
+		}
+#endif
 		return;
 	}
 
@@ -4420,8 +4481,16 @@ void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Boo
 	if ( m_currentMapUsesSlotData )
 	{
 		Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		Int awardedCash = 0;
+#endif
 		if ( localPlayer && tierCashPayout > 0 )
+		{
 			localPlayer->getMoney()->deposit( tierCashPayout );
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+			awardedCash = tierCashPayout;
+#endif
+		}
 		if ( TheInGameUI && tierCashPayout > 0 )
 		{
 			UnicodeString msg;
@@ -4431,7 +4500,15 @@ void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Boo
 		DEBUG_LOG( ( "[Archipelago] Seeded check %s recorded (cash=%d, tier=%s); AP bridge handles item reward",
 			checkId.str(),
 			tierCashPayout,
-			getCampTier( victim ).str() ) );
+			campTier.str() ) );
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		if ( TheAPTestFixture != NULL && TheAPTestFixture->isActive() )
+		{
+			const UnsignedInt cashAfter = ( localPlayer && localPlayer->getMoney() )
+				? localPlayer->getMoney()->countMoney() : cashBefore;
+			TheAPTestFixture->onCheckKilled( victim, checkId, campTier, awardedCash, cashBefore, cashAfter, TRUE, TRUE );
+		}
+#endif
 		return;
 	}
 
@@ -4444,6 +4521,15 @@ void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Boo
 	Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
 	if ( localPlayer && outcome.cashAward > 0 )
 		localPlayer->getMoney()->deposit( outcome.cashAward );
+
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	if ( TheAPTestFixture != NULL && TheAPTestFixture->isActive() )
+	{
+		const UnsignedInt cashAfter = ( localPlayer && localPlayer->getMoney() )
+			? localPlayer->getMoney()->countMoney() : cashBefore;
+		TheAPTestFixture->onCheckKilled( victim, checkId, campTier, outcome.cashAward, cashBefore, cashAfter, TRUE, FALSE );
+	}
+#endif
 
 	DEBUG_LOG( ( "[Archipelago] Reward for check %s result=%d cash=%d group=%s configured=%d",
 		checkId.str(),
@@ -4492,6 +4578,7 @@ void UnlockableCheckSpawner::clearSpawnedUnitsOnly( void )
 	}
 
 	m_spawnedUnits.clear();
+	m_creditedObjectIds.clear();
 	m_clusterAlertUntilFrames.clear();
 	m_clusterAlertThreatPositions.clear();
 	m_clusterRetaliationTargetIds.clear();

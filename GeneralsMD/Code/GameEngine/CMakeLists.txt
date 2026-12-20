@@ -1166,6 +1166,13 @@ else()
 endif()
 
 
+if(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+    list(APPEND GAMEENGINE_SRC
+        Include/GameLogic/APTestFixture.h
+        Source/GameLogic/APTestFixture.cpp
+    )
+endif()
+
 add_library(z_gameengine STATIC)
 
 set(RTS_AP_FOUNDRY_CONTRACT_ROOT "" CACHE PATH "Isolated generated Foundry candidate contract root")

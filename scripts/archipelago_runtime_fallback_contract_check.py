@@ -100,7 +100,7 @@ def _assert_runtime_source_contract() -> list[str]:
     )
     _assert_contains(
         spawner_cpp,
-        "Seeded check %s recorded; AP bridge handles reward",
+        "[Archipelago] Seeded check %s recorded (cash=%d, tier=%s); AP bridge handles item reward",
         "seeded mode skips local fallback rewards",
         passed,
     )

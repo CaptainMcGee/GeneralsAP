@@ -6423,13 +6423,35 @@ Bool Object::canProduceUpgrade( const UpgradeTemplate *upgrade )
 	// TheControlBar belongs to the client, we shouldn't depend on that to check this.
 
 	// We need to have the button to make the upgrade.  CommandSets are a weird Logic/Client hybrid.
-	const CommandSet *set = TheControlBar->findCommandSet(getCommandSetString());
+	const CommandSet *set = TheControlBar ? TheControlBar->findCommandSet(getCommandSetString()) : nullptr;
+	if( set == nullptr )
+		return FALSE;
+
+	Player *player = getControllingPlayer();
+	const Bool enforceButtonSciences = (player != nullptr && player->getPlayerType() == PLAYER_HUMAN);
 
 	for( Int buttonIndex = 0; buttonIndex < MAX_COMMANDS_PER_SET; buttonIndex++ )
 	{
 		const CommandButton *button = set->getCommandButton(buttonIndex);
 		if( button  &&  button->getUpgradeTemplate()  &&  (button->getUpgradeTemplate() == upgrade) )
+		{
+			if( enforceButtonSciences )
+			{
+				Bool hasRequiredSciences = TRUE;
+				for( size_t i = 0; i < button->getScienceVec().size(); ++i )
+				{
+					const ScienceType st = button->getScienceVec()[ i ];
+					if( st != SCIENCE_INVALID && !player->hasScience( st ) )
+					{
+						hasRequiredSciences = FALSE;
+						break;
+					}
+				}
+				if( !hasRequiredSciences )
+					continue;
+			}
 			return TRUE; // getUpgradeTemplate only returns something if it is actually an upgrade
+		}
 	}
 
 	return FALSE;// Cheatin' punk.

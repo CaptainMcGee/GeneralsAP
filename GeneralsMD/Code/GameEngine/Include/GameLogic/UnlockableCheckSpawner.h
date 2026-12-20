@@ -177,6 +177,10 @@ public:
 	 *  Used by isAllowedToRespondToAiCommands to distinguish spawner commands from map scripts. */
 	Bool isSpawnerCommandInProgress() const { return m_spawnerCommandInProgress; }
 
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	friend class APTestFixture;
+#endif
+
 private:
 	enum ProtectionMatchKind
 	{
@@ -531,6 +535,7 @@ private:
 	Bool m_spawnerCommandInProgress;  ///< TRUE while the spawner is issuing its own CMD_FROM_SCRIPT commands.
 	std::vector<SpawnedUnitRuntimeEntry> m_spawnedUnits;
 	std::map<ObjectID, SpawnedUnitRuntimeEntry> m_pendingLoadedUnitStates;  ///< Snapshot-restored per-ObjectID entries awaiting finishSaveGameLoad().
+	std::set<ObjectID> m_creditedObjectIds;  ///< Per-mission ObjectIDs already credited in onArchipelagoCheckKilled (prevents scoreTheKill+onDie / hulk double-pay).
 	Real m_currentMapDamageOutputScalar;  ///< Damage output scalar for current map's spawned units
 	Real m_currentMapDefendRadius;  ///< Defend radius for current map (0 = no pull-back when idle)
 	Real m_currentMapMaxChaseRadius;  ///< Max chase radius - always pull back when outside (0 = no limit)

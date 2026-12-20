@@ -478,6 +478,9 @@ inline Bool isResolutionSupported(const ResolutionDescClass &res)
 /*Return number of screen modes supported by the current device*/
 Int W3DDisplay::getDisplayModeCount()
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+		return 0;
+
 	const RenderDeviceDescClass &devDesc=WW3D::Get_Render_Device_Desc(0);
 	const DynamicVectorClass <ResolutionDescClass> &resolutions=devDesc.Enumerate_Resolutions();
 
@@ -509,6 +512,9 @@ Int W3DDisplay::getDisplayModeCount()
 
 void W3DDisplay::getDisplayModeDescription(Int modeIndex, Int *xres, Int *yres, Int *bitDepth)
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+		return;
+
 	Int numResolutions=0;
 	const RenderDeviceDescClass &devDesc=WW3D::Get_Render_Device_Desc(0);
 	const DynamicVectorClass <ResolutionDescClass> &resolutions=devDesc.Enumerate_Resolutions();
@@ -532,7 +538,7 @@ void W3DDisplay::getDisplayModeDescription(Int modeIndex, Int *xres, Int *yres, 
 
 void W3DDisplay::setGamma(Real gamma, Real bright, Real contrast, Bool calibrate)
 {
-	if (m_windowed)
+	if (m_windowed || (TheGlobalData && TheGlobalData->m_headless))
 		return;	//we don't allow gamma to change in window because it would affect desktop.
 
 	DX8Wrapper::Set_Gamma(gamma,bright,contrast,calibrate, false);
@@ -542,6 +548,12 @@ void W3DDisplay::setGamma(Real gamma, Real bright, Real contrast, Bool calibrate
 //=============================================================================
 Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed )
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+	{
+		Display::setDisplayMode(xres, yres, bitdepth, windowed);
+		return TRUE;
+	}
+
 	if (WW3D_ERROR_OK == WW3D::Set_Device_Resolution(xres,yres,bitdepth,windowed,true))
 	{
 		Render2DClass::Set_Screen_Resolution(RectClass(0, 0, xres, yres));
@@ -566,7 +578,8 @@ void W3DDisplay::setWidth( UnsignedInt width )
 
 	// our 2D renderer will use mapping coords to make (0,0) the upper left
 	// of the screen with (width,height) at the lower right
-	m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
+	if (m_2DRender)
+		m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
 
 }
 
@@ -581,7 +594,8 @@ void W3DDisplay::setHeight( UnsignedInt height )
 
 	// our 2D renderer will use mapping coords to make (0,0) the upper left
 	// of the screen with (width,height) at the lower right
-	m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
+	if (m_2DRender)
+		m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
 
 }
 
@@ -1550,6 +1564,9 @@ void W3DDisplay::drawCurrentDebugDisplay()
 //=============================================================================
 void W3DDisplay::calculateTerrainLOD()
 {
+	if ((TheGlobalData && TheGlobalData->m_headless) || m_3DScene == nullptr)
+		return;
+
 	const Int NUM_SAMPLES=20;
 	const Int NUM_TO_DISCARD=5;
 
@@ -2146,6 +2163,8 @@ void W3DDisplay::drawLine( Int startX, Int startY,
 													 Real lineWidth,
 													 UnsignedInt lineColor )
 {
+	if (!m_2DRender)
+		return;
 
 	/// @todo we need to consider the efficiency of the 2D renderer
 	m_2DRender->Reset();
@@ -2164,6 +2183,8 @@ void W3DDisplay::drawLine( Int startX, Int startY,
 													 Real lineWidth,
 													 UnsignedInt lineColor1,UnsignedInt lineColor2 )
 {
+	if (!m_2DRender)
+		return;
 
 	/// @todo we need to consider the efficiency of the 2D renderer
 	m_2DRender->Reset();
@@ -2180,6 +2201,8 @@ void W3DDisplay::drawLine( Int startX, Int startY,
 void W3DDisplay::drawOpenRect( Int startX, Int startY, Int width, Int height,
 															 Real lineWidth, UnsignedInt lineColor )
 {
+	if (!m_2DRender)
+		return;
 
 	if (m_isClippedEnabled)
 	{
@@ -2232,6 +2255,8 @@ void W3DDisplay::drawOpenRect( Int startX, Int startY, Int width, Int height,
 void W3DDisplay::drawFillRect( Int startX, Int startY, Int width, Int height,
 															 UnsignedInt color )
 {
+	if (!m_2DRender)
+		return;
 
 	/// @todo we need to consider the efficiency of the 2D renderer
 	m_2DRender->Reset();
@@ -2248,7 +2273,7 @@ void W3DDisplay::drawFillRect( Int startX, Int startY, Int width, Int height,
 void W3DDisplay::drawRectClock(Int startX, Int startY, Int width, Int height, Int percent, UnsignedInt color)
 {
 	// sanity
-	if(percent < 1 || percent > 100)
+	if(!m_2DRender || percent < 1 || percent > 100)
 		return;
 
 	m_2DRender->Reset();
@@ -2412,7 +2437,7 @@ void W3DDisplay::drawRectClock(Int startX, Int startY, Int width, Int height, In
 void W3DDisplay::drawRemainingRectClock(Int startX, Int startY, Int width, Int height, Int percent, UnsignedInt color)
 {
 	// sanity
-	if( percent < 0 || percent > 99 )
+	if( !m_2DRender || percent < 0 || percent > 99 )
 		return;
 
 	m_2DRender->Reset();
@@ -2590,7 +2615,7 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 {
 
 	// sanity
-	if( image == nullptr )
+	if( image == nullptr || !m_2DRender )
 		return;
 
 	// !!
@@ -2761,6 +2786,9 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 
 VideoBuffer*	W3DDisplay::createVideoBuffer()
 {
+	if ((TheGlobalData && TheGlobalData->m_headless) || DX8Wrapper::Get_Current_Caps() == nullptr)
+		return nullptr;
+
 	VideoBuffer::Type format = VideoBuffer::TYPE_UNKNOWN;
 
 	/// @todo query video player for supported formats - we assume bink formats here
@@ -2851,6 +2879,9 @@ void W3DDisplay::drawScaledVideoBuffer( VideoBuffer *buffer, VideoStreamInterfac
 
 void W3DDisplay::drawVideoBuffer( VideoBuffer *buffer, Int startX, Int startY, Int endX, Int endY )
 {
+	if (!m_2DRender || !buffer)
+		return;
+
 	W3DVideoBuffer *vbuffer = (W3DVideoBuffer*) buffer;
 
 	m_2DRender->Reset();
@@ -2994,6 +3025,9 @@ static void CreateBMPFile(LPTSTR pszFile, char *image, Int width, Int height)
 ///Save Screen Capture to a file
 void W3DDisplay::takeScreenShot()
 {
+	if ((TheGlobalData && TheGlobalData->m_headless) || DX8Wrapper::_Get_D3D_Device8() == nullptr)
+		return;
+
 	char leafname[256];
 	char pathname[1024];
 
@@ -3132,6 +3166,9 @@ void W3DDisplay::takeScreenShot()
 /** Start/Stop capturing an AVI movie*/
 void W3DDisplay::toggleMovieCapture()
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+		return;
+
 	WW3D::Toggle_Movie_Capture("Movie",30);
 }
 

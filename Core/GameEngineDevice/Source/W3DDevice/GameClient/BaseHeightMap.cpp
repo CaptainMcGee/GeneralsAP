@@ -2989,8 +2989,31 @@ void BaseHeightMapRenderObjClass::xfer( Xfer *xfer )
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
-	xfer->xferSnapshot( m_treeBuffer );
-	xfer->xferSnapshot( m_propBuffer );
+	if (m_treeBuffer)
+	{
+		xfer->xferSnapshot( m_treeBuffer );
+	}
+	else
+	{
+#if RETAIL_COMPATIBLE_XFER_SAVE
+		XferVersion treeVersion = 1;
+#else
+		XferVersion treeVersion = 2;
+#endif
+		xfer->xferVersion( &treeVersion, treeVersion );
+		Int zeroTrees = 0;
+		xfer->xferInt( &zeroTrees );
+	}
+
+	if (m_propBuffer)
+	{
+		xfer->xferSnapshot( m_propBuffer );
+	}
+	else
+	{
+		XferVersion propVersion = 1;
+		xfer->xferVersion( &propVersion, propVersion );
+	}
 
 
 }

@@ -779,6 +779,10 @@ public:
 
 	Bool hasAnyShortcutSelection() const;
 
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	friend class APTestFixture;
+#endif
+
 protected:
 	void updateRadarAttackGlow ();
 

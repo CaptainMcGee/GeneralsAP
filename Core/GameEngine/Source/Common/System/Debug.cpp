@@ -174,6 +174,12 @@ inline HWND getThreadHWND()
 
 int MessageBoxWrapper( LPCSTR lpText, LPCSTR lpCaption, UINT uType )
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+	{
+		fprintf(stderr, "[Headless MessageBox suppressed] %s: %s\n", lpCaption ? lpCaption : "", lpText ? lpText : "");
+		fflush(stderr);
+		return IDIGNORE;
+	}
 	HWND threadHWND = getThreadHWND();
 	return ::MessageBox(threadHWND, lpText, lpCaption, uType);
 }
@@ -800,6 +806,13 @@ void ReleaseCrash(const char *reason)
 		theReleaseCrashLogFile = nullptr;
 	}
 
+	if (TheGlobalData && TheGlobalData->m_headless)
+	{
+		fprintf(stderr, "[Headless ReleaseCrash] %s\n", reason ? reason : "unknown");
+		fflush(stderr);
+		_exit(1);
+	}
+
 	if (!DX8Wrapper_IsWindowed) {
 		if (ApplicationHWnd) {
 			ShowWindow(ApplicationHWnd, SW_HIDE);
@@ -842,26 +855,34 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 
 	/// do additional reporting on the crash, if possible
 
-	if (!DX8Wrapper_IsWindowed) {
-		if (ApplicationHWnd) {
-			ShowWindow(ApplicationHWnd, SW_HIDE);
-		}
-	}
-
-	if (TheSystemIsUnicode)
+	if (!TheGlobalData || !TheGlobalData->m_headless)
 	{
-		::MessageBoxW(nullptr, mesg.str(), prompt.str(), MB_OK|MB_SYSTEMMODAL|MB_ICONERROR);
+		if (!DX8Wrapper_IsWindowed) {
+			if (ApplicationHWnd) {
+				ShowWindow(ApplicationHWnd, SW_HIDE);
+			}
+		}
+
+		if (TheSystemIsUnicode)
+		{
+			::MessageBoxW(nullptr, mesg.str(), prompt.str(), MB_OK|MB_SYSTEMMODAL|MB_ICONERROR);
+		}
+		else
+		{
+			// However, if we're using the default version of the message box, we need to
+			// translate the string into an AsciiString
+			AsciiString promptA, mesgA;
+			promptA.translate(prompt);
+			mesgA.translate(mesg);
+			//Make sure main window is not TOP_MOST
+			::SetWindowPos(ApplicationHWnd, HWND_NOTOPMOST, 0, 0, 0, 0,SWP_NOSIZE |SWP_NOMOVE);
+			::MessageBoxA(nullptr, mesgA.str(), promptA.str(), MB_OK|MB_TASKMODAL|MB_ICONERROR);
+		}
 	}
 	else
 	{
-		// However, if we're using the default version of the message box, we need to
-		// translate the string into an AsciiString
-		AsciiString promptA, mesgA;
-		promptA.translate(prompt);
-		mesgA.translate(mesg);
-		//Make sure main window is not TOP_MOST
-		::SetWindowPos(ApplicationHWnd, HWND_NOTOPMOST, 0, 0, 0, 0,SWP_NOSIZE |SWP_NOMOVE);
-		::MessageBoxA(nullptr, mesgA.str(), promptA.str(), MB_OK|MB_TASKMODAL|MB_ICONERROR);
+		fprintf(stderr, "[Headless ReleaseCrashLocalized] %ls: %ls\n", prompt.str(), mesg.str());
+		fflush(stderr);
 	}
 
 	char prevbuf[ _MAX_PATH ];

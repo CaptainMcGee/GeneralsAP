@@ -1487,6 +1487,14 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			// sanity
 			DEBUG_ASSERTCRASH( command->getSpecialPowerTemplate() != nullptr,
 												 ("The special power in the command '%s' is null", command->getName().str()) );
+			if( const SpecialPowerTemplate *spTmpl = command->getSpecialPowerTemplate() )
+			{
+				const ScienceType reqScience = spTmpl->getRequiredScience();
+				if( reqScience != SCIENCE_INVALID && (player == nullptr || player->hasScience( reqScience ) == FALSE) )
+				{
+					return COMMAND_HIDDEN;
+				}
+			}
 			// get special power module from the object to execute it
 			SpecialPowerModuleInterface *mod = obj->getSpecialPowerModule( command->getSpecialPowerTemplate() );
 

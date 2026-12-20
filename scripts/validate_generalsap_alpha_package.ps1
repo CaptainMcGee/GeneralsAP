@@ -489,6 +489,12 @@ function Assert-ExpectedAlphaPackage {
         Assert-FileExists -Root $PackageRoot -RelativePath $relativePath
     }
 
+    $packagedExePath = Join-PackagePath -Root $PackageRoot -RelativePath "payload/Game/generalszh.exe"
+    $packagedExeLatin1 = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($packagedExePath))
+    if ($packagedExeLatin1.Contains("-apTestFixture") -or $packagedExeLatin1.Contains("[APTestFixture")) {
+        throw "Packaged payload/Game/generalszh.exe contains test-fixture code (ARCHIPELAGO_ENABLE_TEST_FIXTURE must be OFF for release/alpha packages)."
+    }
+
     $payload = Get-JsonPropertyValue -Object $Manifest -Name "payload"
     $contentBound = (Get-JsonPropertyValue -Object $Manifest -Name "contentBoundInspection") -eq $true
     if ((Get-JsonPropertyValue -Object $Manifest -Name 'playerSetup') -eq $true -and -not $contentBound) {
@@ -840,7 +846,12 @@ try {
         Assert-SafeZipEntries -ZipPath $ZipPath
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("GeneralsAP-PackageValidation-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
-        Expand-Archive -LiteralPath $ZipPath -DestinationPath $tempRoot -Force
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            Expand-Archive -LiteralPath $ZipPath -DestinationPath $tempRoot -Force
+        }
+        else {
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $tempRoot)
+        }
         $extractedPackageRoot = Get-ExtractedPackageRoot -ExtractRoot $tempRoot
         Assert-NoExtractedEntriesOutsidePackageRoot -ExtractRoot $tempRoot -PackageRoot $extractedPackageRoot
         Assert-PackageRoot -PackageRoot $extractedPackageRoot -RepoRoot $resolvedRepoRoot

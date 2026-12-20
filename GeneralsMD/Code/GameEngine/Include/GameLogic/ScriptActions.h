@@ -68,6 +68,9 @@ extern ScriptActionsInterface *TheScriptActions;   ///< singleton definition
 //-----------------------------------------------------------------------------
 class ScriptActions : public ScriptActionsInterface
 {
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	friend class APTestFixture;
+#endif
 
 public:
 	ScriptActions();

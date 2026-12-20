@@ -161,6 +161,8 @@ public:
 	Bool grantCheckForKill( const AsciiString& checkId, const AsciiString& victimTemplateName, Bool isSpawnedUnitKill = FALSE );
 	Bool isCheckComplete( const AsciiString& checkId ) const;
 	Bool markRuntimeCheckComplete( const AsciiString& checkId, const AsciiString& sourceTag );
+	Bool recordChallengeMissionVictoryIfApplicable( void );
+	void forceBridgePollNow( void );
 
 	Bool hasSlotDataReference( void ) const { return m_slotDataReferencePresent; }
 	Bool hasAPSessionContext( void ) const

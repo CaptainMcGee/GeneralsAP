@@ -765,11 +765,11 @@ def test_runtime_natural_completion_callbacks_use_selected_runtime_keys() -> Non
         victory_block,
         "TheCampaignManager->isVictorious()",
         "hasVerifiedSlotData()",
-        "getMissionRuntimeKeyForGeneralIndex( generalIndex )",
-        'markRuntimeCheckComplete( missionRuntimeKey, AsciiString( "mission-victory" ) )',
+        "findMapByLeafName",
+        'markRuntimeCheckComplete(selectedMap->missionRuntimeKey, AsciiString("mission-victory"))',
         "hasSlotDataReference()",
         "Mission victory ignored because slot-data reference is present but not verified",
-        "markLocationComplete(locationId)",
+        "markLocationComplete(270000000 + mapSlot)",
     )
 
     kill_header = source_slice(
@@ -873,7 +873,8 @@ def test_runtime_future_location_state_scaffold() -> None:
     assert 'ArchipelagoProgress::jsonText(*doc.get("capturedBuildingState"))' in source
     assert 'ArchipelagoProgress::jsonText(*doc.get("supplyPileState"))' in source
     assert "writeFutureLocationStateArrays(file, m_capturedBuildingStateJson, m_supplyPileStateJson, TRUE)" in source
-    assert 'file << "  \\"version\\": 5,\\n";' in source
+    assert 'file << "  \\"version\\": " <<' in source
+    assert ':5) << ",\\n";' in source
     assert 'file << "  \\"stateVersion\\": 5,\\n";' in source
     assert "markCapturedBuilding" not in source
     assert "markSupplyPile" not in source
