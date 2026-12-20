@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import sys
 from pathlib import Path
@@ -33,24 +34,39 @@ def run_path(path: Path, *args: str, python: Path | None = None) -> int:
     return result.returncode
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run Archipelago generation and validation checks")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Read-only verification mode: skip regenerating tracked files under Data/ and run validators/tests only.",
+    )
+    parsed = parser.parse_args(argv)
 
-def main() -> int:
-    steps = [
+    generation_steps = [
         ("=== Building localized in-game name map ===", SCRIPTS / "archipelago_build_localized_name_map.py", []),
         ("=== Building template name map ===", SCRIPTS / "archipelago_build_template_name_map.py", []),
         ("=== Generating Archipelago.ini from config ===", SCRIPTS / "archipelago_generate_ini.py", []),
         ("=== Generating challenge unit protection INI ===", SCRIPTS / "archipelago_generate_challenge_unit_protection.py", []),
+    ]
+    validation_steps = [
         ("=== Validating Archipelago.ini templates ===", SCRIPTS / "archipelago_validate_ini.py", []),
         ("=== Validating future location catalog ===", SCRIPTS / "archipelago_location_catalog_validate.py", []),
         ("=== Validating future logic contracts ===", SCRIPTS / "archipelago_logic_contract_validate.py", []),
         ("=== Reporting item/location capacity ===", SCRIPTS / "archipelago_item_location_capacity_report.py", []),
+    ]
+    matchup_step = [
         ("=== Generating matchup graph ===", SCRIPTS / "archipelago_generate_matchup_graph.py", []),
+    ]
+    test_steps = [
         ("=== Running Archipelago audit ===", SCRIPTS / "archipelago_audit_groups.py", []),
         ("=== Running Archipelago sanity tests ===", TESTS, []),
         ("=== Running WND workbench sanity tests ===", WND_TESTS, []),
         ("=== Running AP world contract tests ===", WORLD_TESTS, []),
         ("=== Running optional real AP generation smoke ===", OPTIONAL_AP_SMOKE, []),
     ]
+
+    steps = validation_steps + test_steps if parsed.check else generation_steps + validation_steps + matchup_step + test_steps
     for heading, path, args in steps:
         print(heading, flush=True)
         python = ap_smoke_python() if path == OPTIONAL_AP_SMOKE else None

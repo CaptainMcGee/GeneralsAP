@@ -440,24 +440,30 @@ Bool UnlockRegistry::isAlwaysUnlockedTemplate( const AsciiString &templateName )
 
 static Int parseGeneralSetting(const std::string &value)
 {
-	std::string v = value;
+	std::string v = trimString(value);
 	for (size_t i = 0; i < v.size(); ++i)
 		v[i] = (char)tolower((unsigned char)v[i]);
 	if (v == "random" || v.empty())
 		return -1;
-	Int idx = static_cast<Int>(atoi(value.c_str()));
-	if (idx >= 0 && idx <= 8)
-		return idx;
-	/* Support general names for manual INI editing: USA 0-2, China 3-5, GLA 6-8 */
-	if (v == "air force" || v == "airforce") return 0;
+	// Parse numeric general index only when the entire string is a valid integer (HIGH-07).
+	char *endPtr = NULL;
+	long parsed = strtol(v.c_str(), &endPtr, 10);
+	if (endPtr != v.c_str() && *endPtr == '\0')
+	{
+		if (parsed >= 0 && parsed <= 8)
+			return static_cast<Int>(parsed);
+		return -1;
+	}
+	/* Match ArchipelagoState::GeneralIndex: USA 0-2, China 3-5 (Tank=3, Infantry=4, Nuke=5), GLA 6-8 (Toxin=6, Demo=7, Stealth=8) */
+	if (v == "air force" || v == "airforce" || v == "air") return 0;
 	if (v == "laser") return 1;
-	if (v == "super weapon" || v == "superweapon") return 2;
-	if (v == "infantry") return 3;
-	if (v == "tank") return 4;
+	if (v == "super weapon" || v == "superweapon" || v == "super") return 2;
+	if (v == "tank") return 3;
+	if (v == "infantry") return 4;
 	if (v == "nuke" || v == "nuclear") return 5;
-	if (v == "demo" || v == "demolition") return 6;
-	if (v == "stealth") return 7;
-	if (v == "toxin" || v == "chemical") return 8;
+	if (v == "toxin" || v == "chemical") return 6;
+	if (v == "demo" || v == "demolition") return 7;
+	if (v == "stealth") return 8;
 	return -1;
 }
 
@@ -544,7 +550,7 @@ void UnlockRegistry::loadFromContent( const std::string &content )
 				std::string value = trimString(line.substr(eq + 1));
 				std::vector<AsciiString> tokens;
 				parseTemplateTokens(value, tokens);
-				if (key == "Units")
+				if (key == "Units" || key == "Upgrades" || key == "Commands")
 				{
 					for (std::vector<AsciiString>::const_iterator alwaysUnitTokenIt = tokens.begin(); alwaysUnitTokenIt != tokens.end(); ++alwaysUnitTokenIt)
 						m_alwaysUnlockedUnits.insert(*alwaysUnitTokenIt);

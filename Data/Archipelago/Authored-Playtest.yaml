@@ -1,0 +1,13 @@
+name: GeneralsPlaytest
+game: "Command & Conquer Generals: Zero Hour"
+"Command & Conquer Generals: Zero Hour":
+  content_mode: authored_playtest
+  reward_mode: permanent
+  initial_cash: 5000
+  unlock_preset: default
+  unit_unlock_mode: grouped
+  starting_generals_usa: air_force
+  starting_generals_china: tank
+  starting_generals_gla: toxin
+  general_promotions: shuffled_optional
+  trap_percent: 0

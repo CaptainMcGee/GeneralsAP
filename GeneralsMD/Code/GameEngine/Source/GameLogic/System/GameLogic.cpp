@@ -56,6 +56,7 @@
 #include "Common/Team.h"
 #include "Common/ThingTemplate.h"
 #include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/APMapNames.h"
 #include "GameLogic/UnlockRegistry.h"
 #include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameClient/Water.h"
@@ -428,6 +429,11 @@ void GameLogic::reset( void )
 	m_logicTimeScaleEnabledMemory = FALSE;
 
 	setFPMode();
+
+	// Clear spawner object tracking before destroying all objects so m_spawnedUnits
+	// never retains dangling pointers across mission resets/loads.
+	if (TheUnlockableCheckSpawner)
+		TheUnlockableCheckSpawner->clearTrackingWithoutDestroy();
 
 	// destroy all objects
 	destroyAllObjectsImmediate();
@@ -1121,6 +1127,44 @@ void GameLogic::setGameMode( GameMode mode )
 // ------------------------------------------------------------------------------------------------
 void GameLogic::startNewGame( Bool loadingSaveGame )
 {
+	// Central admission covers menu, direct-map and saved-game startup, before
+	// loading terrain/objects. Saves use their pristine name, not a Save/*.map alias.
+	const AsciiString admissionMap = loadingSaveGame && TheGameState
+		? TheGameState->getPristineMapName() : TheGlobalData->m_mapName;
+	Bool entryGeneralAllowed=TRUE;
+	if(m_gameMode==GAME_SINGLE_PLAYER&&TheArchipelagoState&&TheArchipelagoState->hasMissionEntryPolicy()) {
+		const std::string leaf=APMapNames::leafFromPath(admissionMap.str());
+		Bool challengeMap=FALSE;
+		for(const char* key:{"air_force","laser","superweapon","tank","nuke","stealth","toxin","boss"})challengeMap|=APMapNames::matches(key,leaf.c_str());
+		if(challengeMap) {
+			// TheGameInfo is assigned later in this function. A fresh Challenge
+			// selection lives in TheChallengeGameInfo; a load uses saved campaign
+			// metadata, before CampaignManager's post-load UI restoration.
+			const Int slotIndex=TheChallengeGameInfo?TheChallengeGameInfo->getLocalSlotNum():-1;
+			const GameSlot* slot=slotIndex>=0?TheChallengeGameInfo->getConstSlot(slotIndex):NULL;
+			const Int templateIndex=slot?slot->getPlayerTemplate():-1;
+			const PlayerTemplate* player=ThePlayerTemplateStore&&templateIndex>=0&&templateIndex<ThePlayerTemplateStore->getPlayerTemplateCount()
+				?ThePlayerTemplateStore->getNthPlayerTemplate(templateIndex):NULL;
+			const Campaign* campaign=TheCampaignManager?TheCampaignManager->getCurrentCampaign():NULL;
+			const Int general=loadingSaveGame&&TheGameState
+				?APMissionEntry::campaignGeneral(TheGameState->getSaveGameInfo()->campaignSide.str())
+				:player&&campaign&&APMissionEntry::campaignGeneral(campaign->m_name.str())==APMissionEntry::templateGeneral(player->getName().str())
+					?APMissionEntry::templateGeneral(player->getName().str()):-1;
+			entryGeneralAllowed=TheArchipelagoState->canEnterChallengeMapAsGeneral(admissionMap,general);
+		}
+	}
+	if (m_gameMode == GAME_SINGLE_PLAYER && TheArchipelagoState
+		&& (!TheArchipelagoState->canEnterChallengeMap(admissionMap)||!entryGeneralAllowed))
+	{
+		DEBUG_LOG(("[Archipelago] Challenge entry refused: verified owned general, mission entry and Boss medals required"));
+		if (loadingSaveGame)
+			throw SC_INVALID_DATA; // Existing load failure handling; do not continue restoring objects.
+		m_startNewGame = FALSE;
+		setLoadingMap(FALSE);
+		clearGameData(FALSE); // No score screen or victory reporting for refused entry.
+		TheShell->showShell();
+		return;
+	}
 
 	#ifdef DUMP_PERF_STATS
 	__int64 startTime64;
@@ -1969,8 +2013,9 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	DEBUG_LOG(("%s", Buf));
 	#endif
 
-	// Unlockable check demo: spawn units and tag buildings for kill checks
-	if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isEnabled())
+	// Seeded camps must reach their own validation even without the legacy demo INI.
+	if (TheUnlockableCheckSpawner && (TheUnlockableCheckSpawner->isEnabled()
+		|| (TheArchipelagoState && TheArchipelagoState->hasSlotDataReference())))
 		TheUnlockableCheckSpawner->runAfterMapLoad(TheGlobalData->m_mapName, loadingSaveGame);
 
 	// place initial network buildings/units
@@ -3696,6 +3741,9 @@ void GameLogic::update( void )
 	UnsignedInt now = getFrame();
 	TheGameClient->setFrame(now);
 
+	if (TheArchipelagoState)
+		TheArchipelagoState->update();
+
 	if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isEnabled())
 		TheUnlockableCheckSpawner->update();
 
@@ -4034,6 +4082,9 @@ void GameLogic::destroyObject( Object *obj )
 	// if already flagged for destruction, ignore
 	if (!obj || obj->isDestroyed())
 		return;
+
+	if (TheUnlockableCheckSpawner)
+		TheUnlockableCheckSpawner->forgetCampObject(obj);
 
 	// run the object onDestroy event if provided
 	for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)

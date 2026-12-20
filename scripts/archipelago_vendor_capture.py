@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -60,15 +61,25 @@ def iter_files(root: Path) -> list[Path]:
 
 
 def refresh_overlay(worktree: Path) -> list[str]:
-    clear_directory_contents(VENDOR_OVERLAY)
+    VENDOR_OVERLAY.parent.mkdir(parents=True, exist_ok=True)
     copied: list[str] = []
-    for relative in iter_files(worktree):
-        if (VENDOR_UPSTREAM / relative).exists():
-            continue
-        destination = VENDOR_OVERLAY / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(worktree / relative, destination)
-        copied.append(relative.as_posix())
+    # Stage into a temp directory first so a mid-copy error never wipes VENDOR_OVERLAY (HIGH-10).
+    with tempfile.TemporaryDirectory(prefix=".overlay-stage-", dir=VENDOR_OVERLAY.parent) as stage_dir_name:
+        stage_root = Path(stage_dir_name)
+        for relative in iter_files(worktree):
+            if (VENDOR_UPSTREAM / relative).exists():
+                continue
+            staged = stage_root / relative
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(worktree / relative, staged)
+            copied.append(relative.as_posix())
+
+        clear_directory_contents(VENDOR_OVERLAY)
+        for relative_str in copied:
+            relative = Path(relative_str)
+            destination = VENDOR_OVERLAY / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(stage_root / relative, destination)
     return copied
 
 
@@ -76,7 +87,11 @@ def build_patch_from_worktree(worktree: Path, patch_path: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix="generalsap-archipelago-capture-") as temp_dir_name:
         temp_root = Path(temp_dir_name)
         repo = temp_root / "repo"
-        shutil.copytree(VENDOR_UPSTREAM, repo)
+        shutil.copytree(
+            VENDOR_UPSTREAM,
+            repo,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache", ".mypy_cache", ".ruff_cache"),
+        )
 
         run_command(["git", "init", "-q"], cwd=repo)
         run_command(["git", "config", "user.name", "GeneralsAP Vendor Bot"], cwd=repo)
@@ -95,16 +110,27 @@ def build_patch_from_worktree(worktree: Path, patch_path: Path) -> bool:
                 upstream_copy.unlink()
 
         run_command(["git", "add", "-A"], cwd=repo)
-        patch_text = run_command(["git", "diff", "--binary", "--cached", "HEAD"], cwd=repo, capture_output=True)
+        patch_text = run_command(
+            ["git", "diff", "--binary", "--cached", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            strip=False,
+        )
 
-    clear_directory_contents(VENDOR_PATCHES)
     if not patch_text.strip():
         if patch_path.exists():
             patch_path.unlink()
         return False
 
     patch_path.parent.mkdir(parents=True, exist_ok=True)
-    patch_path.write_text(patch_text, encoding="utf-8")
+    tmp_patch = patch_path.with_name(f"{patch_path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_patch.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(patch_text)
+        os.replace(tmp_patch, patch_path)
+    finally:
+        if tmp_patch.exists():
+            tmp_patch.unlink()
     return True
 
 

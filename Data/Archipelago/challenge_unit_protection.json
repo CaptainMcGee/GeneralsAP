@@ -108,7 +108,7 @@
       "notes": "Projectile object."
     }
   ],
-  "reduced_damage_95_fighters": [
+  "reduced_damage_90_fighters": [
     {
       "player_name": "Raptor",
       "player_category": "Fighter Aircraft",
@@ -318,7 +318,7 @@
       "notes": "Lingering radiation field damage only, not the original payload impact."
     }
   ],
-  "reduced_damage_75_artillery": [
+  "reduced_damage_90_artillery": [
     {
       "player_name": "Tomahawk",
       "player_category": "Artillery Projectiles",

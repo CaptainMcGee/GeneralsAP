@@ -281,8 +281,8 @@ Current alpha assumption: no air units in cluster units.
 
 | Group | Coverage / role | AP class | Alpha rule | Notes |
 |-------|------------------|----------|------------|-------|
-| `Shared_BaseDefenses` | `Hold` support only | `useful` | mission-only support | never a cluster-local answer |
-| `Shared_WarFactoriesArmsDealers` | route / throughput support | `useful` | mission-only support | separate from progressive `Production` |
+| `Shared_BaseDefenses` | China tech prerequisite plus defense support | `progression` | contains ChinaPropagandaCenter required by the verified China artillery route | not a standalone cluster weakness answer |
+| `Shared_WarFactoriesArmsDealers` | vehicle production prerequisite | `progression` | required with vehicle unit items | separate from progressive `Production` |
 | `Shared_AirFields` | air-route enablement | `useful` | mission-only support | required before planes matter |
 | `Shared_ComanchesHelixes` | air route and anti-air support | `useful` | mission-only support | not a cluster logic item |
 | `Shared_PlaneTypeAircraft` | strike support | `useful` | mission-only support | not a cluster logic item |
@@ -293,7 +293,7 @@ Current alpha assumption: no air units in cluster units.
 | Group | Coverage / role | AP class | Alpha rule | Notes |
 |-------|------------------|----------|------------|-------|
 | `Shared_AltMoneyBuildings` | economy support | `useful` | not in core logic | never required in alpha |
-| `Shared_StrategyBuildings` | tech support | `useful` | not in core logic | strong power, no logic credit |
+| `Shared_StrategyBuildings` | USA/GLA artillery tech prerequisite | `progression` | required with artillery and factory items on these routes | no standalone weakness credit |
 | `Shared_Superweapons` | late-game power | `useful` | not in core logic | never required in alpha |
 | `Upgrade_Weapons` | power increase | `useful` | not in core logic | never required in alpha |
 | `Upgrade_Infantry` | power increase | `useful` | not in core logic | never required in alpha |

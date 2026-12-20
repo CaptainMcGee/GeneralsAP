@@ -77,10 +77,14 @@ function Get-JsonPropertyNames {
 function Read-JsonFile {
     param([Parameter(Mandatory = $true)][string]$Path)
 
+    $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    if ($PSVersionTable.PSEdition -eq "Core") {
+        return ConvertFrom-Json -InputObject $text -AsHashtable -NoEnumerate
+    }
     Add-Type -AssemblyName System.Web.Extensions
     $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
-    return $serializer.DeserializeObject((Get-Content -LiteralPath $Path -Raw))
+    return $serializer.DeserializeObject($text)
 }
 
 function ConvertTo-ComparableJson {
@@ -326,8 +330,10 @@ function Assert-SafeRelativePackagePath {
         throw "Package manifest path must be relative: $RelativePath"
     }
     $normalized = $RelativePath.Replace("\", "/")
-    if ($normalized -match "(^|/)\.\.(/|$)") {
-        throw "Package manifest path must not traverse outside the package: $RelativePath"
+    foreach ($segment in $normalized.Split("/")) {
+        if ($segment -match '[<>:"|?*\x00-\x1f]' -or $segment -match '[. ]$' -or -not $segment) {
+            throw "Package manifest path has an unsafe segment: $RelativePath"
+        }
     }
 }
 
@@ -373,7 +379,7 @@ function Get-RelativeFilePath {
 
     $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd("\", "/")
     $pathFull = [System.IO.Path]::GetFullPath($Path)
-    if (-not $pathFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+    if (-not $pathFull.StartsWith($rootFull + [IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Path is not under expected root: $Path"
     }
     return $pathFull.Substring($rootFull.Length).TrimStart("\", "/").Replace("\", "/")
@@ -484,6 +490,16 @@ function Assert-ExpectedAlphaPackage {
     }
 
     $payload = Get-JsonPropertyValue -Object $Manifest -Name "payload"
+    $contentBound = (Get-JsonPropertyValue -Object $Manifest -Name "contentBoundInspection") -eq $true
+    if ((Get-JsonPropertyValue -Object $Manifest -Name 'playerSetup') -eq $true -and -not $contentBound) {
+        throw 'Player setup requires a content-bound runtime and selected APWorld.'
+    }
+    $expectedSlotVersion = if ($contentBound) { 3 } else { 2 }
+    $expectedLogicModel = if ($contentBound) { "generalszh-foundry-v1" } else { "generalszh-alpha-grouped-v1" }
+    if ((Get-JsonPropertyValue -Object $Manifest -Name "slotDataVersion") -ne $expectedSlotVersion -or
+        (Get-JsonPropertyValue -Object $Manifest -Name "logicModel") -cne $expectedLogicModel) {
+        throw "Release manifest slot version, logic model and Foundry inspection mode disagree."
+    }
     $gameRoot = Join-Path $PackageRoot "payload\Game"
     $claimedGameFiles = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($relativePath in (Get-SchemaValues -Value (Get-JsonPropertyValue -Object $payload -Name "gameOverlayFiles"))) {
@@ -539,6 +555,13 @@ function Assert-ExpectedAlphaPackage {
     }
 
     $apworldPayload = [string](Get-JsonPropertyValue -Object $payload -Name "apworldPayload")
+    if ($contentBound) {
+        if ($apworldPayload -cne "apworld" -or -not $bridgeBundled -or $bridgeKind -cne "real" -or
+            $bridgePath -cne "payload/Bridge/GeneralsAPBridge.exe") {
+            throw "Content-bound inspection requires the selected .apworld and real bridge."
+        }
+        Assert-FoundryBinding -PackageRoot $PackageRoot -Manifest $Manifest
+    }
     if ($apworldPayload -eq "folder") {
         Assert-DirectoryExists -Root $PackageRoot -RelativePath "payload/APWorld/generalszh"
         foreach ($relativePath in @(
@@ -564,19 +587,156 @@ function Assert-ExpectedAlphaPackage {
     }
 }
 
+function Assert-BoundFileHash {
+    param([string]$PackageRoot, [string]$RelativePath, [object]$Expected)
+
+    Assert-FileExists -Root $PackageRoot -RelativePath $RelativePath
+    $path = Join-PackagePath -Root $PackageRoot -RelativePath $RelativePath
+    $stream = [IO.File]::OpenRead($path)
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try { $actual = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace("-", "") }
+    finally {
+        $hasher.Dispose()
+        $stream.Dispose()
+    }
+    if ($Expected -isnot [string] -or $Expected -notmatch '\A[0-9A-Fa-f]{64}\z' -or $actual -ine $Expected) {
+        throw "Foundry input binding SHA-256 mismatch: $RelativePath"
+    }
+}
+
+function Read-ApWorldJson {
+    param([object]$Archive, [string]$Name)
+
+    $entry = $Archive.GetEntry($Name)
+    if (-not $entry -or $entry.Length -gt 8388608) {
+        throw "Selected APWorld is missing supported metadata: $Name"
+    }
+    $reader = [IO.StreamReader]::new($entry.Open())
+    try { return $reader.ReadToEnd() | ConvertFrom-Json }
+    finally { $reader.Dispose() }
+}
+
+function Assert-FoundryBinding {
+    param([string]$PackageRoot, [object]$Manifest)
+
+    $bindingPath = "payload/Docs/Foundry-Input-Binding.json"
+    foreach ($path in @($bindingPath, "payload/Docs/LICENSE.md", "payload/Docs/SOURCE.txt", "payload/Docs/BRIDGE-SETUP.txt")) {
+        Assert-FileExists -Root $PackageRoot -RelativePath $path
+    }
+    $binding = Read-JsonFile -Path (Join-PackagePath -Root $PackageRoot -RelativePath $bindingPath)
+    $expectedKeys = @(
+        "kind", "schemaVersion", "generalsApCommit", "superHackersRef", "bridgeVersion", "apworldVersion",
+        "bridgeFiles", "apworldSha256", "gameFiles", "bundleHash", "sourceHash", "combatProfileHash"
+    )
+    $playerSetup = (Get-JsonPropertyValue -Object $Manifest -Name 'playerSetup') -eq $true
+    if ($playerSetup) { $expectedKeys += 'nativeBuildReceiptSha256' }
+    if ($binding -isnot [System.Collections.IDictionary] -or
+        @(Compare-Object -ReferenceObject $expectedKeys -DifferenceObject @(Get-JsonPropertyNames -Object $binding)).Count -ne 0 -or
+        $binding["kind"] -cne "generalsap_alpha_foundry_input_binding" -or $binding["schemaVersion"] -ne 1) {
+        throw "Unsupported Foundry input binding."
+    }
+    foreach ($name in @("generalsApCommit", "superHackersRef", "bridgeVersion", "apworldVersion")) {
+        Assert-JsonValueEquals -Actual (Get-JsonPropertyValue -Object $Manifest -Name $name) -Expected $binding[$name] -Path $name
+    }
+    $payload = Get-JsonPropertyValue -Object $Manifest -Name "payload"
+    $gameFiles = $binding["gameFiles"]
+    $gameNames = @((Get-JsonPropertyValue -Object $payload -Name "gameOverlayFiles") | Where-Object { $_ -cne "Run-GeneralsAP.cmd" })
+    if ($gameFiles -isnot [System.Collections.IDictionary] -or -not $gameFiles.ContainsKey("Data/APCampMarauder.ini") -or
+        @(Compare-Object -CaseSensitive -ReferenceObject $gameNames -DifferenceObject @($gameFiles.Keys)).Count -ne 0) {
+        throw "Foundry input binding must identify the exact game overlay files and the selected camp asset."
+    }
+    foreach ($name in $gameNames) {
+        Assert-BoundFileHash -PackageRoot $PackageRoot -RelativePath "payload/Game/$name" -Expected $gameFiles[$name]
+    }
+    if ($playerSetup) {
+        foreach ($name in @('Window/Menus/ArchipelagoHub.wnd', 'Window/Menus/APConnect.wnd',
+                'Window/Menus/APMissionIntel.wnd', 'Window/Menus/APCheckTracker.wnd',
+                'Window/Menus/APLogicMapOverlay.wnd',
+                'Data/Archipelago/Setup/main_menu_patch_recipe.json', 'Data/Archipelago/Setup/ap_shell_strings.json',
+                'Data/Archipelago/UI/ap_logic_map_theme.json',
+                'Data/Archipelago/UI/Maps/map_geometry.json',
+                'Data/INI/MappedImages/HandCreated/zz_ArchipelagoMaps.ini')) {
+            if (-not $gameFiles.ContainsKey($name)) { throw "Player setup is missing $name" }
+        }
+        $receiptPath = 'payload/Docs/Native-Build-Receipt.json'
+        Assert-BoundFileHash -PackageRoot $PackageRoot -RelativePath $receiptPath -Expected $binding['nativeBuildReceiptSha256']
+        $receipt = Read-JsonFile -Path (Join-PackagePath -Root $PackageRoot -RelativePath $receiptPath)
+        if ($receipt -isnot [System.Collections.IDictionary] -or
+            $receipt['kind'] -cne 'generalsap_native_player_release_build' -or $receipt['schemaVersion'] -ne 1 -or
+            $receipt['configuration'] -cne 'Release' -or $receipt['debugCheats'] -isnot [bool] -or $receipt['debugCheats'] -or
+            $receipt['syntheticConnectionAcceptance'] -isnot [bool] -or $receipt['syntheticConnectionAcceptance'] -or
+            $receipt['sourceCommit'] -cne $binding['generalsApCommit'] -or $receipt['sourceCommit'] -notmatch '\A[0-9a-f]{40}\z' -or
+            $receipt['nativeExeSha256'] -cne $gameFiles['generalszh.exe'] -or
+            $receipt['candidateBundleHash'] -cne $binding['bundleHash'] -or
+            $receipt['combatProfileHash'] -cne $binding['combatProfileHash'] -or
+            $receipt['sourceLockSha256'] -notmatch '\A[0-9a-f]{64}\z' -or
+            $receipt['cacheSha256'] -notmatch '\A[0-9a-f]{64}\z' -or $receipt['compileCommandsSha256'] -notmatch '\A[0-9a-f]{64}\z') {
+            throw 'Player setup requires a matching native Release build with recorded sources and debug cheats disabled.'
+        }
+    }
+    $bridgeNames = @("GeneralsAPBridge.exe", "GeneralsAPBridge.dll", "GeneralsAPBridge.deps.json", "GeneralsAPBridge.runtimeconfig.json")
+    $bridgeFiles = $binding["bridgeFiles"]
+    $bridgeRoot = Join-PackagePath -Root $PackageRoot -RelativePath "payload/Bridge"
+    $actualBridgeNames = @(Get-ChildItem -LiteralPath $bridgeRoot -Force | ForEach-Object { $_.Name })
+    if ($bridgeFiles -isnot [System.Collections.IDictionary] -or
+        @(Compare-Object -CaseSensitive -ReferenceObject $bridgeNames -DifferenceObject @($bridgeFiles.Keys)).Count -ne 0 -or
+        @(Compare-Object -CaseSensitive -ReferenceObject $bridgeNames -DifferenceObject $actualBridgeNames).Count -ne 0) {
+        throw "Content-bound inspection must identify the bridge EXE and framework-dependent sidecars."
+    }
+    foreach ($name in $bridgeNames) {
+        Assert-BoundFileHash -PackageRoot $PackageRoot -RelativePath "payload/Bridge/$name" -Expected $bridgeFiles[$name]
+    }
+    $apworld = "payload/APWorld/generalszh.apworld"
+    Assert-BoundFileHash -PackageRoot $PackageRoot -RelativePath $apworld -Expected $binding["apworldSha256"]
+    $apworldPath = Join-PackagePath -Root $PackageRoot -RelativePath $apworld
+    $apworldRoot = Split-Path -Path $apworldPath -Parent
+    if (@(Get-ChildItem -LiteralPath $apworldRoot -Force).Count -ne 1) {
+        throw "Content-bound inspection contains another APWorld payload."
+    }
+    Assert-SafeZipEntries -ZipPath $apworldPath
+    $archive = [IO.Compression.ZipFile]::OpenRead($apworldPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            if (-not $entry.FullName.StartsWith("generalszh/", [StringComparison]::Ordinal) -or
+                (Test-IsTransientApWorldFile -RelativePath $entry.FullName)) {
+                throw "Selected APWorld contains an unexpected entry: $($entry.FullName)"
+            }
+        }
+        foreach ($path in @("generalszh/__init__.py", "generalszh/world.py", "generalszh/foundry_content.py")) {
+            if (-not $archive.GetEntry($path)) {
+                throw "Selected APWorld is missing $path."
+            }
+        }
+        $world = Read-ApWorldJson -Archive $archive -Name "generalszh/archipelago.json"
+        $content = Read-ApWorldJson -Archive $archive -Name "generalszh/data/foundry-content.json"
+        if ($world.game -cne "Command & Conquer Generals: Zero Hour" -or $world.world_version -cne $binding["apworldVersion"] -or
+            $content.kind -cne "generalsap_foundry_content" -or $content.schemaVersion -ne 1 -or
+            $content.logicModel -cne "generalszh-foundry-v1") {
+            throw "Selected APWorld does not match the Foundry runtime metadata."
+        }
+        foreach ($name in @("bundleHash", "sourceHash", "combatProfileHash")) {
+            $actual = Get-JsonPropertyValue -Object $content -Name $name
+            if ($actual -isnot [string] -or $actual -cnotmatch '\A[0-9a-f]{64}\z' -or $actual -cne $binding[$name]) {
+                throw "Selected APWorld content does not match its binding: $name"
+            }
+        }
+    }
+    finally { $archive.Dispose() }
+}
+
 function Assert-SafeZipEntries {
     param([Parameter(Mandatory = $true)][string]$ZipPath)
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
+        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($entry in $archive.Entries) {
-            $entryName = $entry.FullName.Replace("\", "/")
-            if ([string]::IsNullOrWhiteSpace($entryName)) {
-                continue
-            }
-            if ([System.IO.Path]::IsPathRooted($entry.FullName) -or $entryName -match "(^|/)\.\.(/|$)") {
-                throw "Package zip contains an unsafe entry path: $($entry.FullName)"
+            $entryName = $entry.FullName.Replace("\", "/").TrimEnd("/")
+            try { Assert-SafeRelativePackagePath -RelativePath $entryName }
+            catch { throw "Package zip contains an unsafe entry path: $($entry.FullName)" }
+            if (-not $seen.Add($entryName)) {
+                throw "Package zip contains a duplicate entry path: $($entry.FullName)"
             }
             if ([System.IO.Path]::GetExtension($entry.FullName).Equals(".big", [System.StringComparison]::OrdinalIgnoreCase)) {
                 throw "Package zip contains forbidden retail payload entry: $($entry.FullName)"

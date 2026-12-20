@@ -7,9 +7,9 @@ When a player kills a spawned unit with an Archipelago check ID:
 1. **Check completion**: The check ID (e.g. `kill_supw_vs_tank_1_overlord`) is marked complete in ArchipelagoState.
 2. **Group lookup**: The **victim's template name** (e.g. `Tank_ChinaTankBattleMaster`) is used to find the corresponding UnlockGroup in Archipelago.ini via `UnlockRegistry::findGroupForTemplate()`.
 3. **Group unlock**: If a group contains that template, the entire group is unlocked (all units/buildings in that group).
-4. **Display message**: The in-game message shows the **group DisplayName** (e.g. "Tanks" or "Machine Gun Vehicles"), not the raw check ID. Format: `"[UNLOCKED] <DisplayName> (+$5000)"`.
+4. **Display message**: The in-game message shows the **group DisplayName** (e.g. "Tanks" or "Machine Gun Vehicles"), not the raw check ID. Format: `"[UNLOCKED] <DisplayName> (+$<tier_payout>)"` when cash is awarded (`$500` Easy, `$1000` Medium, `$3000` Hard), omitting the cash suffix when `cashAward == 0`.
 5. **Direct unlock**: If the victim template is not in any group, the template itself is unlocked directly.
-6. **Cash**: $5000 is granted per kill (handled by UnlockableCheckSpawner).
+6. **Cash**: Tiered kill cash is granted per new check kill in both seeded and local/fallback modes (`$500` Easy, `$1000` Medium, `$3000` Hard; default `$1000` if unclassified), handled by UnlockableCheckSpawner. Duplicate kills never double-deposit. In seeded mode, the AP bridge still owns item unlocks.
 7. **All-unlocked bonus**: When all check IDs for the current map are complete, an additional $10,000 is granted and "All groups unlocked! +$10,000" is shown.
 
 ## Execution Order (Critical)
@@ -20,10 +20,10 @@ For each kill, the order MUST be:
    - Mark check complete
    - Find group via victim template
    - Unlock group (or direct template)
-   - Show in-game message: `[UNLOCKED] <DisplayName> (+$5000)`
+   - Show in-game message: `[UNLOCKED] <DisplayName> (+$<tier_payout>)` (only when `cashAward > 0`)
 
 2. **UnlockableCheckSpawner::onSpawnedUnitKilled** (second)
-   - Grant $5000
+   - Grant tiered kill cash (`$500` Easy / `$1000` Medium / `$3000` Hard)
    - Update local m_unlockedCheckIds
    - Check "all unlocked" → if so, grant $10,000 and show "All groups unlocked! +$10,000"
    - Do NOT show per-check message (ArchipelagoState already did)
@@ -45,10 +45,10 @@ Kill spawned unit
        - If checkId already complete → return (no message)
        - Mark checkId complete
        - group = findGroupForTemplate(victimTemplateName)
-       - If group: unlockGroup(group, " (+$5000)") → notifyUnlock(displayName + " (+$5000)")
+       - If group: unlockGroup(group) → notifyUnlock(displayName + " (+$<tier_payout>)" when cashAward > 0)
        - Else: unlockUnit/Building(victimTemplateName) → notifyUnlock(templateName)
     2. UnlockableCheckSpawner::onSpawnedUnitKilled(victim)
-       - Grant $5000
+       - Grant tiered kill cash ($500 Easy / $1000 Medium / $3000 Hard)
        - Add checkId to m_unlockedCheckIds
        - Check all required IDs complete → grant $10,000, show "All groups unlocked! +$10,000"
 ```

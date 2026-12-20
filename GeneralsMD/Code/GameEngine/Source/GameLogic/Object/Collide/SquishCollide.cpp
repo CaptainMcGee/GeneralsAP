@@ -32,6 +32,7 @@
 
 #include "Common/ThingFactory.h"
 #include "Common/Xfer.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/Damage.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/SquishCollide.h"
@@ -40,7 +41,6 @@
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/PartitionManager.h"
-
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -89,7 +89,8 @@ void SquishCollide::onCollide( Object *other, const Coord3D *loc, const Coord3D 
 	}
 
 	// order matters: we want to know if IT considers ME to be an ally (a reversal of the usual situation)
-	if( other->getCrusherLevel() > 0 && other->getRelationship(getObject()) != ALLIES)
+	if( other->canCrushOrSquish( getObject(), TEST_CRUSH_ONLY )
+		&& other->getRelationship(getObject()) != ALLIES)
 	{
 		PhysicsBehavior *otherPhysics = other->getPhysics();
 		if (otherPhysics == nullptr)
@@ -114,8 +115,15 @@ void SquishCollide::onCollide( Object *other, const Coord3D *loc, const Coord3D 
 		to.y = myPos->y - pos->y;
 		to.z = myPos->z - pos->z;
 
-		if (to.x * vel->x + to.y * vel->y > 0.0f)
+		const Real approachDot = to.x * vel->x + to.y * vel->y;
+		const Bool combatLabBlocksCrushDamage = TheAPCombatBehavior
+			&& TheAPCombatBehavior->shouldSuppressInfantryCrushForObject( other )
+			&& !TheAPCombatBehavior->shouldAllowInfantryCrushForObject( other, getObject() );
+		if (approachDot > 0.0f && !combatLabBlocksCrushDamage)
 		{
+			if (TheAPCombatBehavior)
+				TheAPCombatBehavior->notifyInfantryCrushedByObject(other, getObject());
+
 			DamageInfo damageInfo;
 			damageInfo.in.m_damageType = DAMAGE_CRUSH;
 			damageInfo.in.m_deathType = DEATH_CRUSHED;

@@ -253,6 +253,18 @@ Campaign *CampaignManager::getCurrentCampaign()
 	return m_currentCampaign;
 }
 
+const Campaign* CampaignManager::findCampaign( const AsciiString& name ) const
+{
+	const Campaign* found = NULL;
+	for (CampaignList::const_iterator it = m_campaignList.begin(); it != m_campaignList.end(); ++it)
+		if ((*it)->m_name.compareNoCase(name) == 0)
+		{
+			if (found) return NULL; // Never guess between ambiguous campaign identities.
+			found = *it;
+		}
+	return found;
+}
+
 //-----------------------------------------------------------------------------
 Mission *CampaignManager::getCurrentMission()
 {

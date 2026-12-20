@@ -34,6 +34,7 @@
 
 #include "Lib/BaseType.h"
 #include "Common/GameEngine.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
@@ -319,6 +320,7 @@ static void showSelectiveButtons( Int show )
 
 static void quitCallback()
 {
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(2);
 	buttonPushed = TRUE;
 	TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_SELECTED]);
 	TheShell->pop();

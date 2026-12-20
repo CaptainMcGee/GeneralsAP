@@ -156,6 +156,7 @@ UpgradeTemplate::~UpgradeTemplate()
 //-------------------------------------------------------------------------------------------------
 Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 {
+	if (TheArchipelagoState && TheArchipelagoState->isFreeUpgradeOwnedByPlayer(player, this)) return 0;
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 	if( player->buildsInstantly() )
 	{
@@ -184,6 +185,7 @@ Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 //-------------------------------------------------------------------------------------------------
 Int UpgradeTemplate::calcCostToBuild( Player *player ) const
 {
+	if (TheArchipelagoState && TheArchipelagoState->isFreeUpgradeOwnedByPlayer(player, this)) return 0;
 
 	///@todo modify this by any player handicaps
 	return m_cost;

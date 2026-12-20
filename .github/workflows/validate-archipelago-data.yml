@@ -96,6 +96,14 @@ jobs:
       - name: Run AP world contract tests
         run: python scripts\tests\test_archipelago_world_contract.py
 
+      - name: Run native progress contracts and compile Win32 production objects
+        shell: pwsh
+        run: .\scripts\test_archipelago_native_progress.ps1 -CompileEngineObjects
+
+      - name: Run bridge receipt and native identity contracts
+        shell: pwsh
+        run: dotnet run --project scripts\tests\bridge_receipts\BridgeReceiptTests.csproj
+
       - name: Run Logic Foundry export handoff smoke
         id: logic_foundry_export_smoke
         shell: pwsh
@@ -103,7 +111,8 @@ jobs:
           npm --prefix tools\logic-foundry ci
           npm --prefix tools\logic-foundry run build
           npm --prefix tools\logic-foundry run export:contract -- --out ..\..\build\archipelago\logic-foundry-export-smoke.json
-          python scripts\archipelago_logic_contract_validate.py --foundry-output build\archipelago\logic-foundry-export-smoke.json
+          node tools\logic-foundry\scripts\validate-authored-source.mjs build\archipelago\logic-foundry-export-smoke.json
+          npm --prefix tools\logic-foundry run test:offline
 
       - name: Run package fixture smoke
         id: package_smoke

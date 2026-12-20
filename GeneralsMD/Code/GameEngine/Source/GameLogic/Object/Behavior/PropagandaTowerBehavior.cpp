@@ -39,6 +39,7 @@
 #include "GameClient/FXList.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -292,7 +293,9 @@ void PropagandaTowerBehavior::onDie( const DamageInfo *damageInfo )
 void PropagandaTowerBehavior::effectLogic( Object *obj, Bool giving,
 																					 const PropagandaTowerBehaviorModuleData *modData )
 {
-	Bool effectUpgraded = getObject()->getControllingPlayer()->hasUpgradeComplete( m_upgradeRequired );
+	if (TheAPCampSetup->owns(getObject()) && !TheAPCampSetup->owns(obj)) return;
+	Bool effectUpgraded = m_upgradeRequired && (TheAPCampSetup->owns(getObject())
+		? getObject()->hasUpgrade(m_upgradeRequired) : getObject()->getControllingPlayer()->hasUpgradeComplete( m_upgradeRequired ));
 
 	// if giving the effect
 	if( giving )
@@ -399,7 +402,7 @@ void PropagandaTowerBehavior::doScan()
 			{
 				Player *player = us->getControllingPlayer();
 
-				upgradePresent = player->hasUpgradeComplete( m_upgradeRequired );
+				upgradePresent = (TheAPCampSetup && TheAPCampSetup->owns(us)) ? us->hasUpgrade(m_upgradeRequired) : player->hasUpgradeComplete( m_upgradeRequired );
 				break;
 
 			}

@@ -127,32 +127,58 @@ def parse_archipelago_templates(filepath: Path) -> set[str]:
 
 
 
+PREFIX_TO_FACTION = {
+    "AirF": "America",
+    "Lazr": "America",
+    "SupW": "America",
+    "Tank": "China",
+    "Infa": "China",
+    "Nuke": "China",
+    "Chem": "GLA",
+    "Toxin": "GLA",
+    "Demo": "GLA",
+    "Slth": "GLA",
+}
+
+
 def is_template_valid(template: str, valid_bases: set[str]) -> bool:
-    """Check if template exists or is a valid general-prefixed variant."""
+    """Check if template exists or is a valid faction-matched general-prefixed variant (HIGH-12)."""
     if template in valid_bases:
         return True
     base, prefix = strip_known_general_prefix(template)
     if prefix and base in valid_bases:
+        expected_faction = PREFIX_TO_FACTION.get(prefix.rstrip("_"))
+        if expected_faction is not None and not base.startswith(expected_faction):
+            return False
         return True
     return False
-
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate Archipelago.ini templates")
     parser.add_argument(
+        "--ini",
+        type=Path,
+        default=ARCHIPELAGO_INI,
+        help="Path to Archipelago.ini to validate.",
+    )
+    parser.add_argument(
         "--warn-non-spawnable",
         action="store_true",
         help="Reserved for future soft warnings; denylisted templates are always errors.",
     )
-    _ = parser.parse_args()
+    args = parser.parse_args()
+    ini_path = args.ini
 
-    if not ARCHIPELAGO_INI.exists():
-        print(f"ERROR: {ARCHIPELAGO_INI} not found", file=sys.stderr)
+    if not ini_path.exists():
+        print(f"ERROR: {ini_path} not found", file=sys.stderr)
         return 1
 
     valid = collect_all_valid_templates()
-    archipelago = parse_archipelago_templates(ARCHIPELAGO_INI)
+    if not valid:
+        print("ERROR: No valid source template definitions could be loaded (retail INI/dump/allowlist missing).", file=sys.stderr)
+        return 1
+    archipelago = parse_archipelago_templates(ini_path)
     denylist = load_non_spawnable_templates()
 
     missing = sorted(t for t in archipelago if not is_template_valid(t, valid))

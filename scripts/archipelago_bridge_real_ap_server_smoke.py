@@ -153,6 +153,7 @@ args.skip_prog_balancing = True
 
 for option_name, option in world_type.options_dataclass.type_hints.items():
     setattr(args, option_name, {{1: option.from_any(option.default)}})
+args.content_mode[1] = world_type.options_dataclass.type_hints["content_mode"].from_any("development_fixture")
 
 generate_multiworld(args, seed=8675309)
 print("GENERATED_AP_ZIP_READY")
@@ -266,6 +267,12 @@ def terminate_process_tree(process: subprocess.Popen[str]) -> None:
         process.wait(timeout=10)
 
 
+def write_native_outbound(path: Path, slot_data: dict[str, Any], completed_checks: list[str]) -> None:
+    payload = {"stateVersion": 5, "seedId": slot_data["seedId"], "slotName": slot_data["slotName"],
+               "completedChecks": completed_checks}
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
 def load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -276,6 +283,7 @@ def canonical_json(payload: dict[str, Any]) -> str:
 
 def run_bridge(bridge_exe: Path, archipelago_dir: Path, server_url: str, *extra: str) -> subprocess.CompletedProcess[str]:
     command = [
+        *(["dotnet"] if bridge_exe.suffix.lower() == ".dll" else []),
         str(bridge_exe),
         "--once",
         "--connect",
@@ -565,7 +573,7 @@ def run_real_ap_server_smoke(
 
             outbound_path = archipelago_dir / "Bridge-Outbound.json"
             main_location_ids = runtime_key_ids(slot_data, key_groups["main"])
-            outbound_path.write_text(json.dumps({"completedChecks": key_groups["main"]}, indent=2), encoding="utf-8")
+            write_native_outbound(outbound_path, slot_data, key_groups["main"])
             log(f"submitting full main-world simulated runtime completions ({len(key_groups['main'])} keys)")
             run_bridge(bridge_exe, archipelago_dir, server_url)
             assert_completed_locations(
@@ -589,7 +597,7 @@ def run_real_ap_server_smoke(
 
             boss_cluster_location_ids = runtime_key_ids(slot_data, key_groups["boss_clusters"])
             if key_groups["boss_clusters"]:
-                outbound_path.write_text(json.dumps({"completedChecks": key_groups["boss_clusters"]}, indent=2), encoding="utf-8")
+                write_native_outbound(outbound_path, slot_data, key_groups["boss_clusters"])
                 log(f"submitting Boss-cluster simulated runtime completions after medals ({len(key_groups['boss_clusters'])} keys)")
                 run_bridge(bridge_exe, archipelago_dir, server_url)
                 assert_completed_locations(
@@ -599,7 +607,7 @@ def run_real_ap_server_smoke(
                     "full-world boss-cluster submit",
                 )
 
-            outbound_path.write_text(json.dumps({"completedChecks": key_groups["boss"]}, indent=2), encoding="utf-8")
+            write_native_outbound(outbound_path, slot_data, key_groups["boss"])
             log("submitting Boss victory simulated runtime completion as AP goal status")
             run_bridge(bridge_exe, archipelago_dir, server_url)
             boss_session = load_json(archipelago_dir / "BridgeSession.json")
@@ -609,17 +617,40 @@ def run_real_ap_server_smoke(
                 raise AssertionError(f"Boss victory AP marker missing from bridge session: {boss_session}")
 
             duplicate_session_before = canonical_json(load_json(archipelago_dir / "BridgeSession.json"))
-            outbound_path.write_text(json.dumps({"completedChecks": key_groups["main"] + key_groups["boss_clusters"] + key_groups["boss"]}, indent=2), encoding="utf-8")
+            write_native_outbound(outbound_path, slot_data, key_groups["main"] + key_groups["boss_clusters"] + key_groups["boss"])
             log("resubmitting full simulated completion set to verify idempotency")
             run_bridge(bridge_exe, archipelago_dir, server_url)
             duplicate_session_after = canonical_json(load_json(archipelago_dir / "BridgeSession.json"))
             if duplicate_session_before != duplicate_session_after:
                 raise AssertionError("full-world duplicate completion changed BridgeSession.json")
 
+            receipt_reconnect_dir = temp_root / "FullWorldReconnectReceipts"
+            log("reconnecting fresh profile to verify complete item history and progressive bonuses")
+            run_bridge(bridge_exe, receipt_reconnect_dir, server_url, "--reset-session")
+            replay_session = load_json(receipt_reconnect_dir / "BridgeSession.json")
+            for field in ("receivedItems", "sessionOptions"):
+                if replay_session.get(field) != boss_session.get(field):
+                    raise AssertionError(f"fresh full-history replay changed {field}")
+            bonuses = replay_session.get("sessionOptions", {})
+            if bonuses.get("startingCashBonus") != 2000 or bonuses.get("productionMultiplier") != 1.25:
+                raise AssertionError(f"expected both skeleton progressive bonuses exactly once: {bonuses}")
+            assert_completed_locations(
+                receipt_reconnect_dir / "BridgeSession.json",
+                main_location_ids | boss_cluster_location_ids,
+                set(key_groups["all_non_goal"]),
+                "full-world receipt reconnect",
+            )
+            replay_before = canonical_json(replay_session)
+            run_bridge(bridge_exe, receipt_reconnect_dir, server_url)
+            if replay_before != canonical_json(load_json(receipt_reconnect_dir / "BridgeSession.json")):
+                raise AssertionError("replayed complete item history changed fresh session")
+
             return {
                 "bridge_exe": str(bridge_exe),
                 "ap_python": str(python),
                 "full_world_simulation": True,
+                "fresh_receipt_replay_verified": True,
+                "progressive_bonuses": bonuses,
                 "multidata_zip": str(multidata_zip),
                 "server_url": server_url,
                 "slot_data_path": str(slot_data_path),
@@ -643,7 +674,7 @@ def run_real_ap_server_smoke(
             raise AssertionError(f"slotName mismatch from real AP: {inbound}")
 
         outbound_path = archipelago_dir / "Bridge-Outbound.json"
-        outbound_path.write_text(json.dumps({"completedChecks": list(RUNTIME_CHECKS)}, indent=2), encoding="utf-8")
+        write_native_outbound(outbound_path, inbound, list(RUNTIME_CHECKS))
         log("submitting one mission victory and one cluster check")
         run_bridge(bridge_exe, archipelago_dir, server_url)
         assert_completed_locations(archipelago_dir / "BridgeSession.json", expected, expected_checks, "submit run")
@@ -653,7 +684,7 @@ def run_real_ap_server_smoke(
         run_bridge(bridge_exe, reconnect_dir, server_url, "--reset-session")
         assert_completed_locations(reconnect_dir / "BridgeSession.json", expected, expected_checks, "fresh reconnect")
 
-        outbound_path.write_text(json.dumps({"completedChecks": list(RUNTIME_CHECKS)}, indent=2), encoding="utf-8")
+        write_native_outbound(outbound_path, inbound, list(RUNTIME_CHECKS))
         log("resubmitting duplicate completions to verify idempotency")
         run_bridge(bridge_exe, archipelago_dir, server_url)
 

@@ -4,14 +4,32 @@
 
 **Canonical status**: This document supersedes the older numeric-strength-first planning language for alpha logic.
 
+**October 23 integration status:** The current six camp weaknesses and tested
+counter policy are described in [Foundry-Offline-Integration.md](Foundry-Offline-Integration.md).
+Older class tables below are historical examples, not replacement rules. The
+exact per-map Hold/Win table remains deliberately unauthored. Descriptive mission
+stubs and low/medium/high floor names are not executable requirements. Paladin,
+Marauder and SCUD Launcher promotions remain separate from the unit unlock, as
+approved on October 15; there is no approved automatic promotion-ownership rule.
+Supported defender upgrades may use their exact three-trial evidence, but base,
+salvaged and upgraded defenders must never borrow one another's results.
+
+**October 23 mission proposal:** See
+[Mission Requirements Proposal](Mission-Requirements-Proposal-2026-10-23.md) for
+the separate, unapproved 16-row Hold/Win draft, money/production considerations,
+placement-tool connection and proposed earned/shuffled promotion YAML choices.
+This is not an enabled mission table. Seven existing native unlock groups now
+have additive AP/bridge bindings (IDs 270100012..270100018); this adds no new item
+granularity mode, grants no research/science, and does not qualify missing combat
+evidence. Original IDs, settings and authored source remain unchanged.
+
 **Historical note**: The following files still exist in the repo, but they are no longer the design authority for alpha logic:
 
 - `Data/Archipelago/enemy_general_profiles.json`
 - `scripts/archipelago_logic_prerequisites.py`
-- `Data/Archipelago/Slot-Data-Format.md`
 - `Data/Archipelago/options_schema.yaml`
 
-They should be treated as implementation scaffolding or historical drafts until they are rewritten to match this guide.
+They should be treated as implementation scaffolding or historical drafts until they are rewritten to match this guide. By contrast, `Data/Archipelago/Slot-Data-Format.md` (`slotDataVersion: 2`) is now the active canonical seed payload specification.
 
 **External AP patterns this guide follows**:
 
@@ -338,7 +356,7 @@ The future bridge payload must be per-seed and per-unit, not slot-count based. A
 
 - `completedChecks` should stay the game's local source of truth for cluster-unit kills.
 - The bridge should map completed cluster runtime keys to AP numeric IDs before server submission.
-- `Slot-Data-Format.md` must eventually be rewritten around this per-unit payload model.
+- `Data/Archipelago/Slot-Data-Format.md` (`slotDataVersion: 2`) defines this active canonical per-unit seed payload model.
 
 ---
 
@@ -365,7 +383,8 @@ The future bridge payload must be per-seed and per-unit, not slot-count based. A
 | Core logic groups | `Shared_MachineGunVehicles`, `Shared_RocketInfantry`, `Shared_Tanks`, `Shared_Artillery`, `Upgrade_Radar` | `progression` | all are referenced by cluster or mission logic |
 | Mission buff items | `Progressive Starting Money`, `Progressive Production` | `progression` | logic-relevant mission gates |
 | Mixed combat support | `Shared_InfantryVehicles`, `Shared_MiscVehicles`, `Shared_MiscInfantry` | `useful` | support-only in alpha |
-| Mission support / late tech | `Shared_BaseDefenses`, `Shared_WarFactoriesArmsDealers`, `Shared_AirFields`, `Shared_ComanchesHelixes`, `Shared_PlaneTypeAircraft`, `Shared_MiscUnits`, `Shared_AltMoneyBuildings`, `Shared_StrategyBuildings`, `Shared_Superweapons` | `useful` | never required by alpha core logic |
+| Required production / tech | `Shared_WarFactoriesArmsDealers`, `Shared_StrategyBuildings`, `Shared_BaseDefenses` | `progression` | vehicle factories plus route-specific artillery tech; ChinaPropagandaCenter belongs to BaseDefenses, not StrategyBuildings; facilities do not satisfy weaknesses alone |
+| Mission support / late tech | `Shared_AirFields`, `Shared_ComanchesHelixes`, `Shared_PlaneTypeAircraft`, `Shared_MiscUnits`, `Shared_AltMoneyBuildings`, `Shared_Superweapons` | `useful` | not currently required by alpha core logic |
 | Ignored-by-logic helper items | `Shared_Drones` | `useful` | real item, but never counted by alpha logic |
 | Non-logic upgrades | `Upgrade_Weapons`, `Upgrade_Infantry`, `Upgrade_Vehicles`, `Upgrade_Aircraft`, `Upgrade_Mines` | `useful` | strong power, not logic proofs |
 | Conditional future logic item | `Upgrade_CaptureBuilding` | `useful` by default, `progression` only if capture-building locations are enabled later | conditional promotion only |
@@ -437,8 +456,8 @@ Bridge transport rule:
 | `Shared_InfantryVehicles` | support only; no standalone green |
 | `Shared_MiscVehicles` | support only; no standalone green |
 | `Shared_MiscInfantry` | support only; no standalone green |
-| `Shared_BaseDefenses` | mission-only support; no off-base cluster credit |
-| `Shared_WarFactoriesArmsDealers` | useful throughput support only |
+| `Shared_BaseDefenses` | no off-base weakness credit; progression prerequisite for China artillery because it contains ChinaPropagandaCenter |
+| `Shared_WarFactoriesArmsDealers` | no standalone weakness credit; progression prerequisite for vehicle unit items |
 | `Shared_AirFields` | useful route support only |
 | `Shared_ComanchesHelixes` | useful mission support only |
 | `Shared_PlaneTypeAircraft` | useful mission support only |
@@ -488,6 +507,15 @@ Alpha-facing options and presets are narrowed to match the grouped, replayable, 
 | `starting_generals_usa` | supported | valid seed-facing option |
 | `starting_generals_china` | supported | valid seed-facing option |
 | `starting_generals_gla` | supported | valid seed-facing option |
+
+The three starting-general choices each select exactly one general from their
+faction, defaulting to `random`, as specified in `Data/Archipelago/options_schema.yaml`.
+The AP world resolves random choices once with its per-world seeded RNG. Explicit
+choices are preserved. An unsupported combination fails with missing-route diagnostics;
+it is not rerolled and does not grant extra generals. Canonical values are
+`air_force/laser/superweapon`, `tank/infantry/nuke`, and `toxin/demolition/stealth`.
+Verified retail prefix aliases are also accepted (`Chem_` means Toxin, runtime ID 6;
+the old duplicate `Toxin_` prefix is not a separate supported choice).
 
 ### Experimental / deferred options
 

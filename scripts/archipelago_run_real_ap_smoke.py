@@ -76,7 +76,14 @@ def main() -> int:
     if not args.skip_materialize:
         run([sys.executable, str(MATERIALIZE)])
 
-    run([str(python), str(SMOKE)])
+    run([str(python), str(SCRIPTS / "tests" / "test_archipelago_starter_options.py")])
+
+    for preset in ("default", "minimal"):
+        for seed in (12345, 54321):
+            run([str(python), str(SMOKE), "--required", "--preset", preset, "--seed", str(seed)])
+            run([str(python), str(SMOKE), "--required", "--preset", preset, "--seed", str(seed), "--starters", "2,5,6"])
+    for starters in ("2,4,8", "2,3"):
+        run([str(python), str(SMOKE), "--required", "--preset", "default", "--starters", starters, "--expect-invalid-starters"])
     print("PASS: real AP smoke environment is ready", flush=True)
     return 0
 

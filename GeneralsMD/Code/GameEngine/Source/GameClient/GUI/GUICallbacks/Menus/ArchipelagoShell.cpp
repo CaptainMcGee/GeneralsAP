@@ -33,6 +33,19 @@
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/Image.h"
 #include "Common/NameKeyGenerator.h"
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/ArchipelagoJson.h"
+#include "GameLogic/APMapNames.h"
+#include "GameLogic/APBridgeStatus.h"
+#ifdef _WIN32
+#include "GameLogic/APPrivateBridgeMenu.h"
+#endif
+#include "Common/GlobalData.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
+#include "GameClient/CampaignManager.h"
+#include "GameClient/ChallengeGenerals.h"
+#include "GameClient/APLogicMapView.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,11 +53,16 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <time.h>
 
 Image *getMapPreviewImage( AsciiString mapName );
 
 namespace
 {
+#ifdef _WIN32
+    APPrivateBridge::Worker s_privateWorker;
+    std::string s_privateInstance;
+#endif
 	const char *const AP_FIXTURE_PATH = "Data\\Archipelago\\APShellReviewFixture.json";
 	const char *const AP_REVIEW_FLAG_PATH = "UserData\\Archipelago\\APShellReviewOpen.txt";
 	const Color AP_LIST_COLOR = GameMakeColor(255, 255, 255, 255);
@@ -123,6 +141,9 @@ namespace
 		AsciiString emblemAbbrev;
 		Bool selected;
 		std::vector<APClusterFixture> clusters;
+		Bool entryAllowed;
+
+		APMissionFixture() : selected(FALSE), entryAllowed(FALSE) {}
 	};
 
 	struct APCheckFixture
@@ -130,7 +151,10 @@ namespace
 		AsciiString id;
 		AsciiString label;
 		AsciiString source;
+		AsciiString templateName;
 		Bool checked;
+		Bool acknowledged;
+		APCheckFixture() : checked(FALSE), acknowledged(FALSE) {}
 	};
 
 	struct APFixtureData
@@ -157,6 +181,13 @@ namespace
 	};
 
 	static APFixtureData s_fixture;
+	static APFixtureData s_playerData;
+	static APBridgeStatus::Snapshot s_bridgeStatus;
+	static std::string s_playerIdentity;
+	static time_t s_playerRefreshTime = 0;
+	// Mission Intel is a native-state view, not part of the retained shell review fixture.
+	static APFixtureData s_missionData;
+	static AsciiString s_missionSeed, s_missionSlot, s_missionSourceHash;
 	static APScreenState s_screenStates[AP_SCREEN_COUNT];
 	static Bool s_reviewCaptureDone = FALSE;
 
@@ -213,216 +244,36 @@ namespace
 		return AsciiString(content.substr(begin, end - begin).c_str());
 	}
 
-	static size_t skipWhitespace(const std::string &text, size_t pos)
+	static AsciiString readJsonString(const ArchipelagoJson::JsonValue *obj, const char *key)
 	{
-		while (pos < text.size() && isspace(static_cast<unsigned char>(text[pos])))
-			++pos;
-		return pos;
+		const ArchipelagoJson::JsonValue *v = obj ? obj->get(key) : nullptr;
+		return (v && v->type == ArchipelagoJson::JsonValue::JSON_STRING) ? AsciiString(v->stringValue.c_str()) : AsciiString::TheEmptyString;
 	}
 
-	static size_t findKey(const std::string &text, const char *key, size_t from = 0)
+	static Bool readJsonBool(const ArchipelagoJson::JsonValue *obj, const char *key, Bool defaultValue)
 	{
-		std::string quoted("\"");
-		quoted += key;
-		quoted += "\"";
-		return text.find(quoted, from);
+		const ArchipelagoJson::JsonValue *v = obj ? obj->get(key) : nullptr;
+		return (v && v->type == ArchipelagoJson::JsonValue::JSON_BOOL) ? (v->boolValue ? TRUE : FALSE) : defaultValue;
 	}
 
-	static Bool extractDelimited(const std::string &text, size_t openPos, char openChar, char closeChar, std::string &out)
+	static Int readJsonInt(const ArchipelagoJson::JsonValue *obj, const char *key, Int defaultValue)
 	{
-		if (openPos == std::string::npos || openPos >= text.size() || text[openPos] != openChar)
-			return FALSE;
-
-		Int depth = 0;
-		Bool inString = FALSE;
-		Bool escaped = FALSE;
-		for (size_t index = openPos; index < text.size(); ++index)
-		{
-			char current = text[index];
-			if (inString)
-			{
-				if (escaped)
-				{
-					escaped = FALSE;
-				}
-				else if (current == '\\')
-				{
-					escaped = TRUE;
-				}
-				else if (current == '"')
-				{
-					inString = FALSE;
-				}
-				continue;
-			}
-
-			if (current == '"')
-			{
-				inString = TRUE;
-				continue;
-			}
-
-			if (current == openChar)
-				++depth;
-			else if (current == closeChar)
-			{
-				--depth;
-				if (depth == 0)
-				{
-					out = text.substr(openPos, index - openPos + 1);
-					return TRUE;
-				}
-			}
-		}
-
-		return FALSE;
+		const ArchipelagoJson::JsonValue *v = obj ? obj->get(key) : nullptr;
+		return (v && v->type == ArchipelagoJson::JsonValue::JSON_NUMBER) ? static_cast<Int>(v->numberValue) : defaultValue;
 	}
 
-	static Bool extractValue(const std::string &text, const char *key, std::string &out)
-	{
-		size_t keyPos = findKey(text, key);
-		if (keyPos == std::string::npos)
-			return FALSE;
-		size_t colon = text.find(':', keyPos);
-		if (colon == std::string::npos)
-			return FALSE;
-		size_t valuePos = skipWhitespace(text, colon + 1);
-		if (valuePos >= text.size())
-			return FALSE;
-		if (text[valuePos] == '{')
-			return extractDelimited(text, valuePos, '{', '}', out);
-		if (text[valuePos] == '[')
-			return extractDelimited(text, valuePos, '[', ']', out);
-
-		size_t end = valuePos;
-		while (end < text.size() && text[end] != ',' && text[end] != '\n' && text[end] != '\r' && text[end] != '}')
-			++end;
-		out = text.substr(valuePos, end - valuePos);
-		return TRUE;
-	}
-
-	static std::string parseStringValue(const std::string &value)
-	{
-		size_t open = value.find('"');
-		if (open == std::string::npos)
-			return std::string();
-		std::string result;
-		Bool escaped = FALSE;
-		for (size_t index = open + 1; index < value.size(); ++index)
-		{
-			char current = value[index];
-			if (escaped)
-			{
-				result.push_back(current);
-				escaped = FALSE;
-			}
-			else if (current == '\\')
-			{
-				escaped = TRUE;
-			}
-			else if (current == '"')
-			{
-				break;
-			}
-			else
-			{
-				result.push_back(current);
-			}
-		}
-		return result;
-	}
-
-	static AsciiString readStringField(const std::string &text, const char *key)
-	{
-		std::string value;
-		if (!extractValue(text, key, value))
-			return AsciiString::TheEmptyString;
-		return AsciiString(parseStringValue(value).c_str());
-	}
-
-	static Bool readBoolField(const std::string &text, const char *key, Bool defaultValue)
-	{
-		std::string value;
-		if (!extractValue(text, key, value))
-			return defaultValue;
-		value = value.substr(skipWhitespace(value, 0));
-		if (value.find("true") == 0)
-			return TRUE;
-		if (value.find("false") == 0)
-			return FALSE;
-		return defaultValue;
-	}
-
-	static Int readIntField(const std::string &text, const char *key, Int defaultValue)
-	{
-		std::string value;
-		if (!extractValue(text, key, value))
-			return defaultValue;
-
-		const char *begin = value.c_str();
-		char *end = nullptr;
-		long parsed = strtol(begin, &end, 10);
-		if (begin == end)
-			return defaultValue;
-		return static_cast<Int>(parsed);
-	}
-
-	static std::vector<AsciiString> readStringArrayField(const std::string &text, const char *key)
+	static std::vector<AsciiString> readJsonStringArray(const ArchipelagoJson::JsonValue *obj, const char *key)
 	{
 		std::vector<AsciiString> items;
-		std::string arrayText;
-		if (!extractValue(text, key, arrayText))
+		const ArchipelagoJson::JsonValue *v = obj ? obj->get(key) : nullptr;
+		if (!v || v->type != ArchipelagoJson::JsonValue::JSON_ARRAY)
 			return items;
-
-		size_t pos = 0;
-		while (TRUE)
+		for (size_t i = 0; i < v->arrayValue.size(); ++i)
 		{
-			size_t open = arrayText.find('"', pos);
-			if (open == std::string::npos)
-				break;
-			size_t close = open + 1;
-			Bool escaped = FALSE;
-			for (; close < arrayText.size(); ++close)
-			{
-				char current = arrayText[close];
-				if (escaped)
-				{
-					escaped = FALSE;
-				}
-				else if (current == '\\')
-				{
-					escaped = TRUE;
-				}
-				else if (current == '"')
-				{
-					break;
-				}
-			}
-			if (close >= arrayText.size())
-				break;
-			items.push_back(AsciiString(arrayText.substr(open + 1, close - open - 1).c_str()));
-			pos = close + 1;
+			if (v->arrayValue[i].type == ArchipelagoJson::JsonValue::JSON_STRING)
+				items.push_back(AsciiString(v->arrayValue[i].stringValue.c_str()));
 		}
-
 		return items;
-	}
-
-	static std::vector<std::string> splitObjectArray(const std::string &arrayText)
-	{
-		std::vector<std::string> objects;
-		size_t pos = 0;
-		while (TRUE)
-		{
-			size_t open = arrayText.find('{', pos);
-			if (open == std::string::npos)
-				break;
-			std::string objectText;
-			if (!extractDelimited(arrayText, open, '{', '}', objectText))
-				break;
-			objects.push_back(objectText);
-			pos = open + objectText.size();
-		}
-		return objects;
 	}
 
 	static AsciiString joinValues(const std::vector<AsciiString> &values, const char *emptyText)
@@ -495,71 +346,78 @@ namespace
 			return;
 		}
 
-		std::string section;
-		if (extractValue(content, "deck", section))
+		ArchipelagoJson::JsonValue root;
+		std::string parseError;
+		if (!ArchipelagoJson::JsonParser(content).parse(root, parseError) || root.type != ArchipelagoJson::JsonValue::JSON_OBJECT)
 		{
-			s_fixture.deck.hint = readStringField(section, "hint");
-			s_fixture.deck.completedCheckCount = readIntField(section, "completed_check_count", -1);
-			s_fixture.deck.pendingCheckCount = readIntField(section, "pending_check_count", -1);
-			s_fixture.deck.playerSlotLabel = readStringField(section, "player_slot_label");
+			s_fixture.loaded = TRUE;
+			return;
 		}
 
-		if (extractValue(content, "connection", section))
+		if (const ArchipelagoJson::JsonValue *deck = root.get("deck"))
 		{
-			s_fixture.connection.state = readStringField(section, "state");
-			s_fixture.connection.host = readStringField(section, "host");
-			s_fixture.connection.port = readStringField(section, "port");
-			s_fixture.connection.slot = readStringField(section, "slot");
-			s_fixture.connection.playerName = readStringField(section, "player_name");
-			s_fixture.connection.lastError = readStringField(section, "last_error");
+			s_fixture.deck.hint = readJsonString(deck, "hint");
+			s_fixture.deck.completedCheckCount = readJsonInt(deck, "completed_check_count", -1);
+			s_fixture.deck.pendingCheckCount = readJsonInt(deck, "pending_check_count", -1);
+			s_fixture.deck.playerSlotLabel = readJsonString(deck, "player_slot_label");
 		}
 
-		if (extractValue(content, "mission_selector", section))
+		if (const ArchipelagoJson::JsonValue *conn = root.get("connection"))
 		{
-			s_fixture.missionSelector.currentId = readStringField(section, "current_id");
-			std::string optionsSection;
-			if (extractValue(section, "options", optionsSection))
+			s_fixture.connection.state = readJsonString(conn, "state");
+			s_fixture.connection.host = readJsonString(conn, "host");
+			s_fixture.connection.port = readJsonString(conn, "port");
+			s_fixture.connection.slot = readJsonString(conn, "slot");
+			s_fixture.connection.playerName = readJsonString(conn, "player_name");
+			s_fixture.connection.lastError = readJsonString(conn, "last_error");
+		}
+
+		if (const ArchipelagoJson::JsonValue *selector = root.get("mission_selector"))
+		{
+			s_fixture.missionSelector.currentId = readJsonString(selector, "current_id");
+			const ArchipelagoJson::JsonValue *opts = selector->get("options");
+			if (opts && opts->type == ArchipelagoJson::JsonValue::JSON_ARRAY)
 			{
-				std::vector<std::string> optionObjects = splitObjectArray(optionsSection);
-				for (size_t optionIndex = 0; optionIndex < optionObjects.size(); ++optionIndex)
+				for (size_t optionIndex = 0; optionIndex < opts->arrayValue.size(); ++optionIndex)
 				{
+					const ArchipelagoJson::JsonValue &optVal = opts->arrayValue[optionIndex];
 					APMissionSelectorOption option;
-					option.id = readStringField(optionObjects[optionIndex], "id");
-					option.label = readStringField(optionObjects[optionIndex], "label");
+					option.id = readJsonString(&optVal, "id");
+					option.label = readJsonString(&optVal, "label");
 					s_fixture.missionSelector.options.push_back(option);
 				}
 			}
 		}
 
-		if (extractValue(content, "missions", section))
+		if (const ArchipelagoJson::JsonValue *missions = root.get("missions"); missions && missions->type == ArchipelagoJson::JsonValue::JSON_ARRAY)
 		{
-			std::vector<std::string> objects = splitObjectArray(section);
-			for (size_t index = 0; index < objects.size(); ++index)
+			for (size_t index = 0; index < missions->arrayValue.size(); ++index)
 			{
+				const ArchipelagoJson::JsonValue &mVal = missions->arrayValue[index];
 				APMissionFixture mission;
-				mission.id = readStringField(objects[index], "id");
-				mission.label = readStringField(objects[index], "label");
-				mission.status = readStringField(objects[index], "status");
-				mission.holdMissing = readStringArrayField(objects[index], "hold_missing");
-				mission.winMissing = readStringArrayField(objects[index], "win_missing");
-				mission.minimapImage = readStringField(objects[index], "minimap_image");
-				mission.emblemImage = readStringField(objects[index], "emblem_image");
-				mission.emblemAbbrev = readStringField(objects[index], "emblem_abbrev");
-				mission.selected = readBoolField(objects[index], "selected", FALSE);
-				std::string clusterSection;
-				if (extractValue(objects[index], "clusters", clusterSection))
+				mission.id = readJsonString(&mVal, "id");
+				mission.label = readJsonString(&mVal, "label");
+				mission.status = readJsonString(&mVal, "status");
+				mission.holdMissing = readJsonStringArray(&mVal, "hold_missing");
+				mission.winMissing = readJsonStringArray(&mVal, "win_missing");
+				mission.minimapImage = readJsonString(&mVal, "minimap_image");
+				mission.emblemImage = readJsonString(&mVal, "emblem_image");
+				mission.emblemAbbrev = readJsonString(&mVal, "emblem_abbrev");
+				mission.selected = readJsonBool(&mVal, "selected", FALSE);
+				const ArchipelagoJson::JsonValue *clusters = mVal.get("clusters");
+				if (clusters && clusters->type == ArchipelagoJson::JsonValue::JSON_ARRAY)
 				{
-					std::vector<std::string> clusterObjects = splitObjectArray(clusterSection);
-					for (size_t clusterIndex = 0; clusterIndex < clusterObjects.size(); ++clusterIndex)
+					for (size_t clusterIndex = 0; clusterIndex < clusters->arrayValue.size(); ++clusterIndex)
 					{
+						const ArchipelagoJson::JsonValue &cVal = clusters->arrayValue[clusterIndex];
 						APClusterFixture cluster;
-						cluster.id = readStringField(clusterObjects[clusterIndex], "id");
-						cluster.label = readStringField(clusterObjects[clusterIndex], "label");
-						cluster.status = readStringField(clusterObjects[clusterIndex], "state");
-						cluster.missingTypes = readStringArrayField(clusterObjects[clusterIndex], "missing_types");
-						cluster.markerX = readIntField(clusterObjects[clusterIndex], "marker_x", 0);
-						cluster.markerY = readIntField(clusterObjects[clusterIndex], "marker_y", 0);
-						cluster.selected = readBoolField(clusterObjects[clusterIndex], "selected", FALSE);
+						cluster.id = readJsonString(&cVal, "id");
+						cluster.label = readJsonString(&cVal, "label");
+						cluster.status = readJsonString(&cVal, "state");
+						cluster.missingTypes = readJsonStringArray(&cVal, "missing_types");
+						cluster.markerX = readJsonInt(&cVal, "marker_x", 0);
+						cluster.markerY = readJsonInt(&cVal, "marker_y", 0);
+						cluster.selected = readJsonBool(&cVal, "selected", FALSE);
 						mission.clusters.push_back(cluster);
 					}
 				}
@@ -567,16 +425,16 @@ namespace
 			}
 		}
 
-		if (extractValue(content, "checks", section))
+		if (const ArchipelagoJson::JsonValue *checks = root.get("checks"); checks && checks->type == ArchipelagoJson::JsonValue::JSON_ARRAY)
 		{
-			std::vector<std::string> objects = splitObjectArray(section);
-			for (size_t index = 0; index < objects.size(); ++index)
+			for (size_t index = 0; index < checks->arrayValue.size(); ++index)
 			{
+				const ArchipelagoJson::JsonValue &chVal = checks->arrayValue[index];
 				APCheckFixture check;
-				check.id = readStringField(objects[index], "id");
-				check.label = readStringField(objects[index], "label");
-				check.source = readStringField(objects[index], "source");
-				check.checked = readBoolField(objects[index], "checked", FALSE);
+				check.id = readJsonString(&chVal, "id");
+				check.label = readJsonString(&chVal, "label");
+				check.source = readJsonString(&chVal, "source");
+				check.checked = readJsonBool(&chVal, "checked", FALSE);
 				s_fixture.checks.push_back(check);
 			}
 		}
@@ -599,27 +457,27 @@ namespace
 
 	static Int defaultSelectedMissionIndex()
 	{
-		if (!s_fixture.missionSelector.currentId.isEmpty())
+		if (!s_missionData.missionSelector.currentId.isEmpty())
 		{
-			for (size_t index = 0; index < s_fixture.missions.size(); ++index)
+			for (size_t index = 0; index < s_missionData.missions.size(); ++index)
 			{
-				if (s_fixture.missions[index].id.compareNoCase(s_fixture.missionSelector.currentId) == 0)
+				if (s_missionData.missions[index].id.compareNoCase(s_missionData.missionSelector.currentId) == 0)
 					return static_cast<Int>(index);
 			}
 		}
-		for (size_t index = 0; index < s_fixture.missions.size(); ++index)
-			if (s_fixture.missions[index].selected)
+		for (size_t index = 0; index < s_missionData.missions.size(); ++index)
+			if (s_missionData.missions[index].selected)
 				return static_cast<Int>(index);
-		return s_fixture.missions.empty() ? -1 : 0;
+		return s_missionData.missions.empty() ? -1 : 0;
 	}
 
 	static Int findMissionIndexById(const AsciiString &missionId)
 	{
 		if (missionId.isEmpty())
 			return -1;
-		for (size_t index = 0; index < s_fixture.missions.size(); ++index)
+		for (size_t index = 0; index < s_missionData.missions.size(); ++index)
 		{
-			if (s_fixture.missions[index].id.compareNoCase(missionId) == 0)
+			if (s_missionData.missions[index].id.compareNoCase(missionId) == 0)
 				return static_cast<Int>(index);
 		}
 		return -1;
@@ -635,6 +493,8 @@ namespace
 
 	static Color missionStatusColor(const AsciiString &status)
 	{
+		if (status.compareNoCase("available") == 0)
+			return AP_INFO_COLOR;
 		if (status.compareNoCase("completed") == 0 || status.compareNoCase("win") == 0)
 			return AP_GREEN_COLOR;
 		if (status.compareNoCase("hold") == 0)
@@ -644,6 +504,8 @@ namespace
 
 	static Color clusterStatusColor(const AsciiString &status)
 	{
+		if (status.compareNoCase("unknown") == 0)
+			return AP_MUTED_COLOR;
 		if (status.compareNoCase("green") == 0)
 			return AP_GREEN_COLOR;
 		if (status.compareNoCase("yellow") == 0)
@@ -651,11 +513,115 @@ namespace
 		return AP_RED_COLOR;
 	}
 
+	static std::string readBridgeStatus()
+	{
+		if (!TheGlobalData) return std::string();
+		AsciiString path = TheGlobalData->getPath_UserData();
+		path.concat("Archipelago\\Bridge-Status.json");
+		std::ifstream input(path.str(), std::ios::binary);
+		std::string bytes;
+		char buffer[4096];
+		while (input && bytes.size() <= APBridgeStatus::MAX_BYTES)
+		{
+			input.read(buffer, sizeof(buffer));
+			bytes.append(buffer, static_cast<size_t>(input.gcount()));
+		}
+		return bytes;
+	}
+
+	static Bool refreshPlayerData(Bool force = FALSE)
+	{
+		const time_t now = time(NULL);
+		if (!force && now == s_playerRefreshTime) return FALSE;
+		s_playerRefreshTime = now;
+		APFixtureData next;
+		APBridgeStatus::Identity identity;
+#ifdef _WIN32
+        identity.bridgeInstance = s_privateInstance;
+#endif
+		std::map<std::string, int> selectedIds;
+		const ArchipelagoSlotData* data = TheArchipelagoState
+			? TheArchipelagoState->getMissionSelectionSlotData() : NULL;
+		if (data)
+		{
+			next.loaded = TRUE;
+			identity.seed = data->getSeedId().str();
+			identity.slot = data->getSlotName().str();
+			identity.nonce = data->getSessionNonce().str();
+			identity.sourceHash = data->getSourceHash().str();
+			identity.combatHash = data->getCombatProfileHash().str();
+			next.connection.slot = data->getSlotName();
+			const char* keys[] = { "air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss" };
+			const char* labels[] = { "Air Force", "Laser", "Superweapons", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
+			for (size_t i = 0; i < 8; ++i)
+			{
+				const ArchipelagoSlotMap* map = data->findMapByKey(keys[i]);
+				if (!map) continue;
+				APCheckFixture victory;
+				victory.id = map->missionRuntimeKey;
+				victory.label = "Mission victory";
+				victory.source = labels[i];
+				victory.checked = TheArchipelagoState->isCheckComplete(victory.id);
+				next.checks.push_back(victory);
+				selectedIds[victory.id.str()] = map->missionApLocationId;
+				identity.selectedLocations.insert(map->missionApLocationId);
+				for (size_t c = 0; c < map->clusters.size(); ++c)
+					for (size_t u = 0; u < map->clusters[c].units.size(); ++u)
+					{
+						const ArchipelagoSlotUnit& unit = map->clusters[c].units[u];
+						APCheckFixture row;
+						row.id = unit.runtimeKey;
+						row.label = map->clusters[c].tier;
+						row.label.concat(" camp");
+						row.templateName = unit.defenderTemplate;
+						row.source = labels[i];
+						row.checked = TheArchipelagoState->isCheckComplete(row.id);
+						next.checks.push_back(row);
+						selectedIds[row.id.str()] = unit.apLocationId;
+						identity.selectedLocations.insert(unit.apLocationId);
+					}
+			}
+		}
+		APBridgeStatus::Snapshot status = APBridgeStatus::parse(readBridgeStatus(), identity, static_cast<double>(now));
+#ifdef _WIN32
+        if (!s_privateInstance.empty())
+        {
+            APPrivateBridge::Worker::Phase phase = s_privateWorker.phase();
+            status = APBridgeStatus::requireOwnedState(status, phase == APPrivateBridge::Worker::Ready,
+                phase == APPrivateBridge::Worker::Starting, phase == APPrivateBridge::Worker::Stopping);
+        }
+#endif
+		if (data)
+		{
+			for (size_t i = 0; i < next.checks.size(); ++i)
+			{
+				// Resolve only already-selected canonical IDs; no completion is written.
+				next.checks[i].acknowledged = status.acknowledged.count(selectedIds[next.checks[i].id.str()]) != 0;
+				next.checks[i].checked = next.checks[i].checked || next.checks[i].acknowledged;
+			}
+		}
+		const std::string session = identity.seed + "\n" + identity.slot + "\n" + identity.nonce
+			+ "\n" + identity.sourceHash + "\n" + identity.combatHash;
+		Bool changed = next.loaded != s_playerData.loaded || session != s_playerIdentity
+			|| status.state != s_bridgeStatus.state || status.message != s_bridgeStatus.message
+			|| next.checks.size() != s_playerData.checks.size();
+		for (size_t i = 0; !changed && i < next.checks.size(); ++i)
+			changed = next.checks[i].id != s_playerData.checks[i].id
+				|| next.checks[i].label != s_playerData.checks[i].label
+				|| next.checks[i].templateName != s_playerData.checks[i].templateName
+				|| next.checks[i].checked != s_playerData.checks[i].checked
+				|| next.checks[i].acknowledged != s_playerData.checks[i].acknowledged;
+		s_playerData = next;
+		s_playerIdentity = session;
+		s_bridgeStatus = status;
+		return changed;
+	}
+
 	static Color connectionStatusColor()
 	{
-		if (s_fixture.connection.state.compareNoCase("connected") == 0)
+		if (s_bridgeStatus.state == "connected")
 			return AP_GREEN_COLOR;
-		if (s_fixture.connection.state.compareNoCase("connecting") == 0)
+		if (s_bridgeStatus.state == "connecting" || s_bridgeStatus.state == "syncing" || s_bridgeStatus.state == "reconnecting")
 			return AP_YELLOW_COLOR;
 		return AP_RED_COLOR;
 	}
@@ -667,6 +633,8 @@ namespace
 
 	static AsciiString missionStateValue(const AsciiString &status)
 	{
+		if (status.compareNoCase("available") == 0)
+			return "ENTRY OPEN";
 		if (status.compareNoCase("completed") == 0)
 			return "COMPLETED";
 		if (status.compareNoCase("win") == 0)
@@ -678,6 +646,8 @@ namespace
 
 	static AsciiString clusterStateValue(const AsciiString &status)
 	{
+		if (status.compareNoCase("unknown") == 0)
+			return "NOT CHECKED";
 		if (status.compareNoCase("green") == 0)
 			return "GREEN";
 		if (status.compareNoCase("yellow") == 0)
@@ -687,23 +657,17 @@ namespace
 
 	static AsciiString holdStatusValue(const APMissionFixture &mission)
 	{
-		return mission.holdMissing.empty() ? AsciiString("READY") : AsciiString("BLOCKED");
+		return "NOT SET";
 	}
 
 	static AsciiString winStatusValue(const APMissionFixture &mission)
 	{
-		return mission.winMissing.empty() ? AsciiString("READY") : AsciiString("BLOCKED");
+		return "NOT SET";
 	}
 
 	static AsciiString connectionSummary()
 	{
-		if (s_fixture.connection.state.compareNoCase("connected") == 0)
-			return "SESSION ONLINE";
-		if (s_fixture.connection.state.compareNoCase("connecting") == 0)
-			return "LINKING...";
-		if (!s_fixture.connection.lastError.isEmpty())
-			return "LINK FAILED";
-		return "OFFLINE";
+		return AsciiString(s_bridgeStatus.message.c_str());
 	}
 
 	static void setButtonAltSoundIfPresent(const char *name, const char *soundName)
@@ -755,39 +719,117 @@ namespace
 
 	static void populateHubScreen()
 	{
-		loadFixtureData();
+		refreshPlayerData(TRUE);
 		setStaticText("ArchipelagoHub.wnd:LabelConnectionState", connectionSummary());
 		setTextColors("ArchipelagoHub.wnd:LabelConnectionState", connectionStatusColor());
 		AsciiString completedText;
-		completedText.format("%d", s_fixture.deck.completedCheckCount >= 0 ? s_fixture.deck.completedCheckCount : countCompletedChecks(s_fixture));
+		completedText.format("%d", countCompletedChecks(s_playerData));
+		if (!s_playerData.loaded) completedText = "--";
+		setStaticText("ArchipelagoHub.wnd:LabelCompletedCaption", "Checks saved");
 		setStaticText("ArchipelagoHub.wnd:LabelCompletedChecksValue", completedText);
 		setTextColors("ArchipelagoHub.wnd:LabelCompletedChecksValue", AP_GREEN_COLOR);
 		AsciiString pendingText;
-		pendingText.format("%d", s_fixture.deck.pendingCheckCount >= 0 ? s_fixture.deck.pendingCheckCount : static_cast<Int>(s_fixture.checks.size()) - countCompletedChecks(s_fixture));
+		pendingText.format("%d", static_cast<Int>(s_playerData.checks.size()) - countCompletedChecks(s_playerData));
+		if (!s_playerData.loaded) pendingText = "--";
+		setStaticText("ArchipelagoHub.wnd:LabelPendingCaption", "Remaining");
 		setStaticText("ArchipelagoHub.wnd:LabelPendingChecksValue", pendingText);
 		setTextColors("ArchipelagoHub.wnd:LabelPendingChecksValue", AP_YELLOW_COLOR);
-		AsciiString playerText = s_fixture.deck.playerSlotLabel.isEmpty() ? s_fixture.connection.playerName : s_fixture.deck.playerSlotLabel;
-		setStaticText("ArchipelagoHub.wnd:LabelPlayerValue", playerText.isEmpty() ? AsciiString("Unknown") : playerText);
+		setStaticText("ArchipelagoHub.wnd:LabelPlayerValue", s_playerData.loaded ? s_playerData.connection.slot : AsciiString("No session"));
 		setTextColors("ArchipelagoHub.wnd:LabelPlayerValue", AP_LIST_COLOR);
-		setStaticText("ArchipelagoHub.wnd:LabelFooterHint", s_fixture.deck.hint.isEmpty() ? AsciiString("Review shell only.") : s_fixture.deck.hint);
+		setStaticText("ArchipelagoHub.wnd:LabelFooterHint", "Connection managed by the external bridge.");
 	}
+
+    static void clearPrivatePassword()
+    {
+        GameWindow* field = findWindow("APConnect.wnd:EditPassword");
+        if (field) GadgetTextEntrySetText(field, UnicodeString::TheEmptyString);
+    }
+
+    static void initializePrivateEntries()
+    {
+        const char* names[] = { "EditHost", "EditPort", "EditSlot", "EditPassword" };
+        for (int i = 0; i < 4; ++i)
+        {
+            AsciiString name("APConnect.wnd:"); name.concat(names[i]);
+            GameWindow* field = findWindow(name.str());
+            if (field)
+            {
+                GadgetTextEntrySetText(field, UnicodeString::TheEmptyString);
+#ifdef _WIN32
+                field->winEnable(APPrivateBridgeMenu::ACTIONS_VERIFIED);
+#else
+                field->winEnable(FALSE);
+#endif
+            }
+        }
+    }
+
+    static void requestPrivateDisconnect()
+    {
+#ifdef _WIN32
+        if (APPrivateBridgeMenu::ACTIONS_VERIFIED) s_privateWorker.requestStop();
+#endif
+        clearPrivatePassword();
+    }
+
+    static void requestPrivateConnection()
+    {
+#ifdef _WIN32
+        if (!APPrivateBridgeMenu::ACTIONS_VERIFIED || !TheGlobalData) return;
+        std::string values[4];
+        const char* names[] = { "EditHost", "EditPort", "EditSlot", "EditPassword" };
+        bool valid = true;
+        for (int i = 0; i < 4; ++i)
+        {
+            AsciiString name("APConnect.wnd:"); name.concat(names[i]);
+            GameWindow* field = findWindow(name.str());
+            if (!field) { valid = false; break; }
+            UnicodeString text = GadgetTextEntryGetText(field);
+            valid = valid && APPrivateBridgeMenu::utf8(std::wstring(text.str(), text.getLength()), values[i]);
+        }
+        clearPrivatePassword();
+        unsigned int port = 0;
+        if (values[1].empty() || values[1].size() > 5) valid = false;
+        for (size_t i = 0; valid && i < values[1].size(); ++i)
+        {
+            if (values[1][i] < '0' || values[1][i] > '9') valid = false;
+            else port = port * 10 + values[1][i] - '0';
+        }
+        valid = valid && port > 0 && port <= 65535;
+        AsciiString user = TheGlobalData->getPath_UserData();
+        int length = MultiByteToWideChar(CP_ACP, 0, user.str(), -1, NULL, 0);
+        std::wstring profile;
+        if (length > 0)
+        {
+            profile.resize(length);
+            MultiByteToWideChar(CP_ACP, 0, user.str(), -1, &profile[0], length);
+            profile.resize(length - 1); profile += L"Archipelago";
+        }
+        else valid = false;
+        std::map<std::string, std::string> identity;
+        const ArchipelagoSlotData* data = TheArchipelagoState ? TheArchipelagoState->getMissionSelectionSlotData() : NULL;
+        identity["seedId"] = data ? data->getSeedId().str() : "";
+        identity["sessionNonce"] = data ? data->getSessionNonce().str() : "";
+        identity["sourceHash"] = data ? data->getSourceHash().str() : "";
+        identity["combatProfileHash"] = data ? data->getCombatProfileHash().str() : "";
+        APPrivateBridge::Worker::Task task;
+        valid = valid && APPrivateBridgeMenu::prepare(profile, "ws://" + values[0] + ":" + values[1] + "/",
+            values[2], values[3], identity, task);
+        if (!values[3].empty()) SecureZeroMemory(&values[3][0], values[3].size());
+        if (valid)
+        {
+            std::string instance = task.instance;
+            if (s_privateWorker.start(std::move(task)))
+            { s_privateInstance = instance; setStaticText("APConnect.wnd:LabelStatus", "Connecting"); return; }
+        }
+        setStaticText("APConnect.wnd:LabelStatus", "Check connection setup");
+#endif
+    }
 
 	static void populateConnectScreen()
 	{
-		loadFixtureData();
-		AsciiString hostText("Host: ");
-		hostText.concat(s_fixture.connection.host);
-		AsciiString portText("Port: ");
-		portText.concat(s_fixture.connection.port);
-		AsciiString slotText("Slot: ");
-		slotText.concat(s_fixture.connection.slot);
-		AsciiString passwordText("Password: ");
-		passwordText.concat(s_fixture.connection.state.compareNoCase("connected") == 0 ? "Stored" : "--");
-		setStaticText("APConnect.wnd:EditHost", hostText);
-		setStaticText("APConnect.wnd:EditPort", portText);
-		setStaticText("APConnect.wnd:EditSlot", slotText);
-		setStaticText("APConnect.wnd:EditPassword", passwordText);
-		setStaticText("APConnect.wnd:LabelPlayer", s_fixture.connection.playerName);
+		refreshPlayerData(TRUE);
+		setStaticText("APConnect.wnd:LabelPlayer", "Managed by the external bridge");
 		setStaticText("APConnect.wnd:LabelStatus", connectionSummary());
 		setTextColors("APConnect.wnd:LabelStatus", connectionStatusColor());
 
@@ -797,6 +839,15 @@ namespace
 			buttonConnect->winEnable(FALSE);
 		if (buttonDisconnect != nullptr)
 			buttonDisconnect->winEnable(FALSE);
+#ifdef _WIN32
+        if (APPrivateBridgeMenu::ACTIONS_VERIFIED)
+        {
+            APPrivateBridge::Worker::Phase phase = s_privateWorker.phase();
+            Bool busy = phase == APPrivateBridge::Worker::Starting || phase == APPrivateBridge::Worker::Ready || phase == APPrivateBridge::Worker::Stopping;
+            if (buttonConnect) buttonConnect->winEnable(!busy);
+            if (buttonDisconnect) buttonDisconnect->winEnable(busy);
+        }
+#endif
 	}
 
 	static void setTextColors(const char *name, Color color)
@@ -816,9 +867,9 @@ namespace
 	static const APMissionFixture *selectedMissionFixture()
 	{
 		APScreenState &state = missionIntelState();
-		if (state.selectedMissionIndex < 0 || state.selectedMissionIndex >= static_cast<Int>(s_fixture.missions.size()))
+		if (state.selectedMissionIndex < 0 || state.selectedMissionIndex >= static_cast<Int>(s_missionData.missions.size()))
 			return nullptr;
-		return &s_fixture.missions[state.selectedMissionIndex];
+		return &s_missionData.missions[state.selectedMissionIndex];
 	}
 
 	static const APClusterFixture *selectedClusterFixture()
@@ -836,7 +887,7 @@ namespace
 	static void ensureMissionIntelSelection()
 	{
 		APScreenState &state = missionIntelState();
-		if (state.selectedMissionIndex < 0 || state.selectedMissionIndex >= static_cast<Int>(s_fixture.missions.size()))
+		if (state.selectedMissionIndex < 0 || state.selectedMissionIndex >= static_cast<Int>(s_missionData.missions.size()))
 			state.selectedMissionIndex = defaultSelectedMissionIndex();
 
 		const APMissionFixture *mission = selectedMissionFixture();
@@ -853,11 +904,11 @@ namespace
 	static void selectMissionIntelMission(Int index)
 	{
 		APScreenState &state = missionIntelState();
-		if (index < 0 || index >= static_cast<Int>(s_fixture.missions.size()))
+		if (index < 0 || index >= static_cast<Int>(s_missionData.missions.size()))
 			return;
 		state.selectedMissionIndex = index;
-		s_fixture.missionSelector.currentId = s_fixture.missions[index].id;
-		state.selectedClusterIndex = defaultSelectedClusterIndex(s_fixture.missions[index]);
+		s_missionData.missionSelector.currentId = s_missionData.missions[index].id;
+		state.selectedClusterIndex = defaultSelectedClusterIndex(s_missionData.missions[index]);
 	}
 
 	static void selectMissionIntelMissionById(const AsciiString &missionId)
@@ -873,6 +924,91 @@ namespace
 		if (mission == nullptr || index < 0 || index >= static_cast<Int>(mission->clusters.size()))
 			return;
 		missionIntelState().selectedClusterIndex = index;
+	}
+
+	static Bool refreshMissionIntelData()
+	{
+		APFixtureData next;
+		next.loaded = TRUE;
+		const ArchipelagoSlotData* data = TheArchipelagoState
+			? TheArchipelagoState->getMissionSelectionSlotData() : NULL;
+		const AsciiString seed = data ? data->getSeedId() : AsciiString::TheEmptyString;
+		const AsciiString slot = data ? data->getSlotName() : AsciiString::TheEmptyString;
+		const AsciiString hash = data ? data->getSlotDataHash() : AsciiString::TheEmptyString;
+		const Bool sameSession = seed == s_missionSeed && slot == s_missionSlot;
+		const APMissionFixture* oldMission = selectedMissionFixture();
+		const APClusterFixture* oldCluster = selectedClusterFixture();
+		const AsciiString selectedId = sameSession && oldMission ? oldMission->id : AsciiString::TheEmptyString;
+		const AsciiString clusterId = sameSession && oldCluster ? oldCluster->id : AsciiString::TheEmptyString;
+		if (data)
+		{
+			const char* keys[] = { "air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss" };
+			const char* labels[] = { "Air Force General", "Laser General", "Superweapons General", "Tank General",
+				"Nuke General", "Stealth General", "Toxin General", "China Boss General" };
+			for (size_t i = 0; i < 8; ++i)
+			{
+				const ArchipelagoSlotMap* map = data->findMapByKey(keys[i]);
+				if (!map || !APMapNames::matches(keys[i], map->mapLeafName.str()))
+					continue;
+				APMissionFixture mission;
+				mission.id = map->mapKey;
+				mission.label = labels[i];
+				mission.entryAllowed = TheArchipelagoState->canEnterChallengeMap(map->mapLeafName);
+				mission.status = mission.entryAllowed ? "available" : "locked";
+				if (TheArchipelagoState->isCheckComplete(map->missionRuntimeKey))
+					mission.status = "completed";
+				// Entry permission does not establish mission or counter requirements.
+				mission.holdMissing.push_back("Not set yet");
+				mission.winMissing.push_back("Not set yet");
+				mission.minimapImage = "Maps\\";
+				mission.minimapImage.concat(map->mapLeafName);
+				mission.minimapImage.concat("\\");
+				mission.minimapImage.concat(map->mapLeafName);
+				mission.minimapImage.concat(".map");
+				next.missions.push_back(mission);
+			}
+		}
+		Bool changed = !s_missionData.loaded || !sameSession || hash != s_missionSourceHash
+			|| next.missions.size() != s_missionData.missions.size();
+		for (size_t i = 0; !changed && i < next.missions.size(); ++i)
+			changed = next.missions[i].id != s_missionData.missions[i].id
+				|| next.missions[i].status != s_missionData.missions[i].status
+				|| next.missions[i].entryAllowed != s_missionData.missions[i].entryAllowed;
+		if (!changed)
+			return FALSE;
+		// Camp rows only need rebuilding when the verified source or admission
+		// state changes, not on every shell frame.
+		for (size_t i = 0; data && i < next.missions.size(); ++i)
+		{
+			const ArchipelagoSlotMap* map = data->findMapByKey(next.missions[i].id);
+			for (size_t c = 0; c < map->clusters.size(); ++c)
+			{
+				APClusterFixture camp;
+				camp.id = map->clusters[c].clusterKey;
+				camp.label = map->clusters[c].clusterKey;
+				camp.status = "unknown";
+				camp.missingTypes.push_back("Not checked yet");
+				next.missions[i].clusters.push_back(camp);
+			}
+		}
+		next.missionSelector.currentId = selectedId;
+		s_missionData = next;
+		s_missionSeed = seed;
+		s_missionSlot = slot;
+		s_missionSourceHash = hash;
+		APScreenState& state = missionIntelState();
+		state.selectedMissionIndex = defaultSelectedMissionIndex();
+		state.selectedClusterIndex = -1;
+		const APMissionFixture* selected = selectedMissionFixture();
+		if (selected)
+		{
+			for (size_t i = 0; i < selected->clusters.size(); ++i)
+				if (selected->clusters[i].id == clusterId)
+					state.selectedClusterIndex = static_cast<Int>(i);
+			if (state.selectedClusterIndex < 0)
+				state.selectedClusterIndex = defaultSelectedClusterIndex(*selected);
+		}
+		return TRUE;
 	}
 
 	static const Image *resolvePreviewImage(const AsciiString &imageName)
@@ -955,17 +1091,8 @@ namespace
 	static void populateMissionIntelMarkers()
 	{
 		hideUnusedMarkers();
-
-		const APMissionFixture *mission = selectedMissionFixture();
-		if (mission == nullptr)
-			return;
-
-		char markerName[64];
-		for (Int index = 0; index < static_cast<Int>(mission->clusters.size()) && index < AP_MARKER_COUNT; ++index)
-		{
-			_snprintf(markerName, sizeof(markerName), "APMissionIntel.wnd:ButtonClusterMarker%02d", index + 1);
-			configureMarkerButton(findWindow(markerName), mission->clusters[index], index == missionIntelState().selectedClusterIndex);
-		}
+		// The seed does not carry a verified world-to-preview transform. Never
+		// draw the old fixture's pixel coordinates over a real selected map.
 	}
 
 	static void populateMissionIntelSelector()
@@ -978,13 +1105,13 @@ namespace
 		GadgetComboBoxSetIsEditable(combo, FALSE);
 
 		Int selectedPos = -1;
-		if (!s_fixture.missionSelector.options.empty())
+		if (!s_missionData.missionSelector.options.empty())
 		{
-			for (size_t index = 0; index < s_fixture.missionSelector.options.size(); ++index)
+			for (size_t index = 0; index < s_missionData.missionSelector.options.size(); ++index)
 			{
-				const APMissionSelectorOption &option = s_fixture.missionSelector.options[index];
+				const APMissionSelectorOption &option = s_missionData.missionSelector.options[index];
 				Int missionIndex = findMissionIndexById(option.id);
-				Color color = missionIndex >= 0 ? missionStatusColor(s_fixture.missions[missionIndex].status) : AP_LIST_COLOR;
+				Color color = missionIndex >= 0 ? missionStatusColor(s_missionData.missions[missionIndex].status) : AP_LIST_COLOR;
 				GadgetComboBoxAddEntry(combo, toUnicode(option.label), color);
 				if (missionIndex == missionIntelState().selectedMissionIndex)
 					selectedPos = static_cast<Int>(index);
@@ -992,9 +1119,9 @@ namespace
 		}
 		else
 		{
-			for (size_t index = 0; index < s_fixture.missions.size(); ++index)
+			for (size_t index = 0; index < s_missionData.missions.size(); ++index)
 			{
-				GadgetComboBoxAddEntry(combo, toUnicode(s_fixture.missions[index].label), missionStatusColor(s_fixture.missions[index].status));
+				GadgetComboBoxAddEntry(combo, toUnicode(s_missionData.missions[index].label), missionStatusColor(s_missionData.missions[index].status));
 				if (static_cast<Int>(index) == missionIntelState().selectedMissionIndex)
 					selectedPos = static_cast<Int>(index);
 			}
@@ -1029,11 +1156,11 @@ namespace
 		const APMissionFixture *mission = selectedMissionFixture();
 		if (mission == nullptr)
 		{
-			setStaticText("APMissionIntel.wnd:LabelMissionName", "Mission");
+			setStaticText("APMissionIntel.wnd:LabelMissionName", "No verified session");
 			setStaticText("APMissionIntel.wnd:LabelMissionState", "LOCKED");
-			setStaticText("APMissionIntel.wnd:LabelHoldState", "BLOCKED");
+			setStaticText("APMissionIntel.wnd:LabelHoldState", "NOT SET");
 			setStaticText("APMissionIntel.wnd:LabelHoldMissing", "None");
-			setStaticText("APMissionIntel.wnd:LabelWinState", "BLOCKED");
+			setStaticText("APMissionIntel.wnd:LabelWinState", "NOT SET");
 			setStaticText("APMissionIntel.wnd:LabelWinMissing", "None");
 			setTextColors("APMissionIntel.wnd:LabelMissionState", AP_LOCKED_COLOR);
 			setTextColors("APMissionIntel.wnd:LabelHoldState", AP_LOCKED_COLOR);
@@ -1066,14 +1193,14 @@ namespace
 			if (badge == nullptr)
 				continue;
 
-			if (index >= static_cast<Int>(s_fixture.missions.size()))
+			if (index >= static_cast<Int>(s_missionData.missions.size()))
 			{
 				badge->winHide(TRUE);
 				badge->winEnable(FALSE);
 				continue;
 			}
 
-			const APMissionFixture &mission = s_fixture.missions[index];
+			const APMissionFixture &mission = s_missionData.missions[index];
 			const Bool selected = index == missionIntelState().selectedMissionIndex;
 			badge->winHide(FALSE);
 			badge->winEnable(TRUE);
@@ -1093,8 +1220,7 @@ namespace
 		APScreenState &state = missionIntelState();
 		state.isPopulating = TRUE;
 
-		DEBUG_LOG(("APMissionIntel: loadFixtureData"));
-		loadFixtureData();
+		refreshMissionIntelData();
 		DEBUG_LOG(("APMissionIntel: ensureMissionIntelSelection"));
 		ensureMissionIntelSelection();
 		DEBUG_LOG(("APMissionIntel: populate selector"));
@@ -1111,36 +1237,55 @@ namespace
 
 		GameWindow *buttonLaunch = findWindow("APMissionIntel.wnd:ButtonLaunch");
 		if (buttonLaunch != nullptr)
-			buttonLaunch->winEnable(FALSE);
+		{
+			const APMissionFixture* mission = selectedMissionFixture();
+			buttonLaunch->winEnable(mission && mission->entryAllowed && TheArchipelagoState
+				&& TheArchipelagoState->getMissionSelectionSlotData() && TheCampaignManager && TheChallengeGenerals);
+		}
 
 		state.isPopulating = FALSE;
 	}
 
 	static void populateCheckTrackerScreen()
 	{
-		loadFixtureData();
-		const Int checked = countCompletedChecks(s_fixture);
-		const Int pending = static_cast<Int>(s_fixture.checks.size()) - checked;
-		setStaticText("APCheckTracker.wnd:LabelSummary", formatCheckSummary(s_fixture));
+		refreshPlayerData(TRUE);
+		const Int checked = countCompletedChecks(s_playerData);
+		const Int pending = static_cast<Int>(s_playerData.checks.size()) - checked;
+		AsciiString summary;
+		summary.format("%d saved, %d server-confirmed", checked, static_cast<Int>(s_bridgeStatus.acknowledged.size()));
+		setStaticText("APCheckTracker.wnd:LabelSummary", s_playerData.loaded ? summary : AsciiString("No AP session loaded."));
+		setStaticText("APCheckTracker.wnd:LabelCompletedCaption", "Checks saved");
+		setStaticText("APCheckTracker.wnd:LabelPendingCaption", "Remaining");
 		AsciiString completedText;
 		completedText.format("%d", checked);
+		if (!s_playerData.loaded) completedText = "--";
 		setStaticText("APCheckTracker.wnd:LabelCompletedValue", completedText);
 		AsciiString pendingText;
 		pendingText.format("%d", pending);
+		if (!s_playerData.loaded) pendingText = "--";
 		setStaticText("APCheckTracker.wnd:LabelPendingValue", pendingText);
 		GameWindow *list = findWindow("APCheckTracker.wnd:ListChecks");
 		if (list == nullptr)
 			return;
 
 		GadgetListBoxReset(list);
-		for (size_t index = 0; index < s_fixture.checks.size(); ++index)
+		for (size_t index = 0; index < s_playerData.checks.size(); ++index)
 		{
-			AsciiString label(s_fixture.checks[index].checked ? "[x] " : "[ ] ");
-			label.concat(s_fixture.checks[index].label);
-			label.concat(" (");
-			label.concat(s_fixture.checks[index].source);
-			label.concat(")");
-			GadgetListBoxAddEntryText(list, toUnicode(label), s_fixture.checks[index].checked ? AP_CHECKED_COLOR : AP_LIST_COLOR, -1, -1);
+			const APCheckFixture& row = s_playerData.checks[index];
+			AsciiString label(row.acknowledged ? "[Confirmed] " : row.checked ? "[Saved] " : "[ ] ");
+			label.concat(row.label);
+			UnicodeString text = toUnicode(label);
+			const ThingTemplate* unit = TheThingFactory && !row.templateName.isEmpty()
+				? TheThingFactory->findTemplate(row.templateName, FALSE) : NULL;
+			if (unit)
+			{
+				text.concat(L" - ");
+				text.concat(unit->getDisplayName());
+			}
+			text.concat(toUnicode(AsciiString(" (")));
+			text.concat(toUnicode(row.source));
+			text.concat(L")");
+			GadgetListBoxAddEntryText(list, text, row.acknowledged ? AP_CHECKED_COLOR : row.checked ? AP_YELLOW_COLOR : AP_LIST_COLOR, -1, -1);
 		}
 	}
 
@@ -1246,6 +1391,7 @@ void ArchipelagoHubInit(WindowLayout *layout, void *userData)
 void ArchipelagoHubUpdate(WindowLayout *layout, void *userData)
 {
 	updateScreen(layout, s_screenStates[AP_SCREEN_HUB]);
+	if (!s_screenStates[AP_SCREEN_HUB].isShuttingDown && refreshPlayerData()) populateHubScreen();
 	maybeCaptureReviewTarget("hub", s_screenStates[AP_SCREEN_HUB]);
 }
 
@@ -1292,17 +1438,20 @@ void APConnectInit(WindowLayout *layout, void *userData)
 	initScreen(layout, s_screenStates[AP_SCREEN_CONNECT], "APConnect.wnd:APConnectParent", "APConnectFade");
 	s_reviewCaptureDone = FALSE;
 	applyConnectSounds();
+	initializePrivateEntries();
 	populateConnectScreen();
 }
 
 void APConnectUpdate(WindowLayout *layout, void *userData)
 {
 	updateScreen(layout, s_screenStates[AP_SCREEN_CONNECT]);
+	if (!s_screenStates[AP_SCREEN_CONNECT].isShuttingDown && refreshPlayerData()) populateConnectScreen();
 	maybeCaptureReviewTarget("connect", s_screenStates[AP_SCREEN_CONNECT]);
 }
 
 void APConnectShutdown(WindowLayout *layout, void *userData)
 {
+    clearPrivatePassword();
 	shutdownScreen(layout, userData, s_screenStates[AP_SCREEN_CONNECT], "APConnectFade");
 }
 
@@ -1324,6 +1473,12 @@ WindowMsgHandledType APConnectSystem(GameWindow *window, UnsignedInt msg, Window
 		return MSG_HANDLED;
 
 	Int controlID = control->winGetWindowId();
+	if (controlID == TheNameKeyGenerator->nameToKey("APConnect.wnd:ButtonConnect"))
+    { requestPrivateConnection(); return MSG_HANDLED; }
+    if (controlID == TheNameKeyGenerator->nameToKey("APConnect.wnd:ButtonDisconnect"))
+    {
+        requestPrivateDisconnect(); return MSG_HANDLED;
+    }
 	if (controlID == TheNameKeyGenerator->nameToKey("APConnect.wnd:ButtonBack"))
 	{
 		s_screenStates[AP_SCREEN_CONNECT].buttonPushed = TRUE;
@@ -1335,25 +1490,36 @@ WindowMsgHandledType APConnectSystem(GameWindow *window, UnsignedInt msg, Window
 
 void APMissionIntelInit(WindowLayout *layout, void *userData)
 {
-	initScreen(layout, s_screenStates[AP_SCREEN_MISSION_INTEL], "APMissionIntel.wnd:APMissionIntelParent", "APMissionIntelFade");
+	initScreen(layout, s_screenStates[AP_SCREEN_MISSION_INTEL], "APMissionIntel.wnd:APMissionIntelParent", nullptr);
 	s_reviewCaptureDone = FALSE;
 	applyMissionIntelSounds();
 	populateMissionIntelScreen();
+	APLogicMapAttachShell(layout);
 }
 
 void APMissionIntelUpdate(WindowLayout *layout, void *userData)
 {
 	updateScreen(layout, s_screenStates[AP_SCREEN_MISSION_INTEL]);
+	if (!s_screenStates[AP_SCREEN_MISSION_INTEL].isShuttingDown
+		&& !s_screenStates[AP_SCREEN_MISSION_INTEL].buttonPushed)
+	{
+		if (refreshMissionIntelData() && !APLogicMapIsShellActive())
+			populateMissionIntelScreen();
+		APLogicMapUpdateShell();
+	}
 	maybeCaptureReviewTarget("mission-intel", s_screenStates[AP_SCREEN_MISSION_INTEL]);
 }
 
 void APMissionIntelShutdown(WindowLayout *layout, void *userData)
 {
-	shutdownScreen(layout, userData, s_screenStates[AP_SCREEN_MISSION_INTEL], "APMissionIntelFade");
+	APLogicMapDetachShell();
+	shutdownScreen(layout, userData, s_screenStates[AP_SCREEN_MISSION_INTEL], nullptr);
 }
 
 WindowMsgHandledType APMissionIntelInput(GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2)
 {
+	if (APLogicMapIsShellActive() && APLogicMapHandleShellInput(window, msg, mData1, mData2) == MSG_HANDLED)
+		return MSG_HANDLED;
 	return handleEsc(window, msg, mData1, mData2, s_screenStates[AP_SCREEN_MISSION_INTEL], "APMissionIntel.wnd:ButtonBack");
 }
 
@@ -1361,6 +1527,21 @@ WindowMsgHandledType APMissionIntelSystem(GameWindow *window, UnsignedInt msg, W
 {
 	if (handleCommonSystem(msg, mData1, mData2) == MSG_HANDLED)
 		return MSG_HANDLED;
+
+	if (msg == GCM_SELECTED)
+	{
+		APScreenState& state = missionIntelState();
+		if (state.isPopulating || state.buttonPushed || state.isShuttingDown)
+			return MSG_HANDLED;
+		GameWindow* combo = (GameWindow*)mData1;
+		if (!combo || combo->winGetWindowId() != TheNameKeyGenerator->nameToKey("APMissionIntel.wnd:ComboMissionSelect"))
+			return MSG_IGNORED;
+		Int selected = -1;
+		GadgetComboBoxGetSelectedPos(combo, &selected);
+		selectMissionIntelMission(selected);
+		populateMissionIntelScreen();
+		return MSG_HANDLED;
+	}
 
 	if (msg != GBM_SELECTED)
 		return MSG_IGNORED;
@@ -1374,6 +1555,21 @@ WindowMsgHandledType APMissionIntelSystem(GameWindow *window, UnsignedInt msg, W
 	{
 		s_screenStates[AP_SCREEN_MISSION_INTEL].buttonPushed = TRUE;
 		TheShell->pop();
+	}
+	else if (controlID == TheNameKeyGenerator->nameToKey("APMissionIntel.wnd:ButtonLaunch"))
+	{
+		const APMissionFixture* mission = selectedMissionFixture();
+		if (!mission || !TheArchipelagoState || !TheCampaignManager || !TheChallengeGenerals
+			|| !TheArchipelagoState->beginChallengeMissionSelection(mission->id))
+		{
+			populateMissionIntelScreen();
+			return MSG_HANDLED;
+		}
+		// Preserve the current campaign setting; the bare Challenge singleton's
+		// difficulty is not initialized until the ordinary retail difficulty flow.
+		TheChallengeGenerals->setCurrentDifficulty(TheCampaignManager->getGameDifficulty());
+		s_screenStates[AP_SCREEN_MISSION_INTEL].buttonPushed = TRUE;
+		TheShell->push("Menus/ChallengeMenu.wnd");
 	}
 
 	return MSG_HANDLED;
@@ -1390,6 +1586,7 @@ void APCheckTrackerInit(WindowLayout *layout, void *userData)
 void APCheckTrackerUpdate(WindowLayout *layout, void *userData)
 {
 	updateScreen(layout, s_screenStates[AP_SCREEN_CHECK_TRACKER]);
+	if (!s_screenStates[AP_SCREEN_CHECK_TRACKER].isShuttingDown && refreshPlayerData()) populateCheckTrackerScreen();
 	maybeCaptureReviewTarget("check-tracker", s_screenStates[AP_SCREEN_CHECK_TRACKER]);
 }
 

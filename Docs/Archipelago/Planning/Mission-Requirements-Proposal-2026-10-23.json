@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "kind": "generalsap_mission_proposal",
+  "status": "draft_not_for_generation",
+  "reviewed": false,
+  "combatProfileScope": "existing average game-difficulty profile only",
+  "moneySemantics": "max(verified native mission start, AP starting-cash floor), not additive or current bank balance",
+  "productionSemantics": "effective production multiplier, not game speed or combat strength",
+  "campRequirementsChanged": false,
+  "profiles": {
+    "main_hold": {"startingCashFloor": 6000, "productionMultiplier": 1.25, "funding": "verified_safe_supplies"},
+    "main_win": {"startingCashFloor": 10000, "productionMultiplier": 1.5, "funding": "renewable_income_or_verified_sufficient_map_supplies"},
+    "boss_hold": {"startingCashFloor": 10000, "productionMultiplier": 1.5, "funding": "verified_sustainable_funding"},
+    "boss_win": {"startingCashFloor": 12000, "productionMultiplier": 2.0, "funding": "verified_sustainable_funding"}
+  },
+  "generalPromotions": {
+    "proposedYamlKey": "general_promotions",
+    "implemented": false,
+    "choices": {
+      "earned": "Native rank and points; prove availability without circular camp requirements.",
+      "shuffled": "Separate AP promotion items grant exact native sciences once; no duplicate XP/point charge."
+    },
+    "unitUnlockGrantsPromotion": false
+  },
+  "playableGenerals": ["air_force", "laser", "superweapon", "tank", "infantry", "nuke", "toxin", "demolition", "stealth"],
+  "missionJobs": ["sustained_anti_air", "stop_ground_attacks", "stop_infantry_drops", "detect_hidden_threats", "rebuild_under_strikes", "break_fortified_base", "reach_protected_objectives", "handle_hostile_artillery", "clear_garrisons", "sustainable_funding"],
+  "rules": [
+    {"mapKey": "air_force", "stage": "hold", "profile": "main_hold", "jobs": ["sustained_anti_air", "detect_hidden_threats", "stop_infantry_drops"], "notes": "Check point-defense interception; a generic rocket unlock is not enough proof."},
+    {"mapKey": "air_force", "stage": "win", "profile": "main_win", "jobs": ["break_fortified_base", "sustained_anti_air"], "notes": "Destroy airfields/defenses through one legal route; alternatives need actual item/build proofs."},
+    {"mapKey": "laser", "stage": "hold", "profile": "main_hold", "jobs": ["stop_ground_attacks", "rebuild_under_strikes"], "notes": "Do not assume tanks or infantry without supporting defense can stop every attack."},
+    {"mapKey": "laser", "stage": "win", "profile": "main_win", "jobs": ["break_fortified_base", "reach_protected_objectives"], "notes": "Allow proved power-disruption/assault alternatives, not a compulsory unavailable artillery unit."},
+    {"mapKey": "superweapon", "stage": "hold", "profile": "main_hold", "jobs": ["sustained_anti_air", "stop_infantry_drops", "rebuild_under_strikes"], "notes": "Account for Alpha Auroras and Particle Cannons, not just the Comanche fight."},
+    {"mapKey": "superweapon", "stage": "win", "profile": "main_win", "jobs": ["reach_protected_objectives", "break_fortified_base"], "routeExceptions": [{"generals": ["toxin", "demolition", "stealth"], "specificRequirement": "GLA Ambush", "status": "needs_native_science_rank_and_AP_delivery"}], "notes": "Ambush is a mission exception; do not count unrelated faction items or assume a guide exploit."},
+    {"mapKey": "tank", "stage": "hold", "profile": "main_hold", "jobs": ["stop_ground_attacks", "sustained_anti_air"], "notes": "Include armor pressure and supporting aircraft, not only one camp's composition."},
+    {"mapKey": "tank", "stage": "win", "profile": "main_win", "jobs": ["break_fortified_base", "sustained_anti_air"], "notes": "A successful attack must account for continued production; supply denial alone is not assumed sufficient."},
+    {"mapKey": "nuke", "stage": "hold", "profile": "main_hold", "jobs": ["stop_ground_attacks", "sustained_anti_air", "handle_hostile_artillery"], "notes": "Stopping armor does not by itself handle artillery/radiation pressure."},
+    {"mapKey": "nuke", "stage": "win", "profile": "main_win", "jobs": ["break_fortified_base", "rebuild_under_strikes"], "notes": "A verified way to interrupt or survive nuclear strikes is needed; no timer value is invented here."},
+    {"mapKey": "stealth", "stage": "hold", "profile": "main_hold", "jobs": ["detect_hidden_threats", "handle_hostile_artillery", "stop_ground_attacks"], "notes": "Include Rocket Buggies and Sneak Attacks; static defense alone is not automatically enough."},
+    {"mapKey": "stealth", "stage": "win", "profile": "main_win", "jobs": ["detect_hidden_threats", "break_fortified_base", "reach_protected_objectives"], "notes": "Detection must find dispersed buildings and traps on an actually usable approach."},
+    {"mapKey": "toxin", "stage": "hold", "profile": "main_hold", "jobs": ["stop_ground_attacks", "handle_hostile_artillery", "rebuild_under_strikes"], "notes": "Do not assume exposed rifle infantry survive toxin or that ordinary enemy armies have camp modifiers."},
+    {"mapKey": "toxin", "stage": "win", "profile": "main_win", "jobs": ["clear_garrisons", "break_fortified_base", "rebuild_under_strikes"], "notes": "Include toxin defenses and SCUD pressure; stronger rocket variants stay distinct."},
+    {"mapKey": "boss", "stage": "hold", "profile": "boss_hold", "jobs": ["stop_ground_attacks", "sustained_anti_air", "detect_hidden_threats", "rebuild_under_strikes"], "notes": "Seven medals grant admission only. Boss unit variants/scripts still need direct verification."},
+    {"mapKey": "boss", "stage": "win", "profile": "boss_win", "jobs": ["break_fortified_base", "reach_protected_objectives", "rebuild_under_strikes", "sustainable_funding"], "notes": "Natural Boss victory, not medal ownership or camp clearance, completes the game."}
+  ],
+  "policies": {
+    "winRequiresHoldOnSameGeneral": true,
+    "easyCampsRequireMissionGate": false,
+    "moneyReplacesCampCounter": false,
+    "labBudgetIsMissionFloor": false,
+    "shuffledMedalProvesMissionWin": false,
+    "bossAdmissionMedalCount": 7,
+    "bossGoal": "natural_mission_victory",
+    "startingDebuffs": "No implemented system found; future penalties need explicit effects and compatible requirements."
+  },
+  "activationBlockers": [
+    "Review the proposed jobs and shared floors.",
+    "Verify native mission start money, scripts, supplies, topology and supported general pairings.",
+    "Bind each alternative to actual AP items/build paths on a single usable general.",
+    "Supply required progression buff copies; the current one-copy pool cannot meet every proposed floor.",
+    "Implement earned and shuffled promotion availability/delivery without granting sciences by default.",
+    "Connect mission-specific powers, income and research effects before requiring them.",
+    "Complete compatible combat evidence and separately authorized combined-game qualification."
+  ]
+}

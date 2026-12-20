@@ -32,6 +32,7 @@
 
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "Common/GameState.h"
 #include "Common/MessageStream.h"
 #include "Common/Player.h"
@@ -129,6 +130,7 @@ void destroyQuitMenu()
 	quitMenuLayout = nullptr;
 	isVisible = FALSE;
 
+	DestroyAPLogicMapOverlay();
 	TheInGameUI->setQuitMenuVisible(FALSE);
 }
 
@@ -137,6 +139,7 @@ void destroyQuitMenu()
  */
 static void exitQuitMenu()
 {
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(3);
   // destroy the quit menu
 	destroyQuitMenu();
 
@@ -162,6 +165,7 @@ static void noExitQuitMenu()
 
 static void quitToDesktopQuitMenu()
 {
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(2);
   // destroy the quit menu
 	destroyQuitMenu();
 
@@ -283,6 +287,12 @@ void ToggleQuitMenu()
 {
 	if (TheGameLogic->isIntroMoviePlaying() || TheGameLogic->isLoadingMap() ||TheScriptEngine->isGameEnding())
 		return;
+
+	if (IsAPLogicMapOverlayVisible())
+	{
+		CloseAPLogicMapOverlay();
+		return;
+	}
 
 	// BGC- If we are currently in the disconnect screen, don't let the quit menu come up.
 	if (TheDisconnectMenu != nullptr) {

@@ -1,0 +1,178 @@
+#include <functional>
+const AsciiString AsciiString::TheEmptyString("");
+struct Team {
+    Player player;
+    Player* getControllingPlayer(){return &player;}
+};
+template<class T> struct DLINK_ITERATOR {
+    std::vector<T*> rows; size_t index=0;
+    bool done(){return index==rows.size();}
+    void advance(){++index;}
+    T* cur(){return rows.at(index);}
+};
+struct TeamPrototype {
+    std::vector<Team*> rows;
+    int countTeamInstances(){return (int)rows.size();}
+    DLINK_ITERATOR<Team> iterate_TeamInstanceList(){return {rows};}
+};
+struct TeamFactory {
+    TeamPrototype prototype;
+    TeamPrototype* findTeamPrototype(const AsciiString& name){return name.value=="team"?&prototype:nullptr;}
+} teams;
+auto* TheTeamFactory=&teams;
+struct ScriptAction { std::function<void()> run; };
+struct Script {
+    AsciiString name{"Give_Player $_NORM"},team{""};
+    ScriptAction *action=nullptr,*falseAction=nullptr;
+    bool active=true,condition=true,oneShot=true;
+    GameDifficulty difficulty=DIFFICULTY_NORMAL;
+    unsigned frame=0;int delay=0;
+    void setCurTime(int){}
+    bool isActive(){return active;}
+    bool isEasy(){return difficulty==DIFFICULTY_EASY;}
+    bool isNormal(){return difficulty==DIFFICULTY_NORMAL;}
+    bool isHard(){return difficulty==DIFFICULTY_HARD;}
+    unsigned getFrameToEvaluate(){return frame;}
+    int getDelayEvalSeconds(){return delay;}
+    void setFrameToEvaluate(unsigned value){frame=value;}
+    AsciiString getConditionTeamName(){return team;}
+    AsciiString getName(){return name;}
+    ScriptAction* getAction(){return action;}
+    ScriptAction* getFalseAction(){return falseAction;}
+    bool isOneShot(){return oneShot;}
+    void setActive(bool value){active=value;}
+};
+// Only service dispatch is inert; the real executeScript, money actions and
+// opening/wallet methods are inserted below without rewriting their bodies.
+struct ScriptEngine {
+    AsciiString m_currentScriptName{"Give_Player $_NORM"};
+    std::string& script=m_currentScriptName.value;
+    Team *m_conditionTeam=nullptr,*m_callingTeam=nullptr;
+    Player* m_currentPlayer=nullptr;
+    GameDifficulty difficulty=DIFFICULTY_NORMAL;
+    AsciiString getCurrentScriptName(){return AsciiString(script.c_str());}
+    void setCurrentScriptName(const AsciiString& name){script=name.value;m_currentScriptName=name;}
+    Player* getPlayerFromAsciiString(const AsciiString& name){return name.value=="local"?&local:&enemy;}
+    GameDifficulty getGlobalDifficulty(){return difficulty;}
+    void _appendMessage(const AsciiString&,bool=true){}
+    bool evaluateConditions(Script* value){return value->condition;}
+    void executeActions(ScriptAction* action){action->run();}
+    void executeScript(Script*);
+    void friend_executeAction(ScriptAction*,Team*,const AsciiString&);
+};
+
+/* CONTEXT_CHECKS */
+/* EXECUTE_SCRIPT */
+/* FRIEND_EXECUTE */
+int scriptContextChecks(){
+    ScriptActions actions;
+    auto fresh=[&](int cash=3000){
+        local.m_apRewardWallet=APRewardFunds::WalletState();local.money.amount=0;
+        enemy.m_apRewardWallet=APRewardFunds::WalletState();enemy.money.amount=0;
+        state.m_moneyPolicy={500,4000,"test-opening-policy",cash,true};
+        state.m_slotData.policy=state.m_moneyPolicy;state.m_receivedMoneySequences.clear();
+        state.m_progressSeedId=AsciiString("seed");state.m_persistenceDirty=false;
+        state.m_persistenceBlocked=false;state.m_slotDataLoadFailed=false;
+        campaigns.map="Maps/GC_TankGeneral/GC_TankGeneral.map";
+        campaigns.mission=true;campaign.challenge=true;logic.loading=false;logic.frame=0;
+        scripts.setCurrentScriptName(AsciiString(""));scripts.m_currentPlayer=nullptr;
+        scripts.m_conditionTeam=nullptr;scripts.difficulty=DIFFICULTY_NORMAL;
+        teams.prototype.rows.clear();state.armMissionStartOptions(false);
+    };
+    std::vector<std::string> observed;
+    ScriptAction set{[&]{observed.push_back(scripts.getCurrentScriptName().value);
+        actions.doSetMoney(AsciiString("local"),13000);}};
+    Script normal;normal.action=&set;
+    fresh();scripts.executeScript(&normal);
+    std::cout<<"Ordinary Tank opening expected 3000, observed "<<local.money.amount<<"\n";
+    CHECK(local.money.amount==3000 && local.m_apRewardWallet.openingApplied);
+    CHECK(observed.back()=="Give_Player $_NORM" && scripts.script.empty() && !normal.active);
+    CHECK(!state.m_freshMoneyOpeningPending);
+    local.money.withdraw(700);state.reconcileStartingMoney();CHECK(local.money.amount==2300);
+    Xfer savedWallet{false};local.xferAPRewardWallet(&savedWallet);
+    local.m_apRewardWallet=APRewardFunds::WalletState();
+    Xfer loadedWallet{true,savedWallet.bytes};local.xferAPRewardWallet(&loadedWallet);
+    state.armMissionStartOptions(true);state.reconcileStartingMoney();CHECK(local.money.amount==2300);
+    scripts.executeScript(&normal);CHECK(local.money.amount==2300); // One-shot, not a refill.
+    ScriptAction later{[&]{actions.doSetMoney(AsciiString("local"),777);}};
+    Script gift;gift.name=AsciiString("Later story money");gift.action=&later;
+    scripts.executeScript(&gift);CHECK(local.money.amount==777);
+
+    fresh(-1);normal.active=true;scripts.executeScript(&normal);
+    CHECK(local.money.amount==13000 && local.m_apRewardWallet.openingApplied);
+    fresh();normal.active=true;state.armMissionStartOptions(true);
+    scripts.executeScript(&normal);CHECK(local.money.amount==13000 && !local.m_apRewardWallet.openingApplied);
+    fresh();normal.active=true;TheArchipelagoState=nullptr;scripts.executeScript(&normal);
+    TheArchipelagoState=&state;CHECK(local.money.amount==13000 && !local.m_apRewardWallet.openingApplied);
+
+    fresh();normal.active=true;normal.condition=false;normal.falseAction=&set;
+    scripts.executeScript(&normal);CHECK(local.money.amount==3000 && scripts.script.empty());
+    Team team,saved;
+    for(bool condition:{false,true}){
+        fresh();teams.prototype.rows={&team};scripts.m_conditionTeam=&saved;
+        normal.active=true;normal.condition=condition;normal.team=AsciiString("team");
+        scripts.executeScript(&normal);
+        CHECK(local.money.amount==3000 && scripts.script.empty() && scripts.m_conditionTeam==&saved);
+    }
+    normal.team=AsciiString("");normal.condition=true;
+    fresh();normal.active=false;size_t count=observed.size();scripts.executeScript(&normal);
+    CHECK(observed.size()==count && state.m_freshMoneyOpeningPending);
+    normal.active=true;normal.difficulty=DIFFICULTY_HARD;scripts.executeScript(&normal);
+    CHECK(observed.size()==count && state.m_freshMoneyOpeningPending);
+    normal.difficulty=DIFFICULTY_NORMAL;normal.frame=1;scripts.executeScript(&normal);
+    CHECK(observed.size()==count && state.m_freshMoneyOpeningPending);
+    normal.frame=0;normal.delay=2;scripts.executeScript(&normal);
+    CHECK(normal.frame==60 && local.money.amount==3000);
+    fresh();normal.active=true;normal.delay=0;normal.frame=0;normal.team=AsciiString("team");
+    // An empty condition team follows the ordinary dispatch branch as well.
+    scripts.executeScript(&normal);CHECK(local.money.amount==3000 && scripts.script.empty());
+    normal.team=AsciiString("");
+    fresh();scripts.m_currentPlayer=&local;local.difficulty=DIFFICULTY_HARD;
+    normal.active=true;count=observed.size();scripts.executeScript(&normal);
+    CHECK(observed.size()==count && state.m_freshMoneyOpeningPending);
+    local.difficulty=DIFFICULTY_NORMAL;
+
+    const char* names[]={"Other money action","Give_Player $_NORM"};
+    for(int scenario=0;scenario<5;++scenario){
+        fresh();Script rejected;rejected.name=AsciiString(names[scenario==0?0:1]);
+        ScriptAction action{[&]{
+            if(scenario==1)actions.doSetMoney(AsciiString("enemy"),13000);
+            else if(scenario==2)actions.doSetMoney(AsciiString("local"),13001);
+            else if(scenario==3)actions.doGiveMoney(AsciiString("local"),13000);
+            else actions.doSetMoney(AsciiString("local"),13000);
+        }};
+        if(scenario==4)state.m_slotData.policy.id="wrong";
+        rejected.action=&action;scripts.executeScript(&rejected);
+        CHECK(!local.m_apRewardWallet.openingApplied && state.m_freshMoneyOpeningPending);
+        CHECK(local.money.amount==(scenario==1?0:scenario==2?13001:13000));
+    }
+    // The actual called-script entry point must still restore its caller.
+    fresh();scripts.setCurrentScriptName(AsciiString("parent"));
+    scripts.m_callingTeam=&saved;scripts.m_currentPlayer=&saved.player;
+    scripts.friend_executeAction(&set,&team,AsciiString("Give_Player $_NORM"));
+    CHECK(local.money.amount==3000 && scripts.m_currentScriptName.value=="parent");
+    CHECK(scripts.m_callingTeam==&saved && scripts.m_currentPlayer==&saved.player);
+    const APMoneyOpening::Assignment rows[]={
+        {"tank","Give_Player $_EASY","Give_Player $_NORM","Give_Player $_HARD"},
+        {"air_force","Give Player $_EASY","Give Player $_MEDIUM","Give Player $_HARD"},
+        {"toxin","Give Money - EASY","Give Money - MEDIUM","Give Money - HARD"},
+        {"boss","Setup supply money (E)","Setup supply money (N)","Setup supply money (H)"},
+        {"laser","Setup Docks E","Setup Docks N","Setup Docks H"},
+        {"nuke","Give Player $_EASY","Give Player $_NORM","Give Player $_HARD"},
+        {"stealth","Player_Staring Cash - EASY","Player_Staring Cash - MEDIUM","Player_Staring Cash - HARD"},
+        {"superweapon","Player_Staring Cash - EASY","Player_Staring Cash - MEDIUM","Player_Staring Cash - HARD"}
+    };
+    const unsigned amounts[]={16000,13000,10000};
+    for(int cash:{3000,5000})for(const auto& row:rows)for(int level=0;level<3;++level){
+        fresh(cash);campaigns.map=std::string("Maps/")+APMapNames::retailLeaf(row.map)+".map";
+        const char* titles[]={row.easy,row.medium,row.hard};
+        Script opening;opening.name=AsciiString(titles[level]);
+        opening.difficulty=(GameDifficulty)level;scripts.difficulty=opening.difficulty;
+        ScriptAction assign{[&]{actions.doSetMoney(AsciiString("local"),amounts[level]);}};
+        opening.action=&assign;scripts.executeScript(&opening);
+        CHECK(local.money.amount==cash && local.m_apRewardWallet.openingApplied && scripts.script.empty());
+    }
+    std::cout<<"Actual script dispatch passed ordinary/team true/false, filtering, default, save, gift and wrong-context controls.\n";
+    std::cout<<"All 24 reviewed map/difficulty opening dispatches passed at both 3000 and 5000.\n";
+    return 0;
+}

@@ -75,6 +75,7 @@
 
 #include "GameLogic/Armor.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/CaveSystem.h"
 #include "GameLogic/CrateSystem.h"
 #include "GameLogic/Damage.h"
@@ -829,6 +830,13 @@ void GameEngine::init()
 			{
 				TheWritableGlobalData->m_shellMapOn = FALSE;
 				TheWritableGlobalData->m_playIntro = FALSE;
+				TheWritableGlobalData->m_afterIntro = FALSE;
+				TheWritableGlobalData->m_breakTheMovie = FALSE;
+
+				// Direct maps bypass the menu callbacks that normally remove the shell.
+				if (TheShell != nullptr)
+					TheShell->hideShell();
+
 				TheWritableGlobalData->m_pendingFile = TheGlobalData->m_initialFile;
 				Bool archipelagoSmokeChallengeLaunch = setupArchipelagoSmokeChallengeLaunch( TheWritableGlobalData->m_pendingFile );
 
@@ -857,7 +865,7 @@ void GameEngine::init()
 			}
 		}
 
-		if(!TheGlobalData->m_playIntro)
+		if(!TheGlobalData->m_playIntro && TheGlobalData->m_initialFile.isEmpty() && TheGlobalData->m_simulateReplays.empty())
 			TheWritableGlobalData->m_afterIntro = TRUE;
 
 	}
@@ -881,7 +889,7 @@ void GameEngine::init()
 		RELEASE_CRASH(("Uncaught Exception during initialization."));
 	}
 
-	if(!TheGlobalData->m_playIntro)
+	if(!TheGlobalData->m_playIntro && TheGlobalData->m_initialFile.isEmpty() && TheGlobalData->m_simulateReplays.empty())
 		TheWritableGlobalData->m_afterIntro = TRUE;
 
 	resetSubsystems();
@@ -928,6 +936,11 @@ void GameEngine::resetSubsystems()
 	TheGameLogic->reset();
 
 	TheSubsystemList->resetAll();
+
+	if (TheArchipelagoState != nullptr)
+	{
+		TheArchipelagoState->reset();
+	}
 }
 
 /// -----------------------------------------------------------------------------------------------
@@ -1042,6 +1055,14 @@ void GameEngine::update()
 			// TheSuperHackers @info Still update the Script Engine to allow
 			// for scripted camera movements while the time is frozen.
 			TheScriptEngine->UPDATE();
+		}
+
+		// Keep Archipelago bridge polling alive in shell menus and paused states
+		// without double-updating when GameLogic::update() already ran this tick.
+		if (TheArchipelagoState != nullptr
+			&& (!canUpdateLogic || TheGameLogic == nullptr || !TheGameLogic->isInGame() || TheGameLogic->isInShellGame()))
+		{
+			TheArchipelagoState->update();
 		}
 	}
 }

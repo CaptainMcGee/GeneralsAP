@@ -66,6 +66,10 @@
   - required production facility per unit
   - faction/general/YAML-granularity applicability
   - non-unit mission requirements such as general powers
+- [x] Add source-verified base-faction production prerequisites to the current AP fixture rules, including baseline barracks, shuffled factories, route-specific tech, stable facility IDs, and bridge translation.
+- [x] Verify actual general build menus and connect explicitly supplied seed starters to AP rules, slot serialization, bridge state, and native admission. See [explicit starter qualification](AP-World-Skeleton-Notes.md#explicit-starter-qualification-2026-10-23).
+- [x] Reject unconfigured or unsupported starters in registered production generation, rule installation, and export; retain aggregate fixtures only through existing testing helpers.
+- [x] Expose the three approved starting-general YAML choices: one per faction, default random, resolved once with the per-world seeded RNG. Preserve explicit choices; fail unsupported random or explicit results without rerolls. Verify real YAML -> full AP generation/multidata -> bridge -> native parser, separately from gameplay proof.
 - [ ] Expand `tools/cluster-editor` or create a sibling web app for visual logic authoring:
   - derive default cluster weaknesses from selected spawnable enemy units
   - allow author edits, grouping, and notes

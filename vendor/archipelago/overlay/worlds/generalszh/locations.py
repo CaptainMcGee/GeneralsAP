@@ -15,6 +15,7 @@ from .constants import (
     mission_victory_location_id,
 )
 from .testing_catalog import all_testing_clusters, selected_testing_clusters
+from .foundry_package import PACKAGED_CONTENT, reserved_locations
 
 if TYPE_CHECKING:
     from .world import GeneralsZHWorld
@@ -38,6 +39,7 @@ CLUSTER_LOCATION_NAME_TO_ID: dict[str, int] = {
 LOCATION_NAME_TO_ID: dict[str, int] = {
     **MISSION_LOCATION_NAME_TO_ID,
     **CLUSTER_LOCATION_NAME_TO_ID,
+    **reserved_locations(PACKAGED_CONTENT),
 }
 
 
@@ -62,6 +64,15 @@ def create_mission_locations(world: GeneralsZHWorld) -> None:
 def create_cluster_locations(world: GeneralsZHWorld) -> None:
     from .options import unlock_preset_name
 
+    if world.uses_foundry:
+        for camp in world.require_foundry_content()['camps']:
+            region = world.get_region(region_name_for_map(camp['mapKey']))
+            for root in camp['units']:
+                name = cluster_location_name(camp['mapKey'], int(camp['clusterKey'][1:]), int(root['unitKey'][1:]))
+                if LOCATION_NAME_TO_ID.get(name) != root['apLocationId']:
+                    raise ValueError('Foundry root was not registered before AP loaded: ' + name)
+                region.add_locations({name: root['apLocationId']}, GeneralsZHLocation)
+        return
     preset = unlock_preset_name(world.options.unlock_preset)
     for map_key, clusters in selected_testing_clusters(preset).items():
         region = world.get_region(region_name_for_map(map_key))

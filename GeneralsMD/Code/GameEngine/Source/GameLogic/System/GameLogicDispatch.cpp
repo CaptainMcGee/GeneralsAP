@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/CRCDebug.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
@@ -241,7 +242,7 @@ void GameLogic::closeWindows( void )
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void GameLogic::clearGameData( Bool showScoreScreen )
+void GameLogic::clearGameData( Bool showScoreScreen, Bool quitInitialFile )
 {
 	if( !isInGame() )
 	{
@@ -249,6 +250,7 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 		return;
 	}
 
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(0);
 	setClearingGameData( TRUE );
 
 //	m_background = TheWindowManager->winCreateLayout("Menus/BlankWindow.wnd");
@@ -280,7 +282,7 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 //	if(shellGame)
 
 
-	if (TheGlobalData->m_initialFile.isEmpty() == FALSE)
+	if (quitInitialFile && TheGlobalData->m_initialFile.isEmpty() == FALSE)
 	{
 		TheGameEngine->setQuitting(TRUE);
 	}
@@ -2044,7 +2046,9 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 			if( science == SCIENCE_INVALID || thisPlayer == nullptr )
 				break;
 
-			thisPlayer->attemptToPurchaseScience(science);
+			if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(thisPlayer, 1, science, -1);
+			const Bool purchaseResult = thisPlayer->attemptToPurchaseScience(science);
+			if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(thisPlayer, 2, science, purchaseResult ? 1 : 0);
 
 			break;
 

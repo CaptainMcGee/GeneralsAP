@@ -31,6 +31,7 @@ from .testing_catalog import (
     selected_testing_clusters,
 )
 from .content_framework import economy_effects_slot_data
+from .production import validate_starter_generals
 
 FLOORS = ("none", "low", "medium", "high")
 FUTURE_LOCATION_FAMILY_FIELDS = ("capturedBuildings", "supplyPileThresholds")
@@ -54,6 +55,7 @@ def build_testing_slot_data(
     slot_name: str,
     session_nonce: str,
     unlock_preset: str = "default",
+    starter_generals: tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
     payload = build_slot_data_shell(
         seed_id=seed_id,
@@ -63,6 +65,8 @@ def build_testing_slot_data(
     )
     selected = selected_testing_clusters(unlock_preset)
     payload["economyItemEffects"] = economy_effects_slot_data()
+    if starter_generals is not None:
+        payload["starterGenerals"] = list(validate_starter_generals(starter_generals))
 
     for map_key, clusters in selected.items():
         map_payload = payload["maps"][map_key]
@@ -197,6 +201,12 @@ def validate_slot_data(payload: dict[str, Any]) -> list[str]:
     warnings: list[str] = []
     _require(payload.get("version") == SLOT_DATA_VERSION, "invalid slot-data version")
     _require(payload.get("logicModel") == LOGIC_MODEL, "invalid logic model")
+    if "starterGenerals" in payload:
+        _require(isinstance(payload["starterGenerals"], list), "starterGenerals must be an array")
+        try:
+            validate_starter_generals(payload["starterGenerals"])
+        except ValueError as exc:
+            raise SlotDataValidationError(str(exc)) from exc
     _validate_economy_item_effects(payload.get("economyItemEffects"))
     _require(set(payload.get("maps", {})) == set(MAP_SLOTS), "maps must match canonical map keys")
 
@@ -314,6 +324,7 @@ def _validate_cluster(
     _require(gate in ALLOWED_MISSION_GATES, f"{map_key}.{cluster_key}: invalid mission gate")
     _require(isinstance(requirements, list) and requirements, f"{map_key}.{cluster_key}: missing weaknesses")
     _require(all(req in ALLOWED_WEAKNESSES for req in requirements), f"{map_key}.{cluster_key}: unknown weakness")
+    _require(len(set(requirements)) == len(requirements), f"{map_key}.{cluster_key}: duplicate weaknesses")
     _require(cluster.get("primaryRequirement") == requirements[0], f"{map_key}.{cluster_key}: primary mismatch")
     _require(isinstance(cluster.get("units"), list) and cluster["units"], f"{map_key}.{cluster_key}: empty units")
 

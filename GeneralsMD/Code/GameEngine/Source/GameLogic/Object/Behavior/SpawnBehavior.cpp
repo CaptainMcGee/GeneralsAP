@@ -33,9 +33,13 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/Xfer.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/APCampSetup.h"
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/SpawnBehavior.h"
@@ -646,6 +650,7 @@ Bool SpawnBehavior::createSpawn()
 
 
 	newSpawn->setProducer(parent);
+	TheAPCampSetup->apply(newSpawn);
 
 	// If they have a SlavedUpdate, then I have to tell them who their daddy is from now on.
 	for (BehaviorModule** update = newSpawn->getBehaviorModules(); *update; ++update)
@@ -764,9 +769,24 @@ void SpawnBehavior::onSpawnDeath( ObjectID deadSpawn, DamageInfo *damageInfo )
 
 	if ( (m_spawnCount == 0) && m_aggregateHealth) // I'm dead without my spawn
 	{
-		Object *killer = TheGameLogic->findObjectByID(damageInfo->in.m_sourceID);
+		Object *killer = damageInfo ? TheGameLogic->findObjectByID(damageInfo->in.m_sourceID) : nullptr;
 		if (killer != nullptr) {
 			killer->scoreTheKill(getObject());
+		}
+		else if (damageInfo && ThePlayerList && TheArchipelagoState
+			&& getObject() && getObject()->getArchipelagoCheckId().isNotEmpty())
+		{
+			Player *localPlayer = ThePlayerList->getLocalPlayer();
+			if (localPlayer && BitIsSet(damageInfo->in.m_sourcePlayerMask, localPlayer->getPlayerMask()))
+			{
+				Bool isSpawned = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(getObject());
+				Bool isNewCheck = TheArchipelagoState->grantCheckForKill(
+					getObject()->getArchipelagoCheckId(), getObject()->getTemplate()->getName(), isSpawned);
+				if (isSpawned && isNewCheck)
+					TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, nullptr, getObject());
+				if (TheUnlockableCheckSpawner)
+					TheUnlockableCheckSpawner->onArchipelagoCheckKilled(getObject(), isNewCheck);
+			}
 		}
 		TheGameLogic->destroyObject(getObject());
 		//getObject()->kill();

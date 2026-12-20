@@ -19,6 +19,9 @@
 #include "PreRTS.h"
 
 #include "GameLogic/ArchipelagoSlotData.h"
+#include "GameLogic/ArchipelagoJson.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include "GameLogic/APMapNames.h"
 
 #include <algorithm>
 #include <ctype.h>
@@ -50,280 +53,8 @@ static Bool startsWith( const std::string& value, const char* prefix )
 	return value.size() >= len && value.compare( 0, len, prefix ) == 0;
 }
 
-struct JsonValue
-{
-	enum Type
-	{
-		JSON_NULL,
-		JSON_BOOL,
-		JSON_NUMBER,
-		JSON_STRING,
-		JSON_ARRAY,
-		JSON_OBJECT
-	};
-
-	Type type;
-	Bool boolValue;
-	double numberValue;
-	std::string stringValue;
-	std::vector<JsonValue> arrayValue;
-	std::map<std::string, JsonValue> objectValue;
-
-	JsonValue() : type( JSON_NULL ), boolValue( FALSE ), numberValue( 0.0 ) {}
-
-	const JsonValue* get( const char* key ) const
-	{
-		if ( type != JSON_OBJECT )
-			return NULL;
-		std::map<std::string, JsonValue>::const_iterator it = objectValue.find( key );
-		return it == objectValue.end() ? NULL : &it->second;
-	}
-};
-
-class JsonParser
-{
-public:
-	JsonParser( const std::string& text ) : m_text( text ), m_pos( 0 ) {}
-
-	Bool parse( JsonValue& out, std::string& error )
-	{
-		skipWhitespace();
-		if ( !parseValue( out, error ) )
-			return FALSE;
-		skipWhitespace();
-		if ( m_pos != m_text.size() )
-		{
-			error = "unexpected trailing JSON content";
-			return FALSE;
-		}
-		return TRUE;
-	}
-
-private:
-	void skipWhitespace()
-	{
-		while ( m_pos < m_text.size() && isspace( (unsigned char)m_text[m_pos] ) )
-			++m_pos;
-	}
-
-	Bool parseValue( JsonValue& out, std::string& error )
-	{
-		skipWhitespace();
-		if ( m_pos >= m_text.size() )
-		{
-			error = "unexpected end of JSON";
-			return FALSE;
-		}
-
-		const char ch = m_text[m_pos];
-		if ( ch == '{' )
-			return parseObject( out, error );
-		if ( ch == '[' )
-			return parseArray( out, error );
-		if ( ch == '"' )
-		{
-			out.type = JsonValue::JSON_STRING;
-			return parseString( out.stringValue, error );
-		}
-		if ( ch == '-' || isdigit( (unsigned char)ch ) )
-			return parseNumber( out, error );
-		if ( m_text.compare( m_pos, 4, "true" ) == 0 )
-		{
-			m_pos += 4;
-			out.type = JsonValue::JSON_BOOL;
-			out.boolValue = TRUE;
-			return TRUE;
-		}
-		if ( m_text.compare( m_pos, 5, "false" ) == 0 )
-		{
-			m_pos += 5;
-			out.type = JsonValue::JSON_BOOL;
-			out.boolValue = FALSE;
-			return TRUE;
-		}
-		if ( m_text.compare( m_pos, 4, "null" ) == 0 )
-		{
-			m_pos += 4;
-			out.type = JsonValue::JSON_NULL;
-			return TRUE;
-		}
-
-		error = "unexpected JSON token";
-		return FALSE;
-	}
-
-	Bool parseObject( JsonValue& out, std::string& error )
-	{
-		out = JsonValue();
-		out.type = JsonValue::JSON_OBJECT;
-		++m_pos;
-		skipWhitespace();
-		if ( m_pos < m_text.size() && m_text[m_pos] == '}' )
-		{
-			++m_pos;
-			return TRUE;
-		}
-
-		while ( m_pos < m_text.size() )
-		{
-			std::string key;
-			if ( m_text[m_pos] != '"' || !parseString( key, error ) )
-				return FALSE;
-			skipWhitespace();
-			if ( m_pos >= m_text.size() || m_text[m_pos] != ':' )
-			{
-				error = "expected ':' in JSON object";
-				return FALSE;
-			}
-			++m_pos;
-			JsonValue value;
-			if ( !parseValue( value, error ) )
-				return FALSE;
-			out.objectValue[key] = value;
-			skipWhitespace();
-			if ( m_pos < m_text.size() && m_text[m_pos] == '}' )
-			{
-				++m_pos;
-				return TRUE;
-			}
-			if ( m_pos >= m_text.size() || m_text[m_pos] != ',' )
-			{
-				error = "expected ',' or '}' in JSON object";
-				return FALSE;
-			}
-			++m_pos;
-			skipWhitespace();
-		}
-
-		error = "unterminated JSON object";
-		return FALSE;
-	}
-
-	Bool parseArray( JsonValue& out, std::string& error )
-	{
-		out = JsonValue();
-		out.type = JsonValue::JSON_ARRAY;
-		++m_pos;
-		skipWhitespace();
-		if ( m_pos < m_text.size() && m_text[m_pos] == ']' )
-		{
-			++m_pos;
-			return TRUE;
-		}
-
-		while ( m_pos < m_text.size() )
-		{
-			JsonValue value;
-			if ( !parseValue( value, error ) )
-				return FALSE;
-			out.arrayValue.push_back( value );
-			skipWhitespace();
-			if ( m_pos < m_text.size() && m_text[m_pos] == ']' )
-			{
-				++m_pos;
-				return TRUE;
-			}
-			if ( m_pos >= m_text.size() || m_text[m_pos] != ',' )
-			{
-				error = "expected ',' or ']' in JSON array";
-				return FALSE;
-			}
-			++m_pos;
-			skipWhitespace();
-		}
-
-		error = "unterminated JSON array";
-		return FALSE;
-	}
-
-	Bool parseString( std::string& out, std::string& error )
-	{
-		if ( m_pos >= m_text.size() || m_text[m_pos] != '"' )
-		{
-			error = "expected JSON string";
-			return FALSE;
-		}
-		++m_pos;
-		out.clear();
-		while ( m_pos < m_text.size() )
-		{
-			char ch = m_text[m_pos++];
-			if ( ch == '"' )
-				return TRUE;
-			if ( ch != '\\' )
-			{
-				out.push_back( ch );
-				continue;
-			}
-			if ( m_pos >= m_text.size() )
-			{
-				error = "unterminated JSON escape";
-				return FALSE;
-			}
-			const char esc = m_text[m_pos++];
-			switch ( esc )
-			{
-				case '"': out.push_back( '"' ); break;
-				case '\\': out.push_back( '\\' ); break;
-				case '/': out.push_back( '/' ); break;
-				case 'b': out.push_back( '\b' ); break;
-				case 'f': out.push_back( '\f' ); break;
-				case 'n': out.push_back( '\n' ); break;
-				case 'r': out.push_back( '\r' ); break;
-				case 't': out.push_back( '\t' ); break;
-				case 'u':
-					if ( m_pos + 4 > m_text.size() )
-					{
-						error = "bad JSON unicode escape";
-						return FALSE;
-					}
-					// Slot-data keys/templates are ASCII. Preserve non-ASCII as '?' for safety.
-					out.push_back( '?' );
-					m_pos += 4;
-					break;
-				default:
-					error = "bad JSON escape";
-					return FALSE;
-			}
-		}
-		error = "unterminated JSON string";
-		return FALSE;
-	}
-
-	Bool parseNumber( JsonValue& out, std::string& error )
-	{
-		const size_t start = m_pos;
-		if ( m_text[m_pos] == '-' )
-			++m_pos;
-		while ( m_pos < m_text.size() && isdigit( (unsigned char)m_text[m_pos] ) )
-			++m_pos;
-		if ( m_pos < m_text.size() && m_text[m_pos] == '.' )
-		{
-			++m_pos;
-			while ( m_pos < m_text.size() && isdigit( (unsigned char)m_text[m_pos] ) )
-				++m_pos;
-		}
-		if ( m_pos < m_text.size() && ( m_text[m_pos] == 'e' || m_text[m_pos] == 'E' ) )
-		{
-			++m_pos;
-			if ( m_pos < m_text.size() && ( m_text[m_pos] == '-' || m_text[m_pos] == '+' ) )
-				++m_pos;
-			while ( m_pos < m_text.size() && isdigit( (unsigned char)m_text[m_pos] ) )
-				++m_pos;
-		}
-		if ( start == m_pos )
-		{
-			error = "bad JSON number";
-			return FALSE;
-		}
-		out.type = JsonValue::JSON_NUMBER;
-		out.numberValue = atof( m_text.substr( start, m_pos - start ).c_str() );
-		return TRUE;
-	}
-
-	const std::string& m_text;
-	size_t m_pos;
-};
+using ArchipelagoJson::JsonValue;
+using ArchipelagoJson::JsonParser;
 
 static Bool readRequiredString( const JsonValue& obj, const char* key, AsciiString& out, std::string& error )
 {
@@ -505,6 +236,22 @@ void ArchipelagoSlotData::reset()
 	m_loaded = FALSE;
 	m_version = 0;
 	m_logicModel.clear();
+	m_combatProfileHash.clear();
+	m_sourceHash.clear();
+	m_shuffledPromotions = FALSE;
+	m_promotionMode = "earned";
+	m_freeUpgrades = FALSE;
+	m_upgradeCatalogVersion = 0;
+	m_upgradeMode = "legacy";
+	m_seedStarters.clear();
+	m_missionEntryPolicy = APMissionEntry::Policy();
+	m_moneyPolicy = APMoneyPolicy::Policy();
+	m_unitPolicy = APIndividualUnits::Policy();
+	m_workPolicy = APWorkRewards::Policy();
+	m_supplyPolicy = APSupplyEconomy::Policy();
+	m_supportPolicy = APUnitSupport::Policy();
+	m_trapPolicy = APSequentialTraps::Policy();
+	m_reinforcementPolicy = APReinforcements::Policy();
 	m_seedId.clear();
 	m_slotName.clear();
 	m_sessionNonce.clear();
@@ -553,23 +300,7 @@ AsciiString ArchipelagoSlotData::mapKeyForGeneralIndex( Int generalIndex )
 
 AsciiString ArchipelagoSlotData::mapLeafNameForKey( const AsciiString& mapKey )
 {
-	if ( asciiEqualsNoCase( mapKey, "air_force" ) )
-		return AsciiString( "GC_AirForceGeneral" );
-	if ( asciiEqualsNoCase( mapKey, "laser" ) )
-		return AsciiString( "GC_LaserGeneral" );
-	if ( asciiEqualsNoCase( mapKey, "superweapon" ) )
-		return AsciiString( "GC_SuperweaponGeneral" );
-	if ( asciiEqualsNoCase( mapKey, "tank" ) )
-		return AsciiString( "GC_TankGeneral" );
-	if ( asciiEqualsNoCase( mapKey, "nuke" ) )
-		return AsciiString( "GC_NukeGeneral" );
-	if ( asciiEqualsNoCase( mapKey, "stealth" ) )
-		return AsciiString( "GC_StealthGeneral" );
-	if ( asciiEqualsNoCase( mapKey, "toxin" ) )
-		return AsciiString( "GC_ToxinGeneral" );
-	if ( asciiEqualsNoCase( mapKey, "boss" ) )
-		return AsciiString( "GC_BossGeneral" );
-	return AsciiString::TheEmptyString;
+	return AsciiString( APMapNames::retailLeaf( mapKey.str() ) );
 }
 
 Bool ArchipelagoSlotData::loadFromFile(
@@ -585,7 +316,7 @@ Bool ArchipelagoSlotData::loadFromFile(
 	m_slotDataPath = filePath;
 	m_slotDataHash = expectedHash;
 
-	if ( expectedVersion != kExpectedSlotDataVersion )
+	if ( expectedVersion != kExpectedSlotDataVersion && expectedVersion != 3 )
 	{
 		errorMessage.format( "unsupported slotDataVersion %d", expectedVersion );
 		return FALSE;
@@ -631,9 +362,14 @@ Bool ArchipelagoSlotData::loadFromFile(
 		errorMessage = error.c_str();
 		return FALSE;
 	}
-	if ( m_version != kExpectedSlotDataVersion )
+	if ( m_version != expectedVersion )
 	{
 		errorMessage.format( "slot-data version mismatch %d", m_version );
+		return FALSE;
+	}
+	if (m_version == 2 && (root.get("combatProfile") || root.get("combatProfileHash")))
+	{
+		errorMessage = "Foundry content cannot use the legacy v2 reader";
 		return FALSE;
 	}
 	if ( !readRequiredString( root, "logicModel", m_logicModel, error )
@@ -644,9 +380,38 @@ Bool ArchipelagoSlotData::loadFromFile(
 		errorMessage = error.c_str();
 		return FALSE;
 	}
-	if ( m_logicModel.compareNoCase( kExpectedLogicModel ) != 0 )
+	if ( (m_version == 2 && m_logicModel.compareNoCase( kExpectedLogicModel ) != 0)
+		|| (m_version == 3 && !FoundrySlotValidation::validate(root, error)) )
 	{
-		errorMessage.format( "slot-data logicModel mismatch: %s", m_logicModel.str() );
+		errorMessage = m_version == 3 ? error.c_str() : "slot-data logicModel mismatch";
+		return FALSE;
+	}
+	if ( m_version == 3 )
+	{
+		if (!APMissionEntry::read(root, m_missionEntryPolicy, error)) { errorMessage = error.c_str(); return FALSE; }
+		if(!APMoneyPolicy::read(root,m_moneyPolicy,error)) {errorMessage=error.c_str();return FALSE;}
+		if(!APIndividualUnits::read(root,m_unitPolicy,error)) {errorMessage=error.c_str();return FALSE;}
+		if(!APSupplyEconomy::read(root,m_supplyPolicy,error)) {errorMessage=error.c_str();return FALSE;}
+		if(!APWorkRewards::read(root,m_workPolicy,error)) {errorMessage=error.c_str();return FALSE;}
+		if(!APUnitSupport::read(root,m_supportPolicy,error)) {errorMessage=error.c_str();return FALSE;}
+		if(!APSequentialTraps::read(root,m_trapPolicy,error)) {errorMessage=error.c_str();return FALSE;}
+		if(!APReinforcements::read(root,m_reinforcementPolicy,error)) {errorMessage=error.c_str();return FALSE;}
+		readRequiredString(root, "combatProfileHash", m_combatProfileHash, error);
+		readRequiredString(root, "sourceHash", m_sourceHash, error);
+		std::string mode;
+		if (!APPromotionPolicy::readMode(root, mode, error)) { errorMessage = error.c_str(); return FALSE; }
+		m_promotionMode = mode;
+		m_shuffledPromotions = APPromotionPolicy::isShuffled(mode);
+		if (!APFreeUpgradePolicy::readMode(root, mode, error)) { errorMessage = error.c_str(); return FALSE; }
+		m_upgradeCatalogVersion = APFreeUpgradePolicy::catalogVersion(mode);
+		m_upgradeMode = mode;
+		m_freeUpgrades = m_upgradeCatalogVersion > 0;
+		for (const auto& general : root.get("starterGenerals")->arrayValue)
+			m_seedStarters.insert((Int)general.numberValue);
+	}
+	else if (root.get("rosterScopePolicy") || root.get("trapPolicy") || root.get("unitSupportPolicy") || root.get("supplyEconomyPolicy") || root.get("workRewardPolicy") || root.get("unitUnlockPolicy") || root.get("startingMoneyPolicy") || root.get("promotionPolicy") || root.get("upgradePolicy"))
+	{
+		errorMessage = "Promotion policy requires Foundry v3";
 		return FALSE;
 	}
 	if ( inboundSeedId.isNotEmpty() && m_seedId.compare( inboundSeedId ) != 0 )
@@ -743,6 +508,15 @@ Bool ArchipelagoSlotData::loadFromFile(
 				return FALSE;
 			}
 			cluster.center.z = 0.0f;
+			if ( m_version == 3 )
+			{
+				const JsonValue& scaling = *clusterObj.get("tierScaling");
+				readRequiredReal(scaling, "hpMult", cluster.hpMult, error);
+				readRequiredReal(scaling, "dmgMult", cluster.damageMult, error);
+				readRequiredInt(scaling, "veterancyRank", cluster.veterancyRank, error);
+				readRequiredReal(clusterObj, "defendRadius", cluster.defendRadius, error);
+				readRequiredReal(clusterObj, "maxChaseRadius", cluster.maxChaseRadius, error);
+			}
 
 			const JsonValue* units = clusterObj.get( "units" );
 			if ( units == NULL || units->type != JsonValue::JSON_ARRAY || units->arrayValue.empty() )
@@ -768,6 +542,14 @@ Bool ArchipelagoSlotData::loadFromFile(
 					return FALSE;
 				}
 				readOptionalString( unitObj, "displayName", unit.displayName );
+				if ( m_version == 3 )
+				{
+					readRequiredString(unitObj, "rootId", unit.rootId, error);
+					for (const JsonValue& value : unitObj.get("upgrades")->arrayValue)
+						unit.upgrades.push_back(AsciiString(value.stringValue.c_str()));
+					for (const JsonValue& value : unitObj.get("weaponSetFlags")->arrayValue)
+						unit.weaponSetFlags.push_back(AsciiString(value.stringValue.c_str()));
+				}
 				if ( !m_runtimeKeys.insert( unit.runtimeKey ).second )
 				{
 					errorMessage.format( "duplicate runtime key: %s", unit.runtimeKey.str() );
@@ -901,7 +683,7 @@ const ArchipelagoSlotMap* ArchipelagoSlotData::findMapByLeafName( const AsciiStr
 {
 	for ( size_t i = 0; i < m_maps.size(); ++i )
 	{
-		if ( m_maps[i].mapLeafName.compareNoCase( mapLeafName ) == 0 )
+		if ( APMapNames::matches( m_maps[i].mapKey.str(), mapLeafName.str() ) )
 			return &m_maps[i];
 	}
 	return NULL;

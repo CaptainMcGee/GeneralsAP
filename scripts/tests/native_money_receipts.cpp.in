@@ -1,0 +1,63 @@
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/APMoneyOpening.h"
+#include <fstream>
+/* WALLET_TYPES */
+int runReceipts(const char* input,const char* destination) {
+    using namespace ArchipelagoProgress;
+    std::ifstream file(input);std::string text((std::istreambuf_iterator<char>(file)),{}),error;
+    JsonValue doc;std::vector<Receipt> receipts;
+    CHECK(parseInbound(text,doc,receipts,error)); CHECK(receipts.size()==2);
+    APMoneyPolicy::Policy policy;CHECK(APMoneyPolicy::read(doc,policy,error));
+    std::string seed=stringField(doc,"seedId"),slot=stringField(doc,"slotName");
+    Player player;int cash=0;
+    bool fresh=true;
+    CHECK(APMoneyOpening::observe(player.m_apRewardWallet,fresh,seed,slot,policy.id,
+        true,true,true,"Give_Player $_HARD",10000));
+    cash=10000; // The actual native script, not AP, assigns the base amount.
+    auto oldWallet=player.m_apRewardWallet;
+    std::set<int> ids;int cursor=-1;
+    auto apply=[&](){return applyReceipts(receipts,cursor,[](const std::string&){return false;},
+        [](const std::string&){return false;},[](const std::string&){return false;},
+        [&](const Receipt& r){ids.insert(r.sequence);return true;},error);};
+    CHECK(apply()); CHECK(cursor==1 && ids.size()==2);
+    auto setInt=[&](const char* key,int n){auto& v=doc.objectValue[key];v.type=JsonValue::JSON_NUMBER;v.numberValue=n;};
+    setInt("version",6);setInt("lastAppliedReceivedItemSequence",cursor);setInt("localFallbackUnlockSeed",1);setInt("localFallbackConsumedCount",0);
+    doc.objectValue["lastImportedSessionNonce"]=*doc.get("sessionNonce");
+    doc.objectValue["missionStartOptionsApplied"].type=JsonValue::JSON_BOOL;
+    auto& a=doc.objectValue["receivedMoneySequences"];a.type=JsonValue::JSON_ARRAY;
+    for(int id:ids){JsonValue v;v.type=JsonValue::JSON_NUMBER;v.numberValue=id;a.arrayValue.push_back(v);}
+    const int benefit=APMoneyPolicy::benefit(policy,ids.size());
+    WriteHooks failure;failure.write=[](HANDLE,const std::string&){return false;};
+    CHECK(!APRewardFunds::commitAndReconcile(player.m_apRewardWallet,cash,seed,slot,policy.id,benefit,
+        [&](){return commitSave(destination,jsonText(doc),error,false,failure);}));
+    CHECK(cash==10000 && player.m_apRewardWallet.creditedBonus==0);
+    CHECK(APRewardFunds::commitAndReconcile(player.m_apRewardWallet,cash,seed,slot,policy.id,benefit,
+        [&](){return commitSave(destination,jsonText(doc),error);}));
+    CHECK(cash==11000);CHECK(apply());CHECK(ids.size()==2);
+    JsonValue loaded;CHECK(loadSave(destination,Identity(seed,slot),loaded,error));
+    std::set<int> restoredIds;APMoneyPolicy::Policy restoredPolicy;CHECK(APMoneyPolicy::saved(loaded,restoredPolicy,restoredIds,error));
+    CHECK(restoredIds==ids && restoredPolicy.id==policy.id);
+    cash=10000;player.m_apRewardWallet=oldWallet;
+    CHECK(APRewardFunds::reconcile(player.m_apRewardWallet,cash,seed,slot,policy.id,benefit,true));CHECK(cash==11000);
+    Xfer snapshot{false};player.xferAPRewardWallet(&snapshot);
+    Player restored;Xfer reader{true,snapshot.bytes};restored.xferAPRewardWallet(&reader);
+    CHECK(APRewardFunds::reconcile(restored.m_apRewardWallet,cash,seed,slot,policy.id,benefit,true));CHECK(cash==11000);
+    CHECK(!APRewardFunds::reconcile(restored.m_apRewardWallet,cash,"wrong",slot,policy.id,benefit,true));
+    CHECK(!APRewardFunds::reconcile(restored.m_apRewardWallet,cash,seed,"wrong",policy.id,benefit,true));
+    CHECK(!APRewardFunds::reconcile(restored.m_apRewardWallet,cash,seed,slot,"wrong",benefit,true));
+    CHECK(!loadSave(destination,Identity("wrong",slot),loaded,error));
+    CHECK(!loadSave(destination,Identity(seed,"wrong"),loaded,error));
+    failure.write=writeAndFlush;
+    failure.replace=[](const char*,const char*){return false;};
+    CHECK(!commitSave(destination,jsonText(doc),error,false,failure));
+    CHECK(loadSave(destination,Identity(seed,slot),loaded,error));
+    auto bad=doc;bad.objectValue["startingMoneyPolicy"].objectValue["id"].stringValue="wrong";
+    CHECK(!stageSave(jsonText(bad),Identity(seed,slot),loaded,error));
+    bad=doc;bad.objectValue["startingMoneyPolicy"].objectValue["step"].numberValue=750;
+    bad.objectValue["startingMoneyPolicy"].objectValue["id"].stringValue="starting-money-v1:750:4000";
+    CHECK(!commitSave(destination,jsonText(bad),error));
+    CHECK(loadSave(destination,Identity(seed,slot),loaded,error));
+    std::cout<<"Bridge -> native receipt parse -> real atomic progress writer -> wallet -> save/replay/failure checks passed.\n";
+    return 0;
+}
+int main(int argc,char** argv){try{return argc==3?runReceipts(argv[1],argv[2]):2;}catch(...){std::cerr<<"Receipt fixture exception\n";return 2;}}

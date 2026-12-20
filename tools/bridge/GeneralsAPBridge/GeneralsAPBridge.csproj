@@ -8,4 +8,11 @@
     <RootNamespace>GeneralsAP.Bridge</RootNamespace>
     <Version>0.2.0</Version>
   </PropertyGroup>
+  <ItemGroup Condition="'$(FoundryContractRoot)' != ''">
+    <Compile Remove="FoundryProfile.g.cs" />
+    <Compile Include="$(FoundryContractRoot)/tools/bridge/GeneralsAPBridge/FoundryProfile.g.cs" Link="FoundryProfile.g.cs" />
+  </ItemGroup>
+  <Target Name="ValidateFoundryCandidateContract" BeforeTargets="CoreCompile" Condition="'$(FoundryContractRoot)' != ''">
+    <Error Condition="!Exists('$(FoundryContractRoot)/tools/bridge/GeneralsAPBridge/FoundryProfile.g.cs')" Text="Candidate Foundry bridge profile is missing." />
+  </Target>
 </Project>

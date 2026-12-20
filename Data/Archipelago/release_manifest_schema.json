@@ -27,7 +27,7 @@
   "properties": {
     "packageVersion": {
       "type": "string",
-      "minLength": 1
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$"
     },
     "releaseChannel": {
       "type": "string",
@@ -66,11 +66,21 @@
     },
     "slotDataVersion": {
       "type": "integer",
-      "const": 2
+      "enum": [2, 3]
     },
     "logicModel": {
       "type": "string",
-      "const": "generalszh-alpha-grouped-v1"
+      "enum": ["generalszh-alpha-grouped-v1", "generalszh-foundry-v1"]
+    },
+    "contentBoundInspection": {
+      "type": "boolean",
+      "const": true,
+      "description": "Slot v3 Foundry inspection with the exact reviewed payload binding in payload/Docs/Foundry-Input-Binding.json."
+    },
+    "playerSetup": {
+      "type": "boolean",
+      "const": true,
+      "description": "First-party menu setup and a bound native Release build receipt for a player-owned clone."
     },
     "requiresExternalBasePatcher": {
       "type": "boolean",
@@ -145,5 +155,25 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["contentBoundInspection"]},
+      "then": {
+        "properties": {
+          "slotDataVersion": {"const": 3},
+          "logicModel": {"const": "generalszh-foundry-v1"},
+          "bridgeBundled": {"const": true},
+          "bridgeKind": {"const": "real"},
+          "payload": {"properties": {"apworldPayload": {"const": "apworld"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "slotDataVersion": {"const": 2},
+          "logicModel": {"const": "generalszh-alpha-grouped-v1"}
+        }
+      }
+    }
+  ]
 }

@@ -1,5 +1,62 @@
 # Testing
 
+## Current background-only restriction (October 23, 2026)
+
+Historical runtime/browser instructions below are not permission to execute them
+in background work. No GUI/game/startup probe, desktop automation, preview or
+browser launch, focus/input change, audio playback or audio-device initialization.
+Hiding a GUI executable does not make it headless. Use only audited headless,
+audio-free console jobs with bounded time/output and owned-process cleanup.
+Do not run broad smoke/release scripts without checking whether their selected
+steps start the game, browser or server. Current scope permits offline source,
+file/contract tests and isolated builds, not runtime/server tests or deployment.
+Foreground work requires Matthew's fresh explicit request and review of its
+launch path. Preserve all settings, authored data, results and unrelated assets.
+
+## Foundry Offline Candidate
+
+The registered world defaults to Foundry content and stops if its real content or
+progression rules are unfinished. Existing generation/server smoke harnesses
+explicitly choose `content_mode: development_fixture`; their passing fills are
+not claims that Foundry mission logic is finished. The offline Foundry tests use
+the real AP world hooks and CollectionState without starting a server or game:
+
+```powershell
+python -B -m unittest discover -s scripts/tests -p 'test_foundry_*.py' -q
+python -B scripts/tests/test_foundry_registered_world.py --stage-reader <new-output-directory>
+```
+
+The second command stages clearly synthetic content and exports twelve active
+roots through the registered world. Its thirteenth reserved root is not enabled.
+`--stage-upgraded-reader <new-output-directory>` instead exercises exact
+Countermeasures-equipped defender roots and their matching evidence. Neither
+fixture is real combat evidence or a substitute for the saved camp catalog.
+The bridge contract accepts `--foundry-export <registered-world-slot.json>
+--roots 12`; the native SlotTests executable accepts that same file, the loadout
+contract and `12`. These check actual counts and IDs, not only reader success.
+
+`scripts/archipelago_package_foundry.py --bundle <content.json> --out <new-folder>`
+stages a deterministic, self-contained `generalszh.apworld` without installation.
+Blocked inspection packages require `--allow-blocked-candidate` and remain blocked
+when AP loads them. The main Foundry compiler now also writes this candidate
+package beside its content and runtime assets. Existing outputs are never replaced.
+
+Run `scripts/archipelago_check_foundry_readiness.py --bundle <content.json> --out
+<new-directory> --starters 0,3,6` for a read-only report of current camp, mission,
+counter-route, item-delivery and promotion gaps. Omitting starters lists potential
+routes for all nine generals, not a seed configuration. Exit 2 means unfinished
+seed requirements. The main content compiler also writes these readiness files
+and exits 2 for those blockers even if data compilation and packaging succeed.
+The diagnostic's maximum-supported-inventory checks never grant items or alter
+the actual CollectionState access rules.
+
+`scripts/build_foundry_candidate.ps1` takes explicit `-WindowsSdkRoot`,
+`-DependencyBuild` and `-OutputDirectory` arguments. It builds only Zero Hour in
+this checkout's build directory. Existing SDK/dependency files are read-only;
+`-Resume` requires this checkout's CMake cache. It never installs or runs the game.
+Detailed commands and the current remaining gates are recorded in
+`Docs/Archipelago/Planning/Foundry-Offline-Integration.md`.
+
 ## Maintainer Asset Root
 
 Normal source builds do not need Python or retail asset roots; they use the committed Archipelago outputs already in the repo. The GitHub-safe repo does not track retail Zero Hour assets, so maintainers only need this when regenerating Archipelago data from source scripts:
@@ -51,7 +108,7 @@ python scripts\archipelago_bridge_real_ap_server_smoke.py --bridge-exe .\build\r
 python scripts\archipelago_bridge_real_ap_server_smoke.py --bridge-exe .\build\release-tools\GeneralsAPBridge.exe --full-world-simulation
 ```
 
-This proves the packaged bridge binary can materialize `Seed-Slot-Data.json`, write `Bridge-Inbound.json`, reject unknown runtime keys/AP IDs, reject reused session files when seed/slot/session nonce changes without `--reset-session`, accept valid numeric `completedLocations`, merge duplicate outbound completions idempotently, preserve future capture/supply state arrays without completing checks, translate selected future-family fixture keys (`capture.tank.b001`, `supply.tank.p02.t02`) without enabling production capture/supply gameplay, speak the AP 0.6.7 websocket packet seam against a fake AP server, map incremental received AP items into runtime unlock/session options, submit selected runtime checks as AP numeric location IDs, submit selected future-family fixture checks over network mode, keep Boss victory as `StatusUpdate` only instead of `LocationChecks`, and then repeat the same mission/cluster submission path against a real local Archipelago 0.6.7 `MultiServer.py` generated from the GeneralsZH world. The real-server smoke also verifies fresh reconnect persistence and duplicate-safe replay, serializes shared AP smoke venv/worktree setup, and retries local server startup on fresh ports. An external hosted-room smoke can still be useful before public alpha, but the local real-server smoke is the stronger automated gate because it owns generation, server startup, connection, submission, and reconnect in one repeatable command.
+This proves the packaged bridge binary can materialize `Seed-Slot-Data.json`, write `Bridge-Inbound.json`, reject unknown runtime keys/AP IDs, reject reused session files when stable seed/slot identity changes without `--reset-session`, preserve progress across a nonce-only reconnect, accept valid numeric `completedLocations`, merge duplicate outbound completions idempotently, preserve future capture/supply state arrays without completing checks, translate selected future-family fixture keys (`capture.tank.b001`, `supply.tank.p02.t02`) without enabling production capture/supply gameplay, speak the AP 0.6.7 websocket packet seam against a fake AP server, map incremental received AP items into runtime unlock/session options, submit selected runtime checks as AP numeric location IDs, submit selected future-family fixture checks over network mode, keep Boss victory as `StatusUpdate` only instead of `LocationChecks`, and then repeat the same mission/cluster submission path against a real local Archipelago 0.6.7 `MultiServer.py` generated from the GeneralsZH world. The real-server smoke also verifies fresh reconnect persistence and duplicate-safe replay, serializes shared AP smoke venv/worktree setup, and retries local server startup on fresh ports. An external hosted-room smoke can still be useful before public alpha, but the local real-server smoke is the stronger automated gate because it owns generation, server startup, connection, submission, and reconnect in one repeatable command.
 
 The `--full-world-simulation` variant completes every selected main mission/cluster runtime key through the bridge, verifies the AP server delivers all seven shuffled medals, submits Boss cluster checks only after medals, submits Boss victory through the goal status path, and replays duplicate completion input as a no-op. This is a bridge/AP simulation, not final weakness or mission-gate proof.
 
@@ -301,8 +358,8 @@ After engine-side changes, verify these in game:
 - when no slot data is referenced, confirm `UnlockableChecksDemo.ini` fallback still works explicitly
 - the `demo-playable` and `demo-ai-stress` profiles both target `GC_TankGeneral`
 - save/load a mission with spawned check units and confirm kills still complete checks exactly once
-- in fallback mode only, confirm each new fallback check grants either one unlock group + `$2000` or, when the item pool is exhausted, `$10000`
-- in seeded mode, confirm local fallback rewards do not fire because AP bridge owns rewards
+- in fallback mode only, confirm each new fallback check grants either one unlock group + tiered kill cash (`$500` Easy, `$1000` Medium, `$3000` Hard) or, when the item pool is exhausted, `$10000`
+- in seeded mode, confirm local fallback item rewards do not fire because AP bridge owns item unlocks, while new check kills still deposit tiered kill cash (`$500` Easy, `$1000` Medium, `$3000` Hard)
 - confirm playtest hotkeys and slash-chat controls work in mission
 - confirm bridge fixtures can inject mixed group unlocks and general unlocks without crashes
 - beat the same enemy challenge mission with different player generals and confirm the same Archipelago location is marked complete
@@ -366,6 +423,109 @@ powershell -ExecutionPolicy Bypass -File .\scripts\smoke_generalsap_clean_runtim
 ```
 
 Steam/TUC installs may expose `Generals.exe` instead of `generalszh.exe` in the legal base directory. That is valid for the base-runtime clone, but after the GeneralsAP payload is applied the installed clone must contain `generalszh.exe`. The package also carries `zlib1.dll` from the prepared GeneralsAP runtime; omitting it can produce Windows loader error `0xc000007b` if another incompatible zlib is found.
+
+## Native Progress Contracts (No Game Launch)
+
+```powershell
+.\scripts\test_archipelago_native_progress.ps1 -CompileEngineObjects
+```
+
+This compiles and runs the production progress helper in an isolated x64 executable,
+then compiles the actual `ArchipelagoState.cpp` and `ArchipelagoSlotData.cpp` Win32
+objects without linking or launching Generals. It requires existing MSVC and Windows
+SDK development headers/libraries. `-WindowsSdkRoot <path>` can point to an existing
+extracted Microsoft.Windows.SDK.CPP / CPP.x64 10.0.22621.2428 package pair; the script
+does not install dependencies or modify that SDK. Outputs stay in
+`build/archipelago/native-progress-tests`.
+
+The executable tests stable seed/slot admission, restart/replay, sparse receipt indices,
+failed/unsupported grants, staged invalid-load rejection, partial-write/flush/replace
+failures, a real Windows sharing violation during replacement, unreadable destinations,
+foreign seed/slot replacement refusal, and first-binding retries. An optional path
+argument to `ProgressTests.exe` additionally validates a real `Bridge-Inbound.json`.
+These tests execute shared production code, not the engine lifecycle or live gameplay.
+
+Native saves now use version 5 with persisted `seedId` and `slotName`. Session nonce
+changes do not change ownership or rearm the starting-cash grant. Existing version 4,
+malformed, and unknown-version saves are preserved and block automatic imports/writes;
+they need an explicitly reviewed migration or a separate fresh profile, not silent
+reset. Failed receipts stop the cursor before the failure and remain retryable.
+
+Save/outbound replacement uses an exclusive same-directory temporary file, checked
+write/flush/close, then Windows replacement. Failed writes retain the last good file
+and dirty saves are retried. Each progress-save attempt validates the current destination
+before replacement: another seed/slot, legacy schema, or malformed file is preserved.
+The expected destination identity is the last successfully loaded/saved identity,
+not a newly received identity. This permits an admitted fresh profile to bind its
+first seed, including retry after a failed commit; successful commits update that
+expected identity. Unreadable existing files are refused rather than treated as absent.
+Only the existing explicit user-reset action may override that destination check.
+This is a single-writer profile contract, not a compare-and-swap lock against another
+process changing the file between validation and replacement. It is not a power-loss/storage-hardware durability
+guarantee or a multi-file transaction; uncommitted gameplay events can still be lost
+if the process dies before a successful save. Native-game save/load acceptance remains
+a separate gate.
+
+Native progress contracts also execute the production smoke-request parser:
+escaped JSON strings, top-level `completedChecks` selection, duplicate keys versus
+duplicate array values, malformed input, embedded NUL, and atomic rejection. The
+engine smoke path uses that same parser; the old source-name check for
+`decodeJsonStringLiteral` is no longer the decoding test. Smoke enablement and
+selected runtime-key checks remain in the engine caller.
+
+General-specific production witnesses can be qualified read-only against an existing
+retail install with `python scripts/test_archipelago_general_sources.py --game-root
+"<existing Zero Hour install>"`. The script verifies pinned archive hashes and 26
+actual producer-menu/prerequisite witnesses without extracting files or launching
+the game. The regular world contracts check group/baseline ownership and runtime IDs.
+Real AP smoke runs explicit starter `(2, 5, 6)` fills alongside unresolved-export
+refusal and invalid-selection cases. `test_archipelago_starter_options.py` uses real
+YAML files through AP 0.6.7 `Generate.main` and `Main.main`, including multidata zip
+output, defaults, explicit aliases, mixed choices, and impossible explicit/random
+results. It verifies per-world RNG reproducibility, no rerolls, all nine runtime IDs,
+and preserved selections across export. Aggregate helpers remain fixture-only.
+Default YAML selects one random general per faction; `(2, 5, 6)` is only test input. Bridge receipt
+tests write `StarterInbound.json` beside their executable for an optional native
+parser check using `ProgressTests.exe <path-to-StarterInbound.json>`.
+Valid world smoke runs also write `build/archipelago/production-admission/<preset>-<seed>-SlotData.json`.
+Pass that path to `BridgeReceiptTests.dll` to verify the actual world export through
+the bridge and emit `ExportedWorldInbound.json`; pass that output to `ProgressTests.exe`
+to check native admission schema consistency. The YAML suite also writes
+`yaml-explicit-SlotData.json` and successful `yaml-default-<seed>-SlotData.json` for
+the same bridge/native checks. These exercise the real YAML parser and generation
+entrypoints, not a native gameplay lifecycle.
+
+## Offline Foundry Content Follow-Up
+
+`scripts/tests/test_foundry_followup.py` tests the separate camp-substitution
+proposal, unchanged authored requirements/root identities, the cluster-editor
+placement adapter, additive native-group IDs, item pools and actual AP ownership
+rules. Run it as part of `python -B -m unittest discover -s scripts/tests -p
+"test_foundry_*.py"`. The fixture fights are synthetic, never observed evidence.
+
+`scripts/archipelago_prepare_foundry_followup.py --source <saved-export> --bundle
+<matching-saved-bundle> --groups Data/Archipelago/groups.json --out <new-directory>`
+emits a non-production camp proposal and a complete unit/group/promotion audit.
+It does not edit source, convert historical results or fill missing evidence.
+
+`scripts/archipelago_import_camp_positions.py --editor <exported-map-or-all-maps>
+--source <saved-export> --links <explicit-reviewed-camp-links> --out <new-directory>`
+produces `placements.json` and a receipt, refusing guessed identities, count/tier
+drift, unreviewed links, invalid radii and spawn overlap. Partial placement sets
+exit 2 with missing camp IDs. Previous outputs cannot be overwritten. Map
+pathability, scripts and live placement still need separate qualification.
+
+The actual managed receipt harness checks all seven additive Foundry group
+receipts, unchanged money, replay and existing reconnect/receipt contracts.
+Build with `dotnet build scripts/tests/bridge_receipts/BridgeReceiptTests.csproj
+--configuration Release --output <isolated-output>`, then run the produced DLL
+with `dotnet`. No game or AP server is involved. Avoid changing
+`BaseIntermediateOutputPath` without excluding the previous `obj` directory:
+generated assembly attributes from both directories can otherwise be included.
+
+The mission proposal JSON is intentionally rejected as production Foundry source.
+Passing its structural test does not approve its floors, establish native mission
+starting facts or complete either promotion mode.
 
 ## CI
 

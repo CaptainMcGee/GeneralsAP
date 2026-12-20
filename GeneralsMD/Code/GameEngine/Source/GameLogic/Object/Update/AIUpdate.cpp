@@ -53,6 +53,8 @@
 #include "GameClient/InGameUI.h"  // useful for printing quick debug strings when we need to
 
 #include "GameLogic/AI.h"
+#include "GameLogic/APCombatBehavior.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -530,7 +532,9 @@ void AIUpdateInterface::requestAttackPath( ObjectID victimID, const Coord3D* vic
 	m_isApproachPath = FALSE;
 	m_isSafePath = FALSE;
 	m_waitingForPath = TRUE;
-	if (m_pathTimestamp > TheGameLogic->getFrame()-3) {
+	const Bool passengerHandoff = TheAPCombatBehavior
+		&& TheAPCombatBehavior->consumePassengerAttackPathHandoff( getObject() );
+	if (!passengerHandoff && m_pathTimestamp > TheGameLogic->getFrame()-3) {
 		/* Requesting path very quickly.  Can cause a spin. */
 		//DEBUG_LOG(("%d Pathfind - repathing in less than 3 frames.  Waiting 2 second",TheGameLogic->getFrame()));
 		setQueueForPathTime(2*LOGICFRAMES_PER_SECOND);
@@ -1007,6 +1011,8 @@ UpdateSleepTime AIUpdateInterface::update( void )
 	USE_PERF_TIMER(AIUpdateInterface_update)
 
 	m_isInUpdate = TRUE;
+	if ( TheAPCombatBehavior )
+		TheAPCombatBehavior->updateObject( getObject() );
 
 	m_completedWaypoint = nullptr; // Reset so state machine update can set it if we just completed the path.
 
@@ -2321,6 +2327,12 @@ void AIUpdateInterface::setLocomotorGoalPositionOnPath()
 }
 
 //-------------------------------------------------------------------------------------------------
+Int AIUpdateInterface::getLocomotorGoalTypeForDebug() const
+{
+	return static_cast<Int>( m_locomotorGoalType );
+}
+
+//-------------------------------------------------------------------------------------------------
 void AIUpdateInterface::setLocomotorGoalPositionExplicit(const Coord3D& newPos)
 {
 	m_locomotorGoalType = POSITION_EXPLICIT;
@@ -3231,8 +3243,11 @@ void AIUpdateInterface::privateMoveAwayFromUnit( Object *unit, CommandSourceType
 		return;
 	}
 
-	// Spawned units must hold their guard positions and never dodge other units.
-	if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(getObject()))
+	// The archived ranged-guard controller kept every unit rigidly fixed. Normal
+	// cluster behavior leaves retail collision avoidance intact.
+	if (TheUnlockableCheckSpawner
+		&& TheUnlockableCheckSpawner->isSpawnedUnit(getObject())
+		&& TheUnlockableCheckSpawner->isArchivedRangedGuardBehaviorEnabled())
 	{
 		return;
 	}
@@ -4300,6 +4315,16 @@ AIStateType AIUpdateInterface::getAIStateType() const
 	return (AIStateType)getStateMachine()->getCurrentStateID();
 }
 
+void AIUpdateInterface::finishTemporaryFormationMove()
+{
+	// Do not interrupt exit paths, collision avoidance, or other temporary states.
+	if ( getTemporaryStateID() == AI_MOVE_TO )
+	{
+		getStateMachine()->setTemporaryState( INVALID_STATE_ID, 0 );
+		wakeUpNow();
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 void AIUpdateInterface::ignoreObstacle( const Object *obj )
 {
@@ -4703,6 +4728,19 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 	}
 
 	Object *newVictim = TheAI->findClosestEnemy(obj, rangeToFindWithin, flags, getAttackInfo());
+	// Released lab passengers may have anti-air weapons beyond their mood scan.
+	// Standalone Mini Gunners need the same firing-band scan as their passengers.
+	// Keep the normal target first; only fill an empty scan with an already-legal
+	// shot. This changes neither vision nor weapon range, nor native aim/fire.
+	if (newVictim == nullptr && TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldUseWeaponRangeAttackMoveScan(obj)
+		&& getAIStateType() == AI_ATTACK_MOVE_TO)
+	{
+		const Real weaponRange = obj->getLargestWeaponRange();
+		if (weaponRange > rangeToFindWithin)
+			newVictim = TheAI->findClosestEnemy(obj, weaponRange,
+				flags | AI::WITHIN_ATTACK_RANGE, getAttackInfo());
+	}
 
 /*
 DEBUG_LOG(("GNMT frame %d: %s %08lx (con %s %08lx) uses range %f, flags %08lx, %s finds %s %08lx",
@@ -4744,7 +4782,7 @@ Bool AIUpdateInterface::hasNationalism() const
 		static const UpgradeTemplate *nationalismTemplate = TheUpgradeCenter->findUpgrade( "Upgrade_Nationalism" );
 		if (nationalismTemplate != nullptr)
 		{
-			return player->hasUpgradeComplete( nationalismTemplate );
+			return TheAPCampSetup->owns(getObject()) ? getObject()->hasUpgrade(nationalismTemplate) : player->hasUpgradeComplete( nationalismTemplate );
 		}
 	}
 	return false;
@@ -4760,7 +4798,7 @@ Bool AIUpdateInterface::hasFanaticism() const
 		static const UpgradeTemplate *fanaticismTemplate = TheUpgradeCenter->findUpgrade( "Upgrade_Fanaticism" );
 		if (fanaticismTemplate != nullptr)
 		{
-			return player->hasUpgradeComplete( fanaticismTemplate );
+			return TheAPCampSetup->owns(getObject()) ? getObject()->hasUpgrade(fanaticismTemplate) : player->hasUpgradeComplete( fanaticismTemplate );
 		}
 	}
 	return false;

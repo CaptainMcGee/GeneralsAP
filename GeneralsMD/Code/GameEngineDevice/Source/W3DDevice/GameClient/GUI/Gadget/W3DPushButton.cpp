@@ -75,6 +75,27 @@ void W3DGadgetPushButtonImageDrawOne(GameWindow *window, WinInstanceData *instDa
 
 // PRIVATE FUNCTIONS //////////////////////////////////////////////////////////
 
+static void drawArchipelagoLock(Int x, Int y, Int width, Int height)
+{
+	Int size = width < height ? width : height;
+	size /= 3;
+	if (size < 9) return;
+	if (size > 24) size = 24;
+	x += width - size - 2;
+	y += 2;
+	const Color back = GameMakeColor(0, 0, 0, 210);
+	const Color ink = GameMakeColor(245, 245, 230, 255);
+	TheDisplay->drawFillRect(x, y, size, size, back);
+	const Int left = x + size / 3, right = x + size - size / 3;
+	const Int top = y + size / 5, body = y + size / 2;
+	TheDisplay->drawLine(left, body, left, top + 2, 2, ink);
+	TheDisplay->drawLine(left, top + 2, left + 2, top, 2, ink);
+	TheDisplay->drawLine(left + 2, top, right - 2, top, 2, ink);
+	TheDisplay->drawLine(right - 2, top, right, top + 2, 2, ink);
+	TheDisplay->drawLine(right, top + 2, right, body, 2, ink);
+	TheDisplay->drawFillRect(x + size / 4, body, size - 2 * (size / 4), size / 3, ink);
+}
+
 // drawButtonText =============================================================
 /** Draw button text to the screen */
 //=============================================================================
@@ -250,6 +271,7 @@ void W3DGadgetPushButtonDraw( GameWindow *window, WinInstanceData *instData )
 			//Render the overlay image now.
 			TheDisplay->drawImage( pData->overlayImage, origin.x, origin.y, origin.x + size.x, origin.y + size.y );
 		}
+		if (pData->archipelagoLocked) drawArchipelagoLock(origin.x, origin.y, size.x, size.y);
 
 		if( pData->drawClock )
 		{
@@ -419,6 +441,7 @@ void W3DGadgetPushButtonImageDrawOne( GameWindow *window,
 			//Render the overlay image now.
 			TheDisplay->drawImage( pData->overlayImage, start.x, start.y, start.x + size.x, start.y + size.y );
 		}
+		if (pData->archipelagoLocked) drawArchipelagoLock(start.x, start.y, size.x, size.y);
 
 		if( pData->drawClock )
 		{
@@ -678,6 +701,7 @@ void W3DGadgetPushButtonImageDrawThree(GameWindow *window, WinInstanceData *inst
 			//Render the overlay image now.
 			TheDisplay->drawImage( pData->overlayImage, origin.x, origin.y, origin.x + size.x, origin.y + size.y );
 		}
+		if (pData->archipelagoLocked) drawArchipelagoLock(origin.x, origin.y, size.x, size.y);
 
 		if( pData->drawClock )
 		{

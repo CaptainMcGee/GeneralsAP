@@ -51,6 +51,7 @@
 #include "GameClient/Shadow.h"
 
 #include "GameLogic/ExperienceTracker.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/BodyModule.h"
@@ -1017,6 +1018,9 @@ protected:
 			TheScriptEngine->transferObjectName( sourceObj->getName(), obj );
 		}
 
+		// OCL may set initial health and copy rank above. Finalize camp children
+		// afterwards so they cannot fight for one frame with unscaled health.
+		TheAPCampSetup->apply(obj);
 		if ( m_invulnerableTime > 0 )
 		{
 			obj->goInvulnerable( m_invulnerableTime );

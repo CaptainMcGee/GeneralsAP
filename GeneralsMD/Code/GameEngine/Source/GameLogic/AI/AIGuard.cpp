@@ -44,6 +44,7 @@
 #include "Common/Xfer.h"
 #include "Common/ThingTemplate.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/AIGuard.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -52,9 +53,65 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
+#include "GameLogic/Weapon.h"
 
 const Real CLOSE_ENOUGH = (25.0f);
 
+static Bool spawnedArtilleryCanEngageWithoutMoving( const Object* owner, Object* target )
+{
+	if ( owner == NULL || target == NULL )
+		return FALSE;
+	if ( TheUnlockableCheckSpawner == NULL || !TheUnlockableCheckSpawner->isSpawnedArtilleryUnit( owner ) )
+		return TRUE;
+
+	const Weapon* weapon = owner->getCurrentWeapon();
+	return weapon != NULL && weapon->isWithinAttackRange( owner, target );
+}
+
+class PartitionFilterSpawnedArtilleryFiringBand : public PartitionFilter
+{
+public:
+	explicit PartitionFilterSpawnedArtilleryFiringBand( const Object* owner ) : m_owner( owner ) {}
+	virtual Bool allow( Object* other ) { return spawnedArtilleryCanEngageWithoutMoving( m_owner, other ); }
+#if defined(RTS_DEBUG)
+	virtual const char* debugGetName() { return "PartitionFilterSpawnedArtilleryFiringBand"; }
+#endif
+
+private:
+	const Object* m_owner;
+};
+
+
+class PartitionFilterGuardWeaponRange : public PartitionFilter
+{
+public:
+	explicit PartitionFilterGuardWeaponRange( const Object* owner ) : m_owner( owner ) {}
+	virtual Bool allow( Object* other )
+	{
+		const Weapon* weapon = m_owner->getCurrentWeapon();
+		return weapon != NULL && weapon->isWithinAttackRange( m_owner, other );
+	}
+#if defined(RTS_DEBUG)
+	virtual const char* debugGetName() { return "PartitionFilterGuardWeaponRange"; }
+#endif
+private:
+	const Object* m_owner;
+};
+
+static Object* findGuardTargetInWeaponRange( Object* owner, PartitionFilter** filters, Int filterCount )
+{
+	const Weapon* weapon = owner->getCurrentWeapon();
+	if ( weapon == NULL )
+		return NULL;
+	PartitionFilterGuardWeaponRange firingBand( owner );
+	filters[filterCount] = &firingBand;
+	filters[filterCount + 1] = NULL;
+	Object* target = ThePartitionManager->getClosestObject( owner, weapon->getAttackRange( owner ),
+		FROM_BOUNDINGSPHERE_2D, filters );
+	filters[filterCount] = NULL;
+	return target;
+}
 
 static Bool hasAttackedMeAndICanReturnFire( State *thisState, void* /*userData*/ )
 {
@@ -91,6 +148,9 @@ static Bool hasAttackedMeAndICanReturnFire( State *thisState, void* /*userData*/
 	if (target->isEffectivelyDead()) {
 		return FALSE;
 	}
+	if ( !spawnedArtilleryCanEngageWithoutMoving( obj, target ) ) {
+		return FALSE;
+	}
 
 	//@todo: Get this out of here. Move it into the declaration of calling this function, or figure
 	// out some way to call it less often.
@@ -125,7 +185,9 @@ Bool ExitConditions::shouldExit(const StateMachine* machine) const
 		}
 	}
 
-	if (m_conditionsToConsider & ATTACK_ExitIfExpiredDuration)
+	const Bool ignoreGuardLeash = TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldIgnoreDefenderGuardLeash( machine->getOwner() );
+	if (!ignoreGuardLeash && (m_conditionsToConsider & ATTACK_ExitIfExpiredDuration))
 	{
 		if (TheGameLogic->getFrame() >= m_attackGiveUpFrame)
 		{
@@ -133,7 +195,7 @@ Bool ExitConditions::shouldExit(const StateMachine* machine) const
 		}
 	}
 
-	if (m_conditionsToConsider & ATTACK_ExitIfOutsideRadius)
+	if (!ignoreGuardLeash && (m_conditionsToConsider & ATTACK_ExitIfOutsideRadius))
 	{
 		Coord3D deltaAggressor;
 		Coord3D objPos = *machine->getGoalObject()->getPosition();
@@ -193,6 +255,16 @@ AIGuardMachine::~AIGuardMachine()
 }
 
 //--------------------------------------------------------------------------------------
+const Coord3D* AIGuardMachine::getPositionToGuard() const
+{
+	// Lab defenders scan around where they are now, without expanding vision or
+	// weapon range. Ordinary patrols still guard their authored spawn position.
+	if ( TheAPCombatBehavior && TheAPCombatBehavior->shouldIgnoreDefenderGuardLeash( getOwner() ) )
+		return getOwner()->getPosition();
+	return &m_positionToGuard;
+}
+
+//--------------------------------------------------------------------------------------
 /*static*/ Real AIGuardMachine::getStdGuardRange(const Object* obj)
 {
 	Real visionRange = TheAI->getAdjustedVisionRangeForObject(obj,
@@ -215,7 +287,7 @@ Bool AIGuardMachine::lookForInnerTarget()
 	if (owner->getTeam()->getPrototype()->getTemplateInfo()->m_attackCommonTarget)
 	{
 		teamVictim = owner->getTeam()->getTeamTargetObject();
-		if (teamVictim)
+		if (teamVictim && spawnedArtilleryCanEngageWithoutMoving( owner, teamVictim ))
 		{
 			setNemesisID(teamVictim->getID());
 			return true;	// Transitions to AIGuardInnerState.
@@ -234,6 +306,7 @@ Bool AIGuardMachine::lookForInnerTarget()
 	PartitionFilterRelationship					f5(owner, PartitionFilterRelationship::ALLOW_NEUTRAL);
 	PartitionFilterPossibleToEnter			f6(owner, CMD_FROM_AI);
 	PartitionFilterPossibleToHijack			f7(owner, CMD_FROM_AI);
+	PartitionFilterSpawnedArtilleryFiringBand f8(owner);
 
 	PartitionFilter *filters[16];
 	Int count = 0;
@@ -262,6 +335,8 @@ Bool AIGuardMachine::lookForInnerTarget()
 	}
 
 	filters[count++] = &filterMapStatus;
+	if ( TheUnlockableCheckSpawner != NULL && TheUnlockableCheckSpawner->isSpawnedArtilleryUnit( owner ) )
+		filters[count++] = &f8;
 
 	Real visionRange = AIGuardMachine::getStdGuardRange(owner);
 
@@ -293,7 +368,26 @@ Bool AIGuardMachine::lookForInnerTarget()
 // just ask for that; the above has to find ALL objects in range, but we ignore all
 // but the first (closest).
 //
-	Object* target = ThePartitionManager->getClosestObject(&pos, visionRange, FROM_CENTER_2D, filters);
+	Object* target = NULL;
+	// The inner guard multiplier can hide shots the Buggy's existing weapon can
+	// already make. Keep the guard cadence/attack state and search that firing band.
+	if ( TheAPCombatBehavior && TheAPCombatBehavior->shouldUseWeaponRangeGuardScan( owner ) && !area )
+		target = findGuardTargetInWeaponRange( owner, filters, count - 1 );
+	if ( target == NULL && TheUnlockableCheckSpawner != NULL && TheUnlockableCheckSpawner->isSpawnedArtilleryUnit( owner ) )
+	{
+		// Fixed launchers can lose the nearest legal target to minimum range before
+		// a long reload and aim cycle finishes. Keep the retail guard scan and attack
+		// state, but take its farthest legal target so the firing window is usable.
+		SimpleObjectIterator* iter = ThePartitionManager->iterateObjectsInRange(
+			&pos, visionRange, FROM_CENTER_2D, filters, ITER_SORTED_NEAR_TO_FAR );
+		for ( Object* candidate = iter->first(); candidate != NULL; candidate = iter->next() )
+			target = candidate;
+		deleteInstance( iter );
+	}
+	else if ( target == NULL )
+	{
+		target = ThePartitionManager->getClosestObject(&pos, visionRange, FROM_CENTER_2D, filters);
+	}
 	if (target)
 	{
 		setNemesisID(target->getID());
@@ -387,6 +481,10 @@ AIGuardInnerState::~AIGuardInnerState()
 //--------------------------------------------------------------------------------------
 StateReturnType AIGuardInnerState::onEnter()
 {
+	// The default guard state starts before any enemy has been assigned.
+	if (getGuardMachine()->getNemesisID() == INVALID_ID)
+		return STATE_SUCCESS;
+
 	// See if we try to enter the target
 	if (getMachineOwner()->getTemplate()->isEnterGuard())
 	{
@@ -447,7 +545,41 @@ StateReturnType AIGuardInnerState::update()
 			m_exitConditions.m_center = *targetToGuard->getPosition();
 		}
 
-		return m_attackState->update();
+		StateReturnType attackResult = m_attackState->update();
+		if ( attackResult == STATE_CONTINUE
+			|| TheUnlockableCheckSpawner == NULL
+			|| !TheUnlockableCheckSpawner->isSpawnedArtilleryUnit( getMachineOwner() ) )
+		{
+			return attackResult;
+		}
+
+		// A deploy-style guard normally exits this state after each kill, briefly
+		// entering return behavior and packing its weapon. Keep fixed artillery in
+		// the shipped guard/attack states while handing it directly to the next
+		// legal in-range target.
+		m_attackState->onExit( EXIT_NORMAL );
+		deleteInstance( m_attackState );
+		m_attackState = nullptr;
+		if ( getMachineOwner()->getTeam() != NULL )
+			getMachineOwner()->getTeam()->setTeamTargetObject( nullptr );
+
+		if ( getGuardMachine()->lookForInnerTarget() )
+		{
+			Object* nemesis = TheGameLogic->findObjectByID( getGuardMachine()->getNemesisID() );
+			if ( nemesis != nullptr )
+			{
+				m_attackState = newInstance(AIAttackState)(getMachine(), false, true, false, &m_exitConditions);
+				m_attackState->getMachine()->setGoalObject(nemesis);
+				StateReturnType enterResult = m_attackState->onEnter();
+				if ( enterResult == STATE_CONTINUE )
+					return STATE_CONTINUE;
+				m_attackState->onExit( EXIT_NORMAL );
+				deleteInstance( m_attackState );
+				m_attackState = nullptr;
+			}
+		}
+
+		return attackResult;
 	}
 	else if (m_enterState)
 	{
@@ -517,6 +649,9 @@ AIGuardOuterState::~AIGuardOuterState()
 //--------------------------------------------------------------------------------------
 StateReturnType AIGuardOuterState::onEnter()
 {
+	if (getGuardMachine()->getNemesisID() == INVALID_ID)
+		return STATE_SUCCESS;
+
 	if (getGuardMachine()->getGuardMode() == GUARDMODE_GUARD_WITHOUT_PURSUIT)
 	{
 		// "patrol" mode does not follow targets outside the guard area.
@@ -529,7 +664,7 @@ StateReturnType AIGuardOuterState::onEnter()
 	Object* nemesis = TheGameLogic->findObjectByID(getGuardMachine()->getNemesisID()) ;
 	if (nemesis == nullptr)
 	{
-		DEBUG_LOG(("Unexpected null nemesis in AIGuardInnerState."));
+		DEBUG_LOG(("Unexpected null nemesis in AIGuardOuterState."));
 		return STATE_SUCCESS;
 	}
 	Object *obj = getMachineOwner();
@@ -617,10 +752,13 @@ void AIGuardReturnState::crc( Xfer *xfer )
 void AIGuardReturnState::xfer( Xfer *xfer )
 {
   // version
-  XferVersion currentVersion = 1;
+  XferVersion currentVersion = 2;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
-
+	if (version >= 2)
+		xfer->xferBool(&m_returnMoveStarted);
+	else
+		m_returnMoveStarted = TRUE; // Older snapshots always entered the native move.
 	xfer->xferUnsignedInt(&m_nextReturnScanTime);
 }
 
@@ -634,6 +772,11 @@ void AIGuardReturnState::loadPostProcess()
 //--------------------------------------------------------------------------------------
 StateReturnType AIGuardReturnState::onEnter()
 {
+	m_returnMoveStarted = FALSE;
+	if ( TheAPCombatBehavior
+		&& ( TheAPCombatBehavior->shouldIgnoreDefenderGuardLeash( getMachineOwner() )
+			|| TheAPCombatBehavior->isWithinCampDefendRadius( getMachineOwner() ) ) )
+		return STATE_SUCCESS;
 	UnsignedInt now = TheGameLogic->getFrame();
 	m_nextReturnScanTime = now + GameLogicRandomValue(0, TheAI->getAiData()->m_guardEnemyReturnScanRate);
 
@@ -655,6 +798,7 @@ StateReturnType AIGuardReturnState::onEnter()
 		TheAI->pathfinder()->adjustDestination(getMachineOwner(), ai->getLocomotorSet(), &m_goalPosition);
 	}
 	setAdjustsDestination(true);
+	m_returnMoveStarted = TRUE;
 	return AIInternalMoveToState::onEnter();
 }
 
@@ -676,7 +820,10 @@ StateReturnType AIGuardReturnState::update()
 //--------------------------------------------------------------------------------------
 void AIGuardReturnState::onExit( StateExitType status )
 {
-	AIInternalMoveToState::onExit( status );
+	// Skipping movement also skips its sound/path/final-position cleanup.
+	if (m_returnMoveStarted)
+		AIInternalMoveToState::onExit( status );
+	m_returnMoveStarted = FALSE;
 }
 
 //-- AIGuardIdleState ----------------------------------------------------------------------------
@@ -851,7 +998,11 @@ StateReturnType AIGuardAttackAggressorState::onEnter()
 																						 ExitConditions::ATTACK_ExitIfNoUnitFound |
 																						 ExitConditions::ATTACK_ExitIfOutsideRadius );
 
-	m_attackState = newInstance(AIAttackState)(getMachine(), true, true, false, &m_exitConditions);
+	// Follow mode never leaves approach while a mobile victim lives. Infantry
+	// cannot fire from a turret during that chase; use the normal guard attack.
+	const Bool followAggressor = !( TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldUseInfantryGuardAttack( obj ) );
+	m_attackState = newInstance(AIAttackState)(getMachine(), followAggressor, true, false, &m_exitConditions);
 	m_attackState->getMachine()->setGoalObject(nemesis);
 
 	StateReturnType returnVal = m_attackState->onEnter();

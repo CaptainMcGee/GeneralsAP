@@ -1,10 +1,23 @@
-set(LZHL_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/lzhl-src/CompLibHeader)
+if(FETCHCONTENT_SOURCE_DIR_LZHL)
+    # Direct FetchContent_Populate does not consume source overrides or honor
+    # FULLY_DISCONNECTED. Select the reviewed local sources before calling it.
+    get_filename_component(LZHL_DIR "${FETCHCONTENT_SOURCE_DIR_LZHL}" ABSOLUTE)
+elseif(FETCHCONTENT_FULLY_DISCONNECTED)
+    message(FATAL_ERROR "Offline LZHL requires an explicit existing FETCHCONTENT_SOURCE_DIR_LZHL")
+else()
+    set(LZHL_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/lzhl-src/CompLibHeader)
+    FetchContent_Populate(lzhl DOWNLOAD_EXTRACT_TIMESTAMP
+        GIT_REPOSITORY https://github.com/TheSuperHackers/lzhl-1.0
+        GIT_TAG        dfd96e2ca64adaddb35dd4ebadd6add7d5586783
+        SOURCE_DIR     ${LZHL_DIR}
+    )
+endif()
 
-FetchContent_Populate(lzhl DOWNLOAD_EXTRACT_TIMESTAMP
-    GIT_REPOSITORY https://github.com/TheSuperHackers/lzhl-1.0
-    GIT_TAG        dfd96e2ca64adaddb35dd4ebadd6add7d5586783
-    SOURCE_DIR     ${LZHL_DIR}
-)
+foreach(_lzhl_file _huff.h _lz.h _lzhl.h Huff.cpp Lz.cpp Lzhl.cpp lzhl.h)
+    if(NOT EXISTS "${LZHL_DIR}/${_lzhl_file}")
+        message(FATAL_ERROR "Incomplete local LZHL source: ${LZHL_DIR}/${_lzhl_file}")
+    endif()
+endforeach()
 
 add_library(liblzhl STATIC)
 

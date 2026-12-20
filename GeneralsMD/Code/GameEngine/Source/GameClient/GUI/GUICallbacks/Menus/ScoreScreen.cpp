@@ -72,6 +72,7 @@
 #include "Common/SkirmishBattleHonors.h"
 #include "Common/ThingFactory.h"
 #include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/APMapNames.h"
 #include "GameLogic/UnlockRegistry.h"
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/GameLogic.h"
@@ -154,6 +155,8 @@ void initSinglePlayer( void );
 void finishSinglePlayerInit( void );
 static Bool s_needToFinishSinglePlayerInit = FALSE;
 static Bool buttonIsFinishCampaign = FALSE;
+static Bool s_apChallengeScore = FALSE;
+static Bool s_apScoreExitRequested = FALSE;
 static WindowLayout *s_blankLayout = nullptr;
 
 void initSkirmish( void );
@@ -288,6 +291,18 @@ void ScoreScreenEnableControls(Bool enable)
 extern Bool DontShowMainMenu; //KRIS
 Bool g_playMusic = FALSE;
 Bool ReplayWasPressed = FALSE;
+
+static void returnToAPMissionSelectionFromScore()
+{
+	if (s_apScoreExitRequested) return;
+	s_apScoreExitRequested = TRUE;
+	s_needToFinishSinglePlayerInit = FALSE;
+	ReplayWasPressed = FALSE;
+	if (TheArchipelagoState)
+		TheArchipelagoState->cancelChallengeMissionSelection();
+	TheShell->popImmediate();
+	TheShell->push("Menus/APMissionIntel.wnd");
+}
 /** Initialize the ScoreScreen */
 //-------------------------------------------------------------------------------------------------
 void ScoreScreenInit( WindowLayout *layout, void *userData )
@@ -302,6 +317,8 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 
 	DontShowMainMenu = TRUE; //KRIS
 	buttonIsFinishCampaign = FALSE;
+	s_apChallengeScore = FALSE;
+	s_apScoreExitRequested = FALSE;
 
 	//Store the keys so we have them later
 	parentID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ParentScoreScreen" );
@@ -396,6 +413,10 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 
 	// challenge maps have no replay (design and technical issues)
 	Bool isChallengeCampaign = TheCampaignManager->getCurrentCampaign() ? TheCampaignManager->getCurrentCampaign()->isChallengeCampaign() : FALSE;
+	// Capture intent before the engine reset. An unverified bound AP profile
+	// still returns to the fail-closed selector, never to retail progression.
+	s_apChallengeScore = screenType == SCORESCREEN_SINGLEPLAYER && isChallengeCampaign
+		&& ReplaySimulation::getReplayCount() == 0 && TheArchipelagoState && TheArchipelagoState->hasAPSessionContext();
 	if (isChallengeCampaign)
 	{
 		buttonSaveReplay->winEnable(FALSE);
@@ -403,36 +424,49 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	}
 
 	if (isChallengeCampaign && TheCampaignManager && TheCampaignManager->isVictorious()
-		&& TheArchipelagoState && TheUnlockRegistry && TheChallengeGenerals)
+		&& TheArchipelagoState)
 	{
 		const Mission* mission = TheCampaignManager->getCurrentMission();
-		Int generalIndex = -1;
-		if (mission && mission->m_generalName.isNotEmpty())
+		if ( TheArchipelagoState->hasVerifiedSlotData() )
 		{
-			const GeneralPersona* opponentGeneral = TheChallengeGenerals->getGeneralByGeneralName( mission->m_generalName );
-			if ( opponentGeneral )
-				generalIndex = mapPlayerTemplateNameToGeneralIndex( opponentGeneral->getPlayerTemplateName() );
-		}
-		Int missionNumber = TheCampaignManager->getCurrentMissionNumber();
-		if (generalIndex >= 0 && missionNumber >= 0)
-		{
-			if ( TheArchipelagoState->hasVerifiedSlotData() )
-			{
-				const ArchipelagoSlotData* slotData = TheArchipelagoState->getSlotData();
-				AsciiString missionRuntimeKey = slotData != NULL ? slotData->getMissionRuntimeKeyForGeneralIndex( generalIndex ) : AsciiString::TheEmptyString;
-				if ( missionRuntimeKey.isNotEmpty() )
-					TheArchipelagoState->markRuntimeCheckComplete( missionRuntimeKey, AsciiString( "mission-victory" ) );
-				else
-					DEBUG_LOG( ( "[Archipelago] No canonical mission victory key for general index %d", generalIndex ) );
-			}
-			else if ( TheArchipelagoState->hasSlotDataReference() )
-			{
-				DEBUG_LOG( ( "[Archipelago] Mission victory ignored because slot-data reference is present but not verified" ) );
-			}
+			const ArchipelagoSlotData* slotData = TheArchipelagoState->getSlotData();
+			const std::string leaf = APMapNames::leafFromPath(mission ? mission->m_mapName.str() : NULL);
+			const ArchipelagoSlotMap* selectedMap = slotData != NULL
+				? slotData->findMapByLeafName(AsciiString(leaf.c_str())) : NULL;
+			const std::string loadedLeaf = APMapNames::leafFromPath(TheGlobalData ? TheGlobalData->m_mapName.str() : NULL);
+			const ArchipelagoSlotMap* loadedMap = slotData != NULL
+				? slotData->findMapByLeafName(AsciiString(loadedLeaf.c_str())) : NULL;
+			// Boss is a mission, not a playable-general index. Only emit a selected
+			// mission key from verified slot data after the natural victory event.
+			if ( selectedMap && selectedMap == loadedMap && slotData->isMissionRuntimeKey(selectedMap->missionRuntimeKey) )
+				TheArchipelagoState->markRuntimeCheckComplete(selectedMap->missionRuntimeKey, AsciiString("mission-victory"));
 			else
+				DEBUG_LOG(("[Archipelago] No selected mission victory key for map %s", leaf.c_str()));
+		}
+		else if ( TheArchipelagoState->hasSlotDataReference() )
+		{
+			DEBUG_LOG(("[Archipelago] Mission victory ignored because slot-data reference is present but not verified"));
+		}
+		else if ( mission != NULL )
+		{
+			// Fallback local/demo mode: resolve canonical player-general-independent map slot
+			// (0..7, including Boss = 7) rather than (generalIndex * 10) + (missionNumber + 1) (HIGH-01).
+			static const char* const kCanonicalMapKeys[8] = {
+				"air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss"
+			};
+			const std::string fallbackLeaf = APMapNames::leafFromPath(mission->m_mapName.str());
+			Int mapSlot = -1;
+			for (Int slotIndex = 0; slotIndex < 8; ++slotIndex)
 			{
-				Int locationId = TheUnlockRegistry->calculateLocationId(generalIndex, missionNumber + 1);
-				TheArchipelagoState->markLocationComplete(locationId);
+				if (APMapNames::matches(kCanonicalMapKeys[slotIndex], fallbackLeaf.c_str()))
+				{
+					mapSlot = slotIndex;
+					break;
+				}
+			}
+			if (mapSlot >= 0)
+			{
+				TheArchipelagoState->markLocationComplete(270000000 + mapSlot);
 			}
 		}
 	}
@@ -626,6 +660,11 @@ WindowMsgHandledType ScoreScreenSystem( GameWindow *window, UnsignedInt msg,
 			}
 			else if ( controlID == buttonContinueID )
 			{
+				if (s_apChallengeScore)
+				{
+					returnToAPMissionSelectionFromScore();
+					return MSG_HANDLED;
+				}
 				if( ReplaySimulation::getReplayCount() > 0 )
 				{
 					TheGameEngine->setQuitting(TRUE);
@@ -903,9 +942,15 @@ void finishSinglePlayerInit( void )
 			TheAudio->update();
 		}
 
-		TheCampaignManager->gotoNextMission();
+		if (!s_apChallengeScore)
+			TheCampaignManager->gotoNextMission();
 
-		if(TheCampaignManager->getCurrentMap().isEmpty())
+		if (s_apChallengeScore)
+		{
+			GadgetButtonSetText(buttonContinue, TheGameText->fetch("GUI:Back"));
+			buttonIsFinishCampaign = FALSE;
+		}
+		else if(TheCampaignManager->getCurrentMap().isEmpty())
 		{
 			GadgetButtonSetText(buttonContinue, TheGameText->fetch("GUI:EndCampaign"));
 			buttonIsFinishCampaign = TRUE;
@@ -1020,7 +1065,7 @@ void finishSinglePlayerInit( void )
 			TheAudio->update();
 		}
 
-		GadgetButtonSetText(buttonContinue, TheGameText->fetch("GUI:Retry"));
+		GadgetButtonSetText(buttonContinue, TheGameText->fetch(s_apChallengeScore ? "GUI:Back" : "GUI:Retry"));
 
 	}
 

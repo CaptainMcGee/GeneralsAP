@@ -1537,6 +1537,12 @@ Int ThingTemplate::calcCostToBuild( const Player* player) const
 	return getBuildCost() * factionModifier * player->getHandicap()->getHandicap(Handicap::BUILDCOST, this);
 }
 
+Int ThingTemplate::calcPurchaseCostToBuild( const Player* player ) const
+{
+	const Int nativeCost=calcCostToBuild(player);
+	return TheArchipelagoState?APUnitSupport::discountCost(nativeCost,TheArchipelagoState->getUnitDiscountPercent(player,this)):nativeCost;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** NOTE that we're not paying attention to m_override here, instead the portions
 	* that retrieve template data values use the get() wrappers, which *DO* pay

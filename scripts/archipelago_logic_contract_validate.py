@@ -61,6 +61,7 @@ def validate_capability_schema(schema: dict[str, Any], allowed_requirements: tup
     require(schema.get("allowedRequirementKeys") == list(allowed_requirements), "capability requirement keys drift")
     require(schema.get("formalSatisfactionPolicy") == "single_green_source_with_required_production_items", "formal source policy drift")
     require(schema.get("softSupportPolicy") == "yellow_notes_only_do_not_combine_into_green", "yellow source policy drift")
+    require(schema.get("economyPolicy") == "economy_and_buffs_are_separate_from_cluster_requirement_satisfaction", "economy source policy drift")
     require(schema.get("productionRequirementPolicy") == "unit_item_and_listed_production_facility_items_required", "production prerequisite policy drift")
     require(schema.get("itemSpecificityPolicy") == "individual_items_satisfy_requirements_not_whole_tag_unlocks", "item specificity policy drift")
     require("unit" in schema.get("allowedSourceTypes", []), "unit source type missing")
@@ -342,9 +343,14 @@ def validate_capability_source_record(record: dict[str, Any], capability_schema:
     require(record["sourceType"] in capability_schema["allowedSourceTypes"], f"bad sourceType: {record['sourceType']}")
     validate_faction_scope(record.get("factionScope"), f"{record['sourceKey']}.factionScope")
     require(isinstance(record["requiresProductionItems"], list), f"{record['sourceKey']}: requiresProductionItems must be a list")
+    for item in record["requiresProductionItems"]:
+        require(isinstance(item, str) and item.strip(), f"{record['sourceKey']}: production prerequisite must name an item")
+    require_unique(record["requiresProductionItems"], f"{record['sourceKey']}.requiresProductionItems")
     require(record["itemName"] not in capability_schema["forbiddenNormalItems"], f"{record['sourceKey']}: forbidden normal item")
     satisfies = record.get("satisfies", [])
     require(isinstance(satisfies, list), f"{record['sourceKey']}: satisfies must be a list")
+    if record["sourceType"] in ("economy_item", "production_item"):
+        require(not satisfies, f"{record['sourceKey']}: economy/buff item must not satisfy normal requirements")
     has_green = False
     for entry in satisfies:
         require(entry.get("requirementKey") in capability_schema["allowedRequirementKeys"], f"{record['sourceKey']}: bad requirement")

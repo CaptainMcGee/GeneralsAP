@@ -66,7 +66,8 @@ ECONOMY_ITEM_EFFECTS: Mapping[str, EconomyItemEffect] = {
         effect_key="cash_drop_once",
         default_classification="filler",
         runtime_field=None,
-        notes="One-time cash item. Apply immediately if in mission, otherwise queue for next mission start.",
+        amount_per_item=1000,
+        notes="One-time $1,000 cash item. Apply immediately if in mission, otherwise queue for next mission start. Runtime delivery is not implemented yet.",
     ),
 }
 

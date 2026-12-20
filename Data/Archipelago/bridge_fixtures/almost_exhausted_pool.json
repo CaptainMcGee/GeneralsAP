@@ -1,4 +1,5 @@
 {
+  "schemaStatus": "legacy-v1-demo-fixture",
   "sessionVersion": 1,
   "seedId": "demo-almost-exhausted",
   "slotName": "Demo Almost Exhausted Pool",
@@ -31,8 +32,20 @@
     "Shared_MiscInfantry",
     "Shared_ComanchesHelixes"
   ],
-  "unlockedGenerals": [0, 1, 2, 3, 4, 5, 6, 7, 8],
-  "startingGenerals": [2],
+  "unlockedGenerals": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "startingGenerals": [
+    2
+  ],
   "completedLocations": [],
   "completedChecks": [],
   "receivedItems": [],

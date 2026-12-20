@@ -55,7 +55,7 @@ def test_json_configs() -> None:
             "Data/Archipelago/challenge_unit_protection.json",
         [
             "zero_damage",
-            "reduced_damage_95_fighters",
+            "reduced_damage_90_fighters",
             "reduced_damage_75_fields",
             "reduced_damage_98_general_powers",
             "immunities",
@@ -98,7 +98,7 @@ def test_challenge_unit_protection_contains_required_entries() -> None:
     names = set()
     for bucket in (
         "zero_damage",
-        "reduced_damage_95_fighters",
+        "reduced_damage_90_fighters",
         "reduced_damage_75_fields",
         "reduced_damage_98_general_powers",
         "immunities",
@@ -823,7 +823,7 @@ def test_runtime_natural_completion_callbacks_use_selected_runtime_keys() -> Non
         spawn_assignment_block,
         "Object* obj = planned.object;",
         "obj->setArchipelagoCheckId( planned.checkId );",
-        "m_spawnedUnits.push_back( obj );",
+        "m_spawnedUnits.push_back( entry );",
     )
     assert "Built seeded slot-data spawn config" in spawner_source
 
@@ -870,12 +870,11 @@ def test_runtime_future_location_state_scaffold() -> None:
     assert contract["families"]["supplyPiles"]["runtimeStateCollection"] == "supplyPileState"
     assert "std::string m_capturedBuildingStateJson" in header
     assert "std::string m_supplyPileStateJson" in header
-    assert "parseRawArrayField" in source
-    assert 'parseRawArrayField(content, "\\"capturedBuildingState\\"")' in source
-    assert 'parseRawArrayField(content, "\\"supplyPileState\\"")' in source
+    assert 'ArchipelagoProgress::jsonText(*doc.get("capturedBuildingState"))' in source
+    assert 'ArchipelagoProgress::jsonText(*doc.get("supplyPileState"))' in source
     assert "writeFutureLocationStateArrays(file, m_capturedBuildingStateJson, m_supplyPileStateJson, TRUE)" in source
-    assert 'file << "  \\"version\\": 4,\\n";' in source
-    assert 'file << "  \\"stateVersion\\": 4,\\n";' in source
+    assert 'file << "  \\"version\\": 5,\\n";' in source
+    assert 'file << "  \\"stateVersion\\": 5,\\n";' in source
     assert "markCapturedBuilding" not in source
     assert "markSupplyPile" not in source
     assert "completeSupplyPile" not in source
@@ -888,18 +887,24 @@ def test_item_location_capacity_report() -> None:
     report = build_capacity_report(target_item_counts=[15, 100, 300], buffer_percent=25, min_spare_locations=25)
     assert report["summary"]["scope"] == "accounting_only_no_new_locations_enabled"
     assert report["presets"]["minimal"]["enabled_locations"] == 35
-    assert report["presets"]["minimal"]["extra_supply_cache_copies"] == 20
+    assert report["presets"]["minimal"]["extra_supply_cache_copies"] == 17
     assert report["presets"]["minimal"]["selected_future_locations"] == 0
     assert report["presets"]["default"]["enabled_locations"] == 51
-    assert report["presets"]["default"]["extra_supply_cache_copies"] == 36
+    assert report["presets"]["default"]["extra_supply_cache_copies"] == 33
+    # Three production-facility progression items replace filler, not locations.
+    for preset, total, filler in (("minimal", 35, 18), ("default", 51, 34)):
+        accounting = report["presets"][preset]
+        assert accounting["fixed_skeleton_pool_size"] == 18
+        assert accounting["item_pool_size"] == total
+        assert accounting["item_class_counts"] == {"progression": 15, "useful": 2, "filler": filler}
     assert report["presets"]["default"]["selected_future_locations"] == 0
     assert report["future_location_capacity"]["authored_catalog_counts"]["total"] == 0
     assert report["future_location_capacity"]["total_disabled_future_id_lanes"] == 7520
     assert report["future_location_capacity"]["production_guard_active"] is True
     assert report["planned_item_pool"]["status"] == "planning_only_not_active_generation"
-    assert report["planned_item_pool"]["modes"]["target"]["planned_total_items"] == 109
-    assert report["planned_item_pool"]["modes"]["target"]["required_locations_with_buffer"] == 137
-    assert report["planned_item_pool"]["modes"]["target"]["default_shortfall"] == 86
+    assert report["planned_item_pool"]["modes"]["target"]["planned_total_items"] == 112
+    assert report["planned_item_pool"]["modes"]["target"]["required_locations_with_buffer"] == 140
+    assert report["planned_item_pool"]["modes"]["target"]["default_shortfall"] == 89
     assert report["planned_item_pool"]["modes"]["max"]["planned_copy_counts"]["Progressive Production"] == 12
     assert report["planned_location_targets"]["status"] == "planning_only_not_active_generation"
     assert report["planned_location_targets"]["counts"]["min"]["total_future_checks"] == 28
@@ -915,7 +920,7 @@ def test_item_location_capacity_report() -> None:
     markdown = format_markdown(report)
     assert "Planned item-copy pressure" in markdown
     assert "Planned location-family targets" in markdown
-    assert "Planned target item pool is 109 items" in markdown
+    assert "Planned target item pool is 112 items" in markdown
     assert "Planned target location families add 107 inactive future checks" in markdown
     assert "Current active presets can absorb some new items" in markdown
     assert "runtime completion/persistence must land" in markdown
@@ -1034,8 +1039,11 @@ def test_release_manifest_and_packaging_contract() -> None:
     assert properties["requiresExternalBasePatcher"]["const"] is False
     assert properties["retailAssetsIncluded"]["const"] is False
     assert properties["requiredBaseGame"]["const"] == "Command & Conquer Generals Zero Hour 1.04-compatible healthy install"
-    assert properties["slotDataVersion"]["const"] == 2
-    assert properties["logicModel"]["const"] == "generalszh-alpha-grouped-v1"
+    assert properties["slotDataVersion"]["enum"] == [2, 3]
+    assert properties["logicModel"]["enum"] == ["generalszh-alpha-grouped-v1", "generalszh-foundry-v1"]
+    binding_contract = schema["allOf"][0]
+    assert binding_contract["else"]["properties"]["slotDataVersion"]["const"] == 2
+    assert binding_contract["then"]["properties"]["slotDataVersion"]["const"] == 3
     assert "bridgeKind" in schema["required"]
     assert properties["bridgeKind"]["enum"] == ["none", "staging_stub", "file_bridge", "real"]
     assert "payload" in schema["required"]
@@ -1170,7 +1178,9 @@ def test_release_manifest_and_packaging_contract() -> None:
     assert "Runtime-Smoke-Complete.json" in runtime_state_source
     assert "Runtime-Smoke-DumpSpawned.flag" in runtime_state_source
     assert "TheUnlockableCheckSpawner->dumpDebugState()" in runtime_state_source
-    assert "decodeJsonStringLiteral" in runtime_state_source
+    # JSON decoding and atomic malformed-input refusal are executed against the
+    # production smoke parser by native_progress/ProgressTests.cpp, not checked
+    # through a private helper's spelling here.
     assert "markRuntimeCheckComplete( *requestedCheckIt, AsciiString( \"runtime-smoke\" ) )" in runtime_state_source
     spawner_source = (REPO / "GeneralsMD/Code/GameEngine/Source/GameLogic/UnlockableCheckSpawner.cpp").read_text(encoding="utf-8", errors="ignore")
     assert "hasRuntimeSmokeSpawnedDumpRequest" in spawner_source

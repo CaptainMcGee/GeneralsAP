@@ -1,0 +1,47 @@
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <vector>
+using Bool=bool;using Int=int;using XferVersion=unsigned char;
+constexpr Bool TRUE=true,FALSE=false;enum{XFER_LOAD=1,XFER_SAVE=2};
+struct Xfer{bool loading;std::vector<unsigned char> bytes;size_t at=0;
+ int getXferMode()const{return loading?XFER_LOAD:XFER_SAVE;}
+ void data(void* p,size_t n){if(loading){if(n>bytes.size()-at)throw 73;std::memcpy(p,bytes.data()+at,n);at+=n;}else{auto* b=(unsigned char*)p;bytes.insert(bytes.end(),b,b+n);}}
+ void xferInt(Int* n){data(n,sizeof(*n));}void xferBool(Bool* n){data(n,sizeof(*n));}
+ void xferVersion(XferVersion* n,XferVersion maximum){data(n,sizeof(*n));if(*n>maximum)throw 73;}
+};
+struct Drawable{Int starting=0,current=0;void updateDrawableSupplyStatus(Int s,Int c){starting=s;current=c;}};
+struct Object{Drawable draw;Drawable* getDrawable(){return &draw;}};
+struct Global{Int m_baseValuePerSupplyBox=75;}global,*TheGlobalData=&global;
+struct DockUpdate{void xfer(Xfer*){}};
+struct SupplyWarehouseDockUpdate:DockUpdate{
+ Int m_boxesStored=400;Bool m_apScriptedCashValue=FALSE;Object object;
+ struct Data{Int m_startingBoxesData=400;}data;
+ Object* getObject(){return &object;}const Data* getSupplyWarehouseDockUpdateModuleData(){return &data;}
+ Bool addAPReserveBoxes(Int);void setCashValue(Int);void xfer(Xfer*);
+};
+/* ADD_BOXES */
+// Retail setCashValue uses a float ceil-to-Int conversion; keep its body unchanged.
+#pragma warning(push)
+#pragma warning(disable:4244)
+/* SET_CASH */
+#pragma warning(pop)
+/* STOCK_XFER */
+#define CHECK(v) do{if(!(v)){std::cerr<<"Stock fixture failed line "<<__LINE__<<'\n';return 1;}}while(false)
+int main(){try{
+ SupplyWarehouseDockUpdate dock;dock.m_boxesStored=367;
+ CHECK(dock.addAPReserveBoxes(40)&&dock.m_boxesStored==407&&dock.object.draw.current==407);
+ CHECK(!dock.addAPReserveBoxes(161)&&!dock.addAPReserveBoxes(0)&&dock.m_boxesStored==407);
+ dock.m_boxesStored=0;CHECK(dock.addAPReserveBoxes(40)&&dock.m_boxesStored==40);
+ dock.m_boxesStored=0;CHECK(dock.addAPReserveBoxes(160)&&dock.m_boxesStored==160);
+ dock.m_boxesStored=2147483630;CHECK(!dock.addAPReserveBoxes(40)&&dock.m_boxesStored==2147483630);
+ dock.setCashValue(19000);CHECK(dock.m_boxesStored==254&&dock.m_apScriptedCashValue);
+ CHECK(dock.addAPReserveBoxes(40)&&dock.m_boxesStored==294);
+ dock.m_boxesStored-=17;
+ Xfer writer{false};dock.xfer(&writer);SupplyWarehouseDockUpdate restored;Xfer reader{true,writer.bytes};restored.xfer(&reader);
+ CHECK(restored.m_boxesStored==277&&restored.m_apScriptedCashValue&&reader.at==reader.bytes.size());
+ // Retail module version1 has boxes only and reads without a scripted-initialization claim.
+ Xfer old{false};XferVersion version=1;old.xferVersion(&version,1);Int stock=123;old.xferInt(&stock);
+ SupplyWarehouseDockUpdate retail;Xfer legacy{true,old.bytes};retail.xfer(&legacy);CHECK(retail.m_boxesStored==123&&!retail.m_apScriptedCashValue);
+ std::cout<<"PASS: actual native dock adds40 to remaining/depleted stock; rejects invalid/overflow; Boss19000 rounds254; save restores277 plus script flag; retail v1 stock preserved\n";return 0;
+}catch(...){return 2;}}

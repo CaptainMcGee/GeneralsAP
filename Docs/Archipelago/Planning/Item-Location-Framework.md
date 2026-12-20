@@ -208,7 +208,7 @@ Current scaffold findings:
 
 - `minimal` preset has `35` fillable locations: `7` mission checks and `28` cluster-unit checks.
 - `default` preset has `51` fillable locations: `7` mission checks and `44` cluster-unit checks.
-- current fixed skeleton item pool has `15` item entries; `default` has `36` duplicate `Supply Cache` slots that future real items can replace before more locations are needed.
+- current fixed skeleton item pool has `18` item entries, including three required production/tech items; `default` has `33` duplicate `Supply Cache` slots that future real items can replace before more locations are needed.
 - target economy/filler/trap planning bucket has `109` total items with current fixed core included and needs `137` locations with buffer.
 - inactive target location-family quotas add `107` future checks at target mode, projecting `158` default locations and covering target economy/filler pressure once runtime support exists.
 - disabled future ID lanes reserve `3992` captured-building locations and `3528` supply-pile-threshold locations, but authored active future checks remain `0`.

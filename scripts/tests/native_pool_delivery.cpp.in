@@ -1,0 +1,67 @@
+#include <algorithm>
+#include <windows.h>
+#ifndef max
+#error Expected Windows max macro before AP headers, as in the full game callers
+#endif
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include <iostream>
+#include <stdexcept>
+/* ACTUAL_UNIT_TYPES */
+using namespace ArchipelagoProgress;
+std::string bytes(const std::string& path){std::ifstream f(path,std::ios::binary);std::ostringstream s;s<<f.rdbuf();return s.str();}
+void check(bool b,const std::string& why){if(!b)throw std::runtime_error(why);}
+int main(int argc,char** argv){try{
+    check(argc==3,"Expected slot and inbound");std::string error;JsonValue slot,inbound;std::vector<Receipt> receipts;
+    check(JsonParser(bytes(argv[1])).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),error);
+    check(parseInbound(bytes(argv[2]),inbound,receipts,error),error);
+    check(stringField(slot,"seedId")==stringField(inbound,"seedId")&&stringField(slot,"slotName")==stringField(inbound,"slotName"),"Seed identity changed");
+    APSequentialTraps::Policy traps;APSequentialTraps::State queue;check(APSequentialTraps::read(slot,traps,error),error);
+    std::set<std::string> units;std::set<int> money,work,support;int cursor=-1,groups=0,trapCount=0;
+    check(applyReceipts(receipts,cursor,[&](const std::string&){++groups;return true;},[](const std::string&){return true;},[](const std::string&){return true;},
+        [&](const Receipt& r){money.insert(r.sequence);return true;},[&](const std::string& k){units.insert(k);return true;},
+        [&](const Receipt& r){work.insert(r.sequence);return true;},[&](const Receipt& r){support.insert(r.sequence);return true;},
+        [&](const Receipt& r){++trapCount;return APSequentialTraps::receive(traps,queue,stringField(slot,"seedId"),stringField(slot,"slotName"),r.sequence,r.groupId);},error),error);
+    check(!units.empty()&&money.size()==8&&work.size()==9&&support.size()==10&&trapCount>0,"Actual pool receipt counts differ from bounded policy");
+    auto clock=queue;check(!clock.empty(),"Expected a saved trap queue");
+    clock[0].wait=1;
+    check(APSequentialTraps::advance(traps,clock,30)&&clock[0].phase==1&&clock[0].wait==0
+        &&clock[0].left==traps.duration*30,"Trap start did not clamp under Windows macros");
+    clock[0].left=1;const int nextWait=clock.size()>1?clock[1].wait:-1;
+    check(APSequentialTraps::advance(traps,clock,30)&&clock[0].phase==2&&clock[0].left==0
+        &&(clock.size()<2||clock[1].wait==nextWait),"Trap completion leaked elapsed time to another trap");
+    check(!APSequentialTraps::advance(traps,clock,31),"Invalid frame step admitted");
+    const int accepted=cursor,priorGroups=groups;
+    check(applyReceipts(receipts,cursor,[&](const std::string&){++groups;return false;},error)&&cursor==accepted&&groups==priorGroups,"Replay reapplied pool");
+    check(inbound.get("completedChecks")->arrayValue.empty(),"Item ownership became a completion");
+    APIndividualUnits::Policy unitPolicy;check(APIndividualUnits::read(inbound,unitPolicy,error),error);
+    if(unitPolicy.shared()){
+        ArchipelagoState state;state.m_unitPolicy=unitPolicy;state.m_slotData.p=unitPolicy;
+        for(const auto& row:APIndividualCatalog::Entries){
+            state.m_startingGenerals={row.general};state.m_slotData.selected={row.general};
+            player.pt.name=AsciiString(APIndividualUnits::side(row.general));
+            state.m_receivedUnitItems.clear();state.m_unlockedUnits.insert(AsciiString(row.engine));
+            check(!state.isUnitUnlocked(AsciiString(row.engine)),"Category bypassed shared permission");
+            state.m_receivedUnitItems.insert(AsciiString(APSharedCatalog::permission(row.key)));
+            check(state.isUnitUnlocked(AsciiString(row.engine)),"Shared member did not unlock exact local unit");
+            player.pt.name=AsciiString(APIndividualUnits::side((row.general+1)%9));
+            check(!state.isUnitUnlocked(AsciiString(row.engine)),"Shared permission crossed player general");
+        }
+        APMoneyPolicy::Policy moneyPolicy;check(APMoneyPolicy::read(inbound,moneyPolicy,error)&&moneyPolicy.initialCash==2500,"Custom AP export lost base cash");
+        auto saved=inbound;auto number=[&](const char* k,int n){auto& v=saved.objectValue[k];v.type=JsonValue::JSON_NUMBER;v.numberValue=n;};
+        number("version",10);number("lastAppliedReceivedItemSequence",cursor);number("localFallbackUnlockSeed",1);number("localFallbackConsumedCount",0);
+        saved.objectValue["lastImportedSessionNonce"]=*inbound.get("sessionNonce");
+        saved.objectValue["missionStartOptionsApplied"].type=JsonValue::JSON_BOOL;
+        auto& owned=saved.objectValue["receivedUnitItems"];owned.type=JsonValue::JSON_ARRAY;
+        for(const auto& key:units){JsonValue v;v.type=JsonValue::JSON_STRING;v.stringValue=key;owned.arrayValue.push_back(v);}
+        std::set<std::string> restored;check(APIndividualUnits::saved(saved,unitPolicy,restored,error)&&restored==units,error);
+        auto corrupt=saved;corrupt.objectValue["receivedUnitItems"].arrayValue.push_back(owned.arrayValue[0]);
+        check(!APIndividualUnits::saved(corrupt,unitPolicy,restored,error),"Duplicate shared saved key accepted");
+        std::ostringstream written;written<<'{';APIndividualUnits::write(written,unitPolicy);APMoneyPolicy::write(written,moneyPolicy);written<<"\"end\":true}";
+        JsonValue roundtrip;check(JsonParser(written.str()).parse(roundtrip,error),error);
+        APIndividualUnits::Policy readUnits;APMoneyPolicy::Policy readMoney;
+        check(APIndividualUnits::read(roundtrip,readUnits,error)&&readUnits.id==unitPolicy.id,error);
+        check(APMoneyPolicy::read(roundtrip,readMoney,error)&&readMoney.id==moneyPolicy.id,error);
+    }
+    std::cout<<"Actual AP pool/export -> bridge -> native slot/receipt validation passed; no engine services.\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

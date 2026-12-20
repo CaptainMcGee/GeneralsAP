@@ -1,0 +1,105 @@
+// The production callback block and APMapNames header are real. Other game
+// services are recording stubs: no rewards, game state, graphics or audio.
+#include "GameLogic/APMapNames.h"
+#include <iostream>
+#include <set>
+#include <stdexcept>
+#include <vector>
+#define DEBUG_LOG(args) ((void)0)
+using Int = int;
+struct AsciiString {
+    std::string value;
+    AsciiString(const char* text = "") : value(text) {}
+    const char* str() const { return value.c_str(); }
+    bool isNotEmpty() const { return !value.empty(); }
+};
+struct Mission { AsciiString m_mapName, m_generalName; } mission;
+struct ArchipelagoSlotMap { std::string mapKey; AsciiString missionRuntimeKey; };
+struct ArchipelagoSlotData {
+    std::vector<ArchipelagoSlotMap> maps;
+    std::set<std::string> missionKeys;
+    const ArchipelagoSlotMap* findMapByLeafName(const AsciiString& name) const {
+        for (const auto& map : maps) if (APMapNames::matches(map.mapKey.c_str(), name.str())) return &map;
+        return nullptr;
+    }
+    bool isMissionRuntimeKey(const AsciiString& key) const { return missionKeys.count(key.value) != 0; }
+} slots;
+struct Campaign {
+    bool win = true;
+    Mission* current = &mission;
+    bool isVictorious() const { return win; }
+    const Mission* getCurrentMission() const { return current; }
+    int getCurrentMissionNumber() const { return 0; }
+} campaign;
+struct State {
+    bool verified = true, reference = true;
+    ArchipelagoSlotData* data = &slots;
+    std::vector<std::string> reports;
+    std::vector<int> legacy;
+    bool hasVerifiedSlotData() const { return verified; }
+    bool hasSlotDataReference() const { return reference; }
+    const ArchipelagoSlotData* getSlotData() const { return data; }
+    void markRuntimeCheckComplete(const AsciiString& key, const AsciiString& source) {
+        if (source.value != "mission-victory") throw std::runtime_error("wrong source tag");
+        reports.push_back(key.value);
+    }
+    void markLocationComplete(int id) { legacy.push_back(id); }
+} state;
+struct Registry { int calculateLocationId(int general, int number) { return general * 100 + number; } } registry;
+struct GeneralPersona { AsciiString getPlayerTemplateName() const { return AsciiString("Tank"); } } persona;
+struct Generals { const GeneralPersona* getGeneralByGeneralName(const AsciiString&) const { return &persona; } } generals;
+struct Global { AsciiString m_mapName; } global;
+Campaign* TheCampaignManager = &campaign;
+State* TheArchipelagoState = &state;
+Registry* TheUnlockRegistry = &registry;
+Generals* TheChallengeGenerals = &generals;
+Global* TheGlobalData = &global;
+int mapPlayerTemplateNameToGeneralIndex(const AsciiString& name) { return name.value == "Tank" ? 3 : -1; }
+void reportVictory(bool isChallengeCampaign = true) { /* PRODUCTION_CALLER */ }
+int passed = 0;
+void reset(const char* path = "Maps/GC_ChinaBoss/GC_ChinaBoss.map", const char* key = "boss") {
+    state = State(); campaign = Campaign(); mission = Mission();
+    mission.m_mapName = AsciiString(path); global.m_mapName = AsciiString(path);
+    slots.maps = {{key, AsciiString((std::string("mission.") + key + ".victory").c_str())}};
+    slots.missionKeys = {slots.maps[0].missionRuntimeKey.value};
+    TheArchipelagoState = &state; TheCampaignManager = &campaign; TheUnlockRegistry = &registry;
+    TheChallengeGenerals = &generals; TheGlobalData = &global;
+}
+void expect(const std::vector<std::string>& wanted, const std::vector<int>& legacy = {}) {
+    if (state.reports != wanted || state.legacy != legacy) throw std::runtime_error("incorrect natural victory report");
+    ++passed;
+}
+int main() {
+    try {
+        reset(); reportVictory(); expect({"mission.boss.victory"}); // no playable Boss persona required
+        reset("Maps\\GC_BossGeneral\\GC_BossGeneral.map"); reportVictory(); expect({"mission.boss.victory"});
+        reset("maps\\GC_ChinaBoss\\gc_chinaboss.MAP"); reportVictory(); expect({"mission.boss.victory"});
+        reset("GC_ChinaBoss"); reportVictory(); expect({"mission.boss.victory"});
+        const char* keys[] = {"air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin"};
+        for (const char* key : keys) {
+            const std::string path = std::string("Maps/") + APMapNames::retailLeaf(key) + "/" + APMapNames::retailLeaf(key) + ".map";
+            reset(path.c_str(), key); reportVictory(); expect({std::string("mission.") + key + ".victory"});
+        }
+        reset(); campaign.win = false; reportVictory(); expect({});
+        reset(); reportVictory(false); expect({});
+        reset(); state.verified = false; reportVictory(); expect({}); // invalid reference cannot fall back
+        reset(); slots.maps.clear(); reportVictory(); expect({}); // unselected Boss
+        reset(); global.m_mapName = AsciiString("GC_TankGeneral.map"); reportVictory(); expect({});
+        reset(); mission.m_mapName = AsciiString("GC_ChinaBossExtra.map"); reportVictory(); expect({});
+        reset(); mission.m_mapName = AsciiString("GC_ChinaBoss.sav"); reportVictory(); expect({});
+        reset(); campaign.current = nullptr; reportVictory(); expect({});
+        reset(); state.data = nullptr; reportVictory(); expect({});
+        reset(); slots.missionKeys.clear(); reportVictory(); expect({}); // camp keys cannot become mission victories
+        reset(); TheArchipelagoState = nullptr; reportVictory(); expect({});
+        reset(); TheUnlockRegistry = nullptr; TheChallengeGenerals = nullptr;
+        reportVictory(); expect({"mission.boss.victory"}); // verified path does not need legacy mapping helpers
+        reset("GC_TankGeneral.map", "tank"); state.verified = false; state.reference = false;
+        mission.m_generalName = AsciiString("Tank"); reportVictory(); expect({}, {270000003}); // canonical player-independent Tank fallback (HIGH-01)
+        reset(); state.verified = false; state.reference = false; reportVictory(); expect({}, {270000007}); // canonical Boss fallback (HIGH-01)
+        reset("SkirmishUnknown.map", "boss"); state.verified = false; state.reference = false; reportVictory(); expect({}); // non-challenge map ignored in fallback
+        reset(); TheGlobalData = nullptr; reportVictory(); expect({});
+        if (!APMapNames::leafFromPath(nullptr).empty() || !APMapNames::leafFromPath("").empty()) throw std::runtime_error("empty path handling");
+        std::cout << "PASS " << passed << " mission-victory cases\n";
+        return 0;
+    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

@@ -1,0 +1,165 @@
+// Actual production methods with engine effects stubbed; never a game runner.
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include "GameLogic/APFreeAddonPolicy.h"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <stdexcept>
+typedef int Bool; typedef int Int; typedef float Real;
+static const int GAME_SINGLE_PLAYER=1,UPGRADE_TYPE_OBJECT=1,UPGRADE_STATUS_COMPLETE=2,
+    GUI_COMMAND_OBJECT_UPGRADE=1,MAX_COMMANDS_PER_SET=14,OBJECT_STATUS_UNDER_CONSTRUCTION=1,
+    OBJECT_STATUS_SCRIPT_DISABLED=1,OBJECT_STATUS_SCRIPT_UNPOWERED=2,MAX_PLAYER_COUNT=16,
+    XFER_LOAD=1,XFER_SAVE=2,LOGICFRAMES_PER_SECOND=30;
+struct AsciiString:std::string {using std::string::string;using std::string::operator=;const char*str()const{return c_str();}};
+struct Player;
+struct UpgradeTemplate {AsciiString name;int kind=0;int m_cost=100;float m_buildTime=5;
+    const AsciiString&getUpgradeName()const{return name;}int getUpgradeType()const{return kind;}
+    int calcCostToBuild(Player*)const;int calcTimeToBuild(Player*)const;};
+struct UpgradeCenter {std::map<std::string,UpgradeTemplate> entries;
+    const UpgradeTemplate*findUpgrade(const AsciiString&n){auto i=entries.find(n);return i==entries.end()?NULL:&i->second;}};
+struct PlayerTemplate {AsciiString name;const AsciiString&getName()const{return name;}};
+struct Player {PlayerTemplate side;std::set<std::string> complete;std::set<int> sciences;int index=1,grants=0,money=0;
+    PlayerTemplate*getPlayerTemplate()const{return const_cast<PlayerTemplate*>(&side);}int getPlayerIndex()const{return index;}
+    bool hasUpgradeComplete(const UpgradeTemplate*u)const{return complete.count(u->name)!=0;}
+    void addUpgrade(const UpgradeTemplate*u,int){complete.insert(u->name);grants++;}bool hasScience(int s)const{return sciences.count(s)!=0;}};
+struct CommandButton {const UpgradeTemplate*upgrade=NULL;std::vector<int> sciences;
+    int getCommandType()const{return GUI_COMMAND_OBJECT_UPGRADE;}const UpgradeTemplate*getUpgradeTemplate()const{return upgrade;}
+    const std::vector<int>&getScienceVec()const{return sciences;}};
+struct CommandSet {std::vector<CommandButton> buttons;const CommandButton*getCommandButton(int i)const{return i<(int)buttons.size()?&buttons[i]:NULL;}};
+struct ControlBar {std::map<std::string,CommandSet> sets;const CommandSet*findCommandSet(const AsciiString&n){auto i=sets.find(n);return i==sets.end()?NULL:&i->second;}};
+struct ProductionUpdateInterface {bool queued=false;void*firstProduction()const{return queued?(void*)this:NULL;}};
+struct ObjectTemplate {AsciiString name;const AsciiString&getName()const{return name;}};
+struct Xfer {int mode,pos=0;std::vector<int> bytes;int getXferMode()const{return mode;}
+    void xferInt(int*v){if(mode==XFER_LOAD)*v=bytes.at(pos++);else bytes.push_back(*v);}};
+struct Object {Player*owner=NULL;Object*next=NULL;ObjectTemplate type;std::set<std::string> complete;
+    AsciiString commands;ProductionUpdateInterface production;int grants=0,m_apFreeAddonOwner=-1,m_apFreeAddonChoice=0,script=0;
+    bool dead=false,camp=false,constructing=false,disabled=false,affected=true;
+    Object*getNextObject(){return next;}Player*getControllingPlayer(){return owner;}ObjectTemplate*getTemplate(){return &type;}
+    bool isEffectivelyDead(){return dead;}bool isDisabled(){return disabled;}bool testStatus(int){return constructing;}
+    bool testScriptStatusBit(int s){return (script&s)!=0;}bool hasUpgrade(const UpgradeTemplate*u)const{return complete.count(u->name)!=0;}
+    bool affectedByUpgrade(const UpgradeTemplate*)const;bool canProduceUpgrade(const UpgradeTemplate*);
+    void giveUpgrade(const UpgradeTemplate*u){complete.insert(u->name);grants++;}
+    ProductionUpdateInterface*getProductionUpdateInterface(){return &production;}const AsciiString&getCommandSetString(){return commands;}
+    int getAPFreeAddonOwner()const{return m_apFreeAddonOwner;}int getAPFreeAddonChoice()const{return m_apFreeAddonChoice;}
+    void setAPFreeAddonChoice(int o,int c){m_apFreeAddonOwner=o;m_apFreeAddonChoice=c;}
+    void transferChoice(Xfer*xfer,int version){@@SAVE_BLOCK@@}
+};
+struct PlayerList {Player*local=NULL;Player*getLocalPlayer(){return local;}};
+struct GameLogic {bool loadingMap=false,loadingSave=false;int mode=GAME_SINGLE_PLAYER;Object*first=NULL;
+    int getGameMode(){return mode;}bool isLoadingMap(){return loadingMap;}bool isLoadingSave(){return loadingSave;}Object*getFirstObject(){return first;}};
+struct CombatBehavior {bool isCampUnit(Object*o){return o->camp;}};
+struct SlotData {int version=3;AsciiString seed="s",slot="p";std::set<int>selected={0,1,2,3,4,5,6,7,8};
+    bool hasFreeUpgrades()const{return version>0;}int getUpgradeCatalogVersion()const{return version;}
+    bool isSelectedStarterGeneral(int g)const{return selected.count(g)!=0;}const AsciiString&getSeedId()const{return seed;}const AsciiString&getSlotName()const{return slot;}};
+static PlayerList*ThePlayerList=NULL;static GameLogic*TheGameLogic=NULL;static UpgradeCenter*TheUpgradeCenter=NULL;
+static ControlBar*TheControlBar=NULL;static CombatBehavior*TheAPCombatBehavior=NULL;
+bool Object::affectedByUpgrade(const UpgradeTemplate*u)const {
+    if(!affected||hasUpgrade(u))return false;
+    const auto*r=APFreeUpgradeRegistry::findNative(u->name);
+    if(r&&r->addonFamily)for(const auto&a:APFreeUpgradeRegistry::NativeAddons)
+        if(a.family==r->addonFamily&&complete.count(a.upgrade))return false;
+    return true;
+}
+bool Object::canProduceUpgrade(const UpgradeTemplate*u){const auto*s=TheControlBar->findCommandSet(commands);if(!s)return false;
+    for(const auto&b:s->buttons)if(b.upgrade==u)return true;return false;}
+struct ArchipelagoState {
+    AsciiString m_upgradeMode="free-v3",m_progressSeedId="s",m_progressSlotName="p";
+    std::set<AsciiString>m_receivedUpgrades,m_unlockedGroupIds;std::set<int>m_startingGenerals={0,1,2,3,4,5,6,7,8};
+    const std::set<int>& getRewardGenerals()const{return m_startingGenerals;}
+    bool m_persistenceBlocked=false,m_persistenceDirty=false,m_slotDataLoadFailed=false;SlotData m_slotData;
+    Bool freeUpgradeContext(const Player*)const;Bool ownsFreeUpgrade(const Player*,const char*)const;
+    Bool isFreeUpgradeOwnedByPlayer(const Player*,const UpgradeTemplate*)const;
+    Bool isFreeUpgradeChoiceAvailable(Object*,const UpgradeTemplate*)const;Bool applyFreeUpgradeChoice(Object*,const UpgradeTemplate*);
+    Bool isFreeUpgradePurchaseBlocked(const Player*,const UpgradeTemplate*)const;void reconcileFreeUpgrades();
+    float getProductionMultiplier()const{return 1;}
+};
+static ArchipelagoState*TheArchipelagoState=NULL;
+@@STATE_METHODS@@
+@@UPGRADE_METHODS@@
+static int checks=0;static void check(bool y,const char*m){if(!y)throw std::runtime_error(m);checks++;}
+static std::string read(const char*p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("fixture missing");return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};}
+int main(int argc,char**argv){try{
+    check(argc==3,"actual bridge/seed fixtures required");std::string error,mode;ArchipelagoJson::JsonValue inbound,slot;
+    std::vector<ArchipelagoProgress::Receipt>receipts;
+    check(ArchipelagoProgress::parseInbound(read(argv[1]),inbound,receipts,error),"actual addon inbound refused");
+    check(ArchipelagoJson::JsonParser(read(argv[2])).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),"v3 addon policy seed refused");
+    check(receipts.size()==5&&receipts[0].kind=="unlock_group"&&receipts[0].groupId=="Upgrade_Radar","Radar receipt identity changed");
+    ArchipelagoState state;int cursor=-1,promotions=0;
+    check(ArchipelagoProgress::applyReceipts(receipts,cursor,[&](const std::string&k){state.m_unlockedGroupIds.insert(AsciiString(k.c_str()));return true;},
+        [&](const std::string&){promotions++;return true;},[&](const std::string&k){state.m_receivedUpgrades.insert(AsciiString(k.c_str()));return true;},error)
+        &&cursor==4&&promotions==0&&state.m_receivedUpgrades.size()==4&&state.m_unlockedGroupIds.size()==1,"receipt effects/sequence changed");
+    auto corrupt=inbound;corrupt.objectValue["upgradeMode"].stringValue="free-v2";
+    check(!ArchipelagoProgress::parseInbound(ArchipelagoProgress::jsonText(corrupt),slot,receipts,error),"old policy admitted new addon receipts");
+    std::set<AsciiString>savedKeys;ArchipelagoJson::JsonValue saved;
+    check(ArchipelagoJson::JsonParser("{\"upgradeMode\":\"free-v3\",\"receivedUpgrades\":[\"radar_scan\"]}").parse(saved,error)
+        &&!APFreeUpgradePolicy::readSaved(saved,savedKeys,mode,error),"derived Radar became an independent entitlement");
+    UpgradeCenter upgrades;for(const auto&r:APFreeUpgradeRegistry::Entries)upgrades.entries[r.upgrade]={AsciiString(r.upgrade),r.objectUpgrade?1:0};
+    upgrades.entries["Upgrade_AmericaHellfireDrone"]={"Upgrade_AmericaHellfireDrone",1};
+    PlayerList players;GameLogic logic;ControlBar bar;CombatBehavior camps;
+    ThePlayerList=&players;TheGameLogic=&logic;TheControlBar=&bar;TheUpgradeCenter=&upgrades;TheAPCombatBehavior=&camps;TheArchipelagoState=&state;
+    auto u=[&](const char*n){return &upgrades.entries[n];};
+    auto setup=[&](Object&o,Player&p,const char*name,std::initializer_list<const char*>names){o.owner=&p;o.type.name=name;o.commands=name;
+        auto&s=bar.sets[name];s.buttons.clear();for(auto n:names)s.buttons.push_back({u(n),{}});};
+    auto*scout=u("Upgrade_AmericaScoutDrone");auto*battle=u("Upgrade_AmericaBattleDrone");auto*gat=u("Upgrade_ChinaOverlordGattlingCannon");
+    Player usa;usa.side.name="FactionAmericaLaserGeneral";players.local=&usa;
+    Object first;setup(first,usa,"Lazr_AmericaVehicleHumvee",{"Upgrade_AmericaScoutDrone","Upgrade_AmericaBattleDrone","Upgrade_AmericaHellfireDrone"});logic.first=&first;
+    state.m_receivedUpgrades={"scout_drones"};state.m_unlockedGroupIds.clear();state.reconcileFreeUpgrades();
+    check(first.hasUpgrade(scout)&&first.grants==1&&first.getAPFreeAddonChoice()==2,"sole Scout not fitted");
+    state.m_receivedUpgrades.insert("battle_drones");state.reconcileFreeUpgrades();
+    check(first.hasUpgrade(scout)&&!first.hasUpgrade(battle)&&first.grants==1,"receipt replaced installed Scout");
+    first.complete.erase(scout->name);state.reconcileFreeUpgrades();
+    check(first.hasUpgrade(scout)&&first.grants==2&&!first.hasUpgrade(battle),"destroyed Scout became Battle Drone");
+    Xfer writer{XFER_SAVE};first.transferChoice(&writer,12);first.setAPFreeAddonChoice(-1,0);
+    Xfer reader{XFER_LOAD};reader.bytes=writer.bytes;first.transferChoice(&reader,12);
+    check(first.getAPFreeAddonOwner()==usa.index&&first.getAPFreeAddonChoice()==2&&reader.pos==2,"actual choice save block lost selection");
+    first.complete.erase(scout->name);state.reconcileFreeUpgrades();check(first.hasUpgrade(scout)&&first.grants==3,"reload changed drone replacement");
+    Object bare;setup(bare,usa,"Lazr_AmericaVehicleHumvee",{"Upgrade_AmericaScoutDrone","Upgrade_AmericaBattleDrone","Upgrade_AmericaHellfireDrone"});logic.first=&bare;
+    state.reconcileFreeUpgrades();check(bare.grants==0,"multiple owned addons picked registry order");
+    check(state.isFreeUpgradeChoiceAvailable(&bare,battle)&&battle->calcCostToBuild(&usa)==0&&battle->calcTimeToBuild(&usa)==0,"free button charged money/time");
+    check(state.applyFreeUpgradeChoice(&bare,battle)&&bare.grants==1&&usa.money==0&&!bare.production.queued,"choice not immediate/free");
+    check(!state.applyFreeUpgradeChoice(&bare,scout)&&!state.applyFreeUpgradeChoice(&bare,battle)&&bare.grants==1,"installed addon replaced or replay duplicated");
+    Object waiting;setup(waiting,usa,"Lazr_AmericaVehicleHumvee",{"Upgrade_AmericaScoutDrone","Upgrade_AmericaBattleDrone"});logic.first=&waiting;
+    waiting.production.queued=true;state.reconcileFreeUpgrades();check(waiting.grants==0&&!state.applyFreeUpgradeChoice(&waiting,scout),"native queued addon was overwritten");waiting.production.queued=false;
+    waiting.complete.insert("Upgrade_AmericaHellfireDrone");state.reconcileFreeUpgrades();check(waiting.grants==0&&!state.applyFreeUpgradeChoice(&waiting,scout),"installed unmanaged Hellfire replaced");
+    check(!state.isFreeUpgradeOwnedByPlayer(&usa,u("Upgrade_AmericaHellfireDrone")),"Hellfire invented as free grant");waiting.complete.clear();
+    state.m_persistenceDirty=true;check(!state.applyFreeUpgradeChoice(&waiting,scout)&&scout->calcCostToBuild(&usa)==100,"effect/price changed before durable state");state.m_persistenceDirty=false;
+    for(int phase=0;phase<6;phase++){
+        waiting.dead=phase==0;waiting.camp=phase==1;waiting.disabled=phase==2;waiting.constructing=phase==3;logic.loadingSave=phase==4;waiting.script=phase==5?1:0;
+        check(!state.applyFreeUpgradeChoice(&waiting,scout),"invalid/dead/camp/loading object accepted choice");
+    }
+    waiting.dead=waiting.camp=waiting.disabled=waiting.constructing=logic.loadingSave=false;waiting.script=0;
+    bar.sets[waiting.commands].buttons[0].sciences={42};check(!state.applyFreeUpgradeChoice(&waiting,scout),"native science bypassed");usa.sciences.insert(42);
+    check(state.applyFreeUpgradeChoice(&waiting,scout),"owned native science not respected");
+    Player enemy;enemy.side.name=usa.side.name;enemy.index=4;waiting.owner=&enemy;
+    check(!state.applyFreeUpgradeChoice(&waiting,scout)&&!state.isFreeUpgradeOwnedByPlayer(&enemy,scout),"enemy received free effect");
+    waiting.setAPFreeAddonChoice(-1,0);waiting.owner=&usa;check(waiting.getAPFreeAddonChoice()==0,"ownership reset retained stale choice");
+    Player nuke;nuke.side.name="FactionChinaNukeGeneral";nuke.index=2;players.local=&nuke;
+    Object overlord;setup(overlord,nuke,"Nuke_ChinaTankOverlord",{"Upgrade_ChinaOverlordBattleBunker","Upgrade_ChinaOverlordGattlingCannon","Upgrade_ChinaOverlordPropagandaTower"});logic.first=&overlord;
+    state.m_receivedUpgrades={"overlord_bunker","overlord_gattling","overlord_tower"};state.reconcileFreeUpgrades();
+    check(overlord.grants==0,"Nuke addon auto-priority invented");check(state.applyFreeUpgradeChoice(&overlord,gat)&&overlord.getAPFreeAddonChoice()==5,"Nuke free Gattling choice failed");
+    check(!state.applyFreeUpgradeChoice(&overlord,u("Upgrade_ChinaOverlordBattleBunker"))&&overlord.grants==1,"Nuke retrofit allowed");
+    Object sole;setup(sole,nuke,"Nuke_ChinaTankOverlord",{"Upgrade_ChinaOverlordBattleBunker","Upgrade_ChinaOverlordGattlingCannon","Upgrade_ChinaOverlordPropagandaTower"});logic.first=&sole;
+    state.m_receivedUpgrades={"overlord_tower"};state.reconcileFreeUpgrades();check(sole.hasUpgrade(u("Upgrade_ChinaOverlordPropagandaTower"))&&sole.grants==1,"sole Tower not automatically fitted");
+    Player tank;tank.side.name="FactionChinaTankGeneral";tank.index=2;players.local=&tank;
+    Object emperor;setup(emperor,tank,"Tank_ChinaTankEmperor",{"Upgrade_ChinaOverlordGattlingCannon"});logic.first=&emperor;
+    state.m_receivedUpgrades={"overlord_bunker","overlord_gattling","overlord_tower"};state.reconcileFreeUpgrades();
+    check(emperor.hasUpgrade(gat)&&emperor.grants==1&&!emperor.hasUpgrade(u("Upgrade_ChinaOverlordPropagandaTower")),"Emperor innate tower changed or Gattling missing");
+    Object center;center.owner=&tank;center.type.name="Tank_ChinaCommandCenter";logic.first=&center;
+    state.m_receivedUpgrades.clear();state.reconcileFreeUpgrades();check(center.grants==0,"unowned Radar granted");
+    state.m_unlockedGroupIds.insert("Upgrade_Radar");center.constructing=true;state.reconcileFreeUpgrades();check(center.grants==0,"unfinished Radar provider upgraded");
+    center.constructing=false;state.reconcileFreeUpgrades();check(center.hasUpgrade(u("Upgrade_ChinaRadar"))&&center.grants==1,"existing Radar group did not free-complete China radar");
+    state.reconcileFreeUpgrades();check(center.grants==1,"radar provider double-completed");
+    Player gla;gla.side.name="FactionGLAStealthGeneral";gla.index=3;players.local=&gla;logic.first=NULL;state.reconcileFreeUpgrades();
+    check(gla.complete.count("Upgrade_GLARadarVanScan")&&gla.grants==1,"scan required Black Market/van to grant");
+    check(!APFreeUpgradeRegistry::findNative("Upgrade_AmericaRadar")&&!APFreeUpgradeRegistry::findNative("Upgrade_GLARadar"),"intrinsic radar became synthetic AP effect");
+    state.m_slotData.version=2;state.m_upgradeMode="free-v2";players.local=&tank;center.complete.clear();center.grants=0;logic.first=&center;
+    state.reconcileFreeUpgrades();check(center.grants==0,"old catalog silently gained Radar effect");
+    state.m_slotData.version=3;state.m_upgradeMode="free-v3";
+    Xfer oldLoad{XFER_LOAD};emperor.setAPFreeAddonChoice(2,5);emperor.transferChoice(&oldLoad,11);check(emperor.getAPFreeAddonOwner()==-1&&emperor.getAPFreeAddonChoice()==0&&oldLoad.pos==0,"old save compatibility changed");
+    Xfer badLoad{XFER_LOAD};badLoad.bytes={2,99};emperor.transferChoice(&badLoad,12);check(emperor.getAPFreeAddonChoice()==0,"corrupt saved choice accepted");
+    check(APFreeAddonPolicy::automaticChoice(0,0,2,2)==0&&APFreeAddonPolicy::automaticChoice(0,0,1,2)==2
+        &&APFreeAddonPolicy::automaticChoice(0,2,2,1)==2&&!APFreeAddonPolicy::mayChoose(2,0,1),"choice decision changed");
+    std::cout<<"PASS "<<checks<<" actual addon/Radar methods and versioned choice save decisions; engine effects stubbed; no game\n";return 0;
+}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}

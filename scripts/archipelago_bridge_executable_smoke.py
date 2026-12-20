@@ -27,6 +27,10 @@ def load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def native_outbound(slot_data: dict[str, Any], **progress: list) -> dict[str, Any]:
+    return {"stateVersion": 5, "seedId": slot_data["seedId"], "slotName": slot_data["slotName"], **progress}
+
+
 def run_bridge(bridge_exe: Path, archipelago_dir: Path, *extra_args: str, expect_success: bool = True) -> subprocess.CompletedProcess[str]:
     command = [
         str(bridge_exe),
@@ -35,7 +39,7 @@ def run_bridge(bridge_exe: Path, archipelago_dir: Path, *extra_args: str, expect
         str(archipelago_dir),
         *extra_args,
     ]
-    completed = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    completed = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
     if expect_success and completed.returncode != 0:
         raise AssertionError(
             f"bridge failed with exit {completed.returncode}\nSTDOUT:\n{completed.stdout}\nSTDERR:\n{completed.stderr}"
@@ -136,7 +140,7 @@ def run_smoke(bridge_exe: Path, unlock_preset: str, runtime_checks: tuple[str, .
                 raise AssertionError(f"inbound {key} mismatch: expected={expected!r} actual={inbound.get(key)!r}")
 
         outbound_path = archipelago_dir / "Bridge-Outbound.json"
-        atomic_write_json(outbound_path, {"completedChecks": list(runtime_checks)})
+        atomic_write_json(outbound_path, native_outbound(slot_data, completedChecks=list(runtime_checks)))
         run_bridge(bridge_exe, archipelago_dir)
         session_path = archipelago_dir / "LocalBridgeSession.json"
         session = load_json(session_path)
@@ -150,6 +154,20 @@ def run_smoke(bridge_exe: Path, unlock_preset: str, runtime_checks: tuple[str, .
         if before_duplicate != after_duplicate:
             raise AssertionError("duplicate bridge cycle changed LocalBridgeSession.json")
 
+        reconnect_slot_data_path = temp_root / "Reconnect-Slot-Data.json"
+        write_slot_data(
+            reconnect_slot_data_path, unlock_preset,
+            seed_id="bridge-executable-smoke", slot_name="Bridge Smoke",
+            session_nonce="bridge-executable-smoke:reconnect",
+        )
+        run_bridge(bridge_exe, archipelago_dir, "--slot-data", str(reconnect_slot_data_path))
+        reconnected = load_json(session_path)
+        expected_reconnected = dict(session, sessionNonce="bridge-executable-smoke:reconnect")
+        if reconnected != expected_reconnected:
+            raise AssertionError("same-seed nonce change reset or changed progress")
+
+        published_paths = (slot_data_path, session_path, inbound_path)
+        published_before = [path.read_bytes() for path in published_paths]
         other_seed_slot_data_path = temp_root / "Other-Seed-Slot-Data.json"
         write_slot_data(
             other_seed_slot_data_path,
@@ -161,11 +179,28 @@ def run_smoke(bridge_exe: Path, unlock_preset: str, runtime_checks: tuple[str, .
         mismatch = run_bridge(bridge_exe, archipelago_dir, "--slot-data", str(other_seed_slot_data_path), expect_success=False)
         if "bridge session belongs to a different seed/slot" not in mismatch.stderr:
             raise AssertionError(f"seed/session mismatch failure did not explain problem\nSTDERR:\n{mismatch.stderr}")
+        if [path.read_bytes() for path in published_paths] != published_before:
+            raise AssertionError("rejected slot replaced a published artifact")
+        substituted_path = temp_root / "Substituted-Slot-Data.json"
+        substituted = load_json(reconnect_slot_data_path)
+        substituted["sourceHash"] = "0" * 64
+        atomic_write_json(substituted_path, substituted)
+        mismatch = run_bridge(bridge_exe, archipelago_dir, "--slot-data", str(substituted_path), expect_success=False)
+        if "Existing bridge slot contract changed (sourceHash)" not in mismatch.stderr:
+            raise AssertionError("same seed/slot was allowed to substitute authored source")
+        if [path.read_bytes() for path in published_paths] != published_before:
+            raise AssertionError("substituted source changed published files")
+        atomic_write_json(outbound_path, {"completedLocations": list(translated)})
+        mismatch = run_bridge(bridge_exe, archipelago_dir, expect_success=False)
+        if "Native outbound seedId missing or mismatched" not in mismatch.stderr:
+            raise AssertionError("identityless outbound did not fail before merging")
+        if [path.read_bytes() for path in published_paths] != published_before:
+            raise AssertionError("identityless outbound changed published files")
 
         bad_dir = temp_root / "BadArchipelago"
         bad_dir.mkdir(parents=True)
         run_bridge(bridge_exe, bad_dir, "--slot-data", str(source_slot_data_path), "--reset-session")
-        atomic_write_json(bad_dir / "Bridge-Outbound.json", {"completedChecks": ["cluster.tank.c99.u99"]})
+        atomic_write_json(bad_dir / "Bridge-Outbound.json", native_outbound(slot_data, completedChecks=["cluster.tank.c99.u99"]))
         bad = run_bridge(bridge_exe, bad_dir, expect_success=False)
         if "unknown runtime check key" not in bad.stderr:
             raise AssertionError(f"unknown key failure did not explain problem\nSTDERR:\n{bad.stderr}")
@@ -173,7 +208,7 @@ def run_smoke(bridge_exe: Path, unlock_preset: str, runtime_checks: tuple[str, .
         bad_id_dir = temp_root / "BadIdArchipelago"
         bad_id_dir.mkdir(parents=True)
         run_bridge(bridge_exe, bad_id_dir, "--slot-data", str(source_slot_data_path), "--reset-session")
-        atomic_write_json(bad_id_dir / "Bridge-Outbound.json", {"completedLocations": [999999999]})
+        atomic_write_json(bad_id_dir / "Bridge-Outbound.json", native_outbound(slot_data, completedLocations=[999999999]))
         bad_id = run_bridge(bridge_exe, bad_id_dir, expect_success=False)
         if "unknown AP location id" not in bad_id.stderr:
             raise AssertionError(f"unknown AP location id failure did not explain problem\nSTDERR:\n{bad_id.stderr}")
@@ -181,7 +216,7 @@ def run_smoke(bridge_exe: Path, unlock_preset: str, runtime_checks: tuple[str, .
         completed_locations_dir = temp_root / "CompletedLocationsArchipelago"
         completed_locations_dir.mkdir(parents=True)
         run_bridge(bridge_exe, completed_locations_dir, "--slot-data", str(source_slot_data_path), "--reset-session")
-        atomic_write_json(completed_locations_dir / "Bridge-Outbound.json", {"completedLocations": [270040201]})
+        atomic_write_json(completed_locations_dir / "Bridge-Outbound.json", native_outbound(slot_data, completedLocations=[270040201]))
         run_bridge(bridge_exe, completed_locations_dir)
         completed_locations_session_path = completed_locations_dir / "LocalBridgeSession.json"
         completed_locations_session = load_json(completed_locations_session_path)
@@ -199,7 +234,8 @@ def run_smoke(bridge_exe: Path, unlock_preset: str, runtime_checks: tuple[str, .
         future_slot_data = write_slot_data(future_slot_data_path, unlock_preset, include_future_locations=True)
         future_translated = translate_runtime_checks(future_slot_data, list(FUTURE_LOCATION_RUNTIME_CHECKS))
         run_bridge(bridge_exe, future_dir, "--slot-data", str(future_slot_data_path), "--reset-session")
-        atomic_write_json(future_dir / "Bridge-Outbound.json", {"completedChecks": list(FUTURE_LOCATION_RUNTIME_CHECKS)})
+        atomic_write_json(future_dir / "Bridge-Outbound.json",
+                          native_outbound(future_slot_data, completedChecks=list(FUTURE_LOCATION_RUNTIME_CHECKS)))
         run_bridge(bridge_exe, future_dir)
         future_session = load_json(future_dir / "LocalBridgeSession.json")
         missing_future = sorted(set(future_translated) - set(future_session.get("completedLocations", [])))
@@ -209,7 +245,8 @@ def run_smoke(bridge_exe: Path, unlock_preset: str, runtime_checks: tuple[str, .
         future_bad_dir = temp_root / "FutureBadArchipelago"
         future_bad_dir.mkdir(parents=True)
         run_bridge(bridge_exe, future_bad_dir, "--slot-data", str(future_slot_data_path), "--reset-session")
-        atomic_write_json(future_bad_dir / "Bridge-Outbound.json", {"completedChecks": ["capture.tank.b999"]})
+        atomic_write_json(future_bad_dir / "Bridge-Outbound.json",
+                          native_outbound(future_slot_data, completedChecks=["capture.tank.b999"]))
         future_bad = run_bridge(bridge_exe, future_bad_dir, expect_success=False)
         if "unknown runtime check key" not in future_bad.stderr:
             raise AssertionError(f"unselected future-family key failure did not explain problem\nSTDERR:\n{future_bad.stderr}")

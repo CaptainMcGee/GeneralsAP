@@ -1,0 +1,110 @@
+// Real deployment function below; inert engine services, no game or renderer.
+#include "GameLogic/APReinforcements.h"
+#include "GameLogic/APRewardFunds.h"
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+using Bool=bool;using Real=float;using Int=int;
+const bool TRUE=true,FALSE=false;const int GAME_SINGLE_PLAYER=1,LOGICFRAMES_PER_SECOND=30,KINDOF_COMMANDCENTER=1;
+const int BSTATUS_NO=0,BSTATUS_ONLY_BY_AI=2;using ScienceType=int;
+#define DEBUG_LOG(x) ((void)0)
+struct AsciiString:std::string{using std::string::string;const char*str()const{return c_str();}};
+struct Coord3D{float x=500,y=500,z=0;};struct Region3D{Coord3D lo{0,0,0},hi{2000,2000,100};};
+struct Geometry{float radius=8;float getBoundingCircleRadius()const{return radius;}};
+struct ThingTemplate{AsciiString name;Geometry geometry;int status=1;int getBuildable()const{return status;}
+    const Geometry&getTemplateGeometryInfo()const{return geometry;}AsciiString getName()const{return name;}};
+struct PlayerTemplate{AsciiString name;AsciiString getName()const{return name;}};
+struct Player{PlayerTemplate side;APRewardFunds::WalletState wallet;int rank=2;bool science=true;
+    PlayerTemplate*getPlayerTemplate(){return &side;}Player*getDefaultTeam(){return this;}
+    auto&getAPRewardWallet(){return wallet;}bool hasScience(int){return science;}
+    bool isScienceDisabled(int){return false;}bool isScienceHidden(int){return false;}
+    int getProductionVeterancyLevel(AsciiString){return rank;}};
+struct Experience{int rank=0,calls=0;void setVeterancyLevel(int r){rank=r;++calls;}};
+struct Object{Player*owner=nullptr;bool command=false,dead=false;Object*next=nullptr;Coord3D position;Experience xp;
+    Player*getControllingPlayer(){return owner;}bool isKindOf(int){return command;}bool isEffectivelyDead(){return dead;}
+    Object*getNextObject(){return next;}const Coord3D*getPosition(){return &position;}
+    void setPosition(const Coord3D*p){position=*p;}Experience*getExperienceTracker(){return &xp;}};
+struct GameLogic{int frame=30,mode=1;bool loading=false;Object*first=nullptr;
+    int getFrame(){return frame;}int getGameMode(){return mode;}bool isLoadingMap(){return loading;}bool isLoadingSave(){return loading;}
+    Object*getFirstObject(){return first;}void destroyObject(Object*p){p->dead=true;}};
+struct PlayerList{Player*local=nullptr;Player*getLocalPlayer(){return local;}};
+struct ThingFactory{std::map<std::string,ThingTemplate> templates;std::vector<Object*>created;bool fail=false;
+    const ThingTemplate*findTemplate(AsciiString s){auto i=templates.find(s);return i==templates.end()?nullptr:&i->second;}
+    Object*newObject(const ThingTemplate*t,Player*p){if(fail)return nullptr;auto*o=new Object;o->owner=p;
+        o->xp.setVeterancyLevel(p->getProductionVeterancyLevel(t->getName()));created.push_back(o);return o;}
+    ~ThingFactory(){for(auto*p:created)delete p;}};
+struct ScienceStore{int getScienceFromInternalName(AsciiString){return 1;}bool isValidScience(int s){return s==1;}};
+struct Campaign{bool challenge=true;bool isChallengeCampaign(){return challenge;}};
+struct CampaignManager{Campaign campaign;Campaign*getCurrentCampaign(){return &campaign;}void*getCurrentMission(){return this;}
+    AsciiString getCurrentMap(){return "Maps/GC_TankGeneral/GC_TankGeneral.map";}};
+namespace APMapNames{inline std::string leafFromPath(const std::string&){return "gc_tankgeneral.map";}}
+struct FindPositionOptions{float minRadius=0,maxRadius=0,startAngle=0;int flags=0;};const int FPF_CLEAR_CELLS_ONLY=1;
+struct SimpleObjectIterator{Object*first(){return nullptr;}Object*next(){return nullptr;}};
+struct MemoryPoolObjectHolder{SimpleObjectIterator*p;MemoryPoolObjectHolder(SimpleObjectIterator*i):p(i){}~MemoryPoolObjectHolder(){delete p;}};
+struct PartitionManager{bool blocked=false;int position=0;
+    bool findPositionAround(const Coord3D*c,const FindPositionOptions*,Coord3D*p){*p=*c;p->x+=100+40*position++;return !blocked;}
+    SimpleObjectIterator*iteratePotentialCollisions(const Coord3D*,const Geometry&,float,bool){return new SimpleObjectIterator;}
+    bool geomCollidesWithGeom(const Coord3D*a,const Geometry&ga,float,const Coord3D*b,const Geometry&gb,float){return std::hypot(a->x-b->x,a->y-b->y)<ga.radius+gb.radius;}};
+struct TerrainLogic{void getExtent(Region3D*p){*p=Region3D();}bool isUnderwater(float,float){return false;}float getGroundHeight(float,float){return 0;}};
+struct Camp{Coord3D center;float radius=0,defendRadius=0;};struct Map{std::vector<Camp>clusters;};
+struct Slot{APReinforcements::Policy policy;AsciiString seed="seed",name="slot";bool valid=true;int general=3;Map map;
+    bool isLoaded(){return valid;}const auto&getReinforcementPolicy(){return policy;}
+    AsciiString getSeedId(){return seed;}AsciiString getSlotName(){return name;}
+    Map*findMapByLeafName(AsciiString){return valid?&map:nullptr;}bool isSelectedStarterGeneral(int g){return g==general;}};
+static GameLogic*TheGameLogic;static PlayerList*ThePlayerList;static ThingFactory*TheThingFactory;
+static PartitionManager*ThePartitionManager;static TerrainLogic*TheTerrainLogic;static ScienceStore*TheScienceStore;static CampaignManager*TheCampaignManager;
+struct ArchipelagoState{
+    APReinforcements::Opening m_reinforcementOpening;APReinforcements::Policy m_reinforcementPolicy;
+    APReinforcements::State m_receivedReinforcements;APMoneyPolicy::Policy m_moneyPolicy;Slot m_slotData;
+    AsciiString m_progressSeedId="seed",m_progressSlotName="slot";int m_lastAppliedReceivedItemSequence=10;
+    bool m_persistenceDirty=false,m_persistenceBlocked=false,m_slotDataLoadFailed=false,licensed=true,groups=true;
+    std::set<int>m_startingGenerals{3};bool isUnitUnlocked(AsciiString){return licensed;}bool isGroupUnlocked(AsciiString){return groups;}
+    const std::set<int>& getRewardGenerals()const{return m_startingGenerals;}
+    void deployStartingReinforcements();
+};
+/* ACTUAL METHOD */
+static int checks=0;static void check(bool b,const char*m){if(!b)throw std::runtime_error(m);++checks;}
+int main(int argc,char**argv){try{
+    check(argc==2,"Policy fixture required");std::ifstream f(argv[1]);std::string text{std::istreambuf_iterator<char>(f),{}};
+    ArchipelagoJson::JsonValue doc;std::string error;APReinforcements::Policy policy;
+    check(ArchipelagoJson::JsonParser(text).parse(doc,error)&&APReinforcements::read(doc,policy,error),error.c_str());
+    for(int scenario=0;scenario<13;scenario++){
+        Player player;player.side.name=APIndividualUnits::side(3);player.wallet.openingApplied=true;Object anchor;anchor.owner=&player;anchor.command=true;
+        GameLogic logic;logic.first=&anchor;PlayerList players;players.local=&player;ThingFactory factory;
+        for(const auto&r:APReinforcementCatalog::Entries){auto&t=factory.templates[r.engine];t.name=r.engine;}
+        PartitionManager partition;TerrainLogic terrain;ScienceStore science;CampaignManager campaign;
+        TheGameLogic=&logic;ThePlayerList=&players;TheThingFactory=&factory;ThePartitionManager=&partition;TheTerrainLogic=&terrain;TheScienceStore=&science;TheCampaignManager=&campaign;
+        ArchipelagoState state;state.m_reinforcementPolicy=policy;state.m_slotData.policy=policy;
+        check(APReinforcements::receive(policy,state.m_receivedReinforcements,1,"reinforcement.Tank_ChinaInfantryRedguard"),"Receive first soldier");
+        check(APReinforcements::receive(policy,state.m_receivedReinforcements,2,"reinforcement.Tank_ChinaInfantryRedguard"),"Receive second soldier");
+        state.m_reinforcementOpening.arm(scenario==1);
+        if(scenario==2)state.licensed=false;
+        if(scenario==3)player.side.name=APIndividualUnits::side(0);
+        if(scenario==4)partition.blocked=true;
+        if(scenario==5)logic.frame=301;
+        if(scenario==6)campaign.campaign.challenge=false;
+        if(scenario==7)logic.mode=2;
+        if(scenario==8)state.m_slotData.seed="wrong-seed";
+        if(scenario==9)state.m_persistenceDirty=true;
+        if(scenario==10)state.m_slotData.policy.id="wrong-policy";
+        if(scenario==11){state.m_moneyPolicy.id="money-policy";player.wallet.openingApplied=false;}
+        if(scenario==12){Camp camp;camp.center=anchor.position;camp.radius=1500;state.m_slotData.map.clusters.push_back(camp);}
+        state.deployStartingReinforcements();
+        check(factory.created.size()==(scenario==0?2:0),"Unexpected/missing native starting force");
+        if(scenario==0){
+            check(factory.created[0]->xp.rank==player.rank,"Native starting rank not preserved");
+            check(factory.created[0]->xp.calls==1,"Starting rank applied twice");
+            check(factory.created[0]->position.x!=factory.created[1]->position.x,"Units overlap");
+            state.deployStartingReinforcements();check(factory.created.size()==2,"Repeated tick spawned again");
+            APReinforcements::receive(policy,state.m_receivedReinforcements,11,"reinforcement.Tank_ChinaInfantryRedguard");
+            state.m_lastAppliedReceivedItemSequence=11;state.deployStartingReinforcements();check(factory.created.size()==2,"Mid-mission receipt spawned unit");
+            state.m_reinforcementOpening.arm(true);state.deployStartingReinforcements();check(factory.created.size()==2,"Save restore spawned units");
+            state.m_reinforcementOpening.arm(false);state.deployStartingReinforcements();check(factory.created.size()==5,"Fresh mission did not use retained entitlement");
+        }
+        if(scenario==4){partition.blocked=false;state.deployStartingReinforcements();check(factory.created.empty(),"Failed formation retried and duplicated a partial force");}
+    }
+    std::cout<<"PASS "<<checks<<" actual deployment function checks with inert services; no gameplay\n";return 0;
+}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

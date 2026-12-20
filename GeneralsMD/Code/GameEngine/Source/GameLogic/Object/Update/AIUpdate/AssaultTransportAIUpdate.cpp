@@ -35,6 +35,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/InGameUI.h"
 #include "GameLogic/ExperienceTracker.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/AssaultTransportAIUpdate.h"
@@ -160,7 +161,8 @@ UpdateSleepTime AssaultTransportAIUpdate::update()
 		{
 			Object *member = TheGameLogic->findObjectByID( m_memberIDs[ i ] );
 			AIUpdateInterface *ai = member ? member->getAI() : nullptr;
-			if( !member || member->isEffectivelyDead() || ai->getLastCommandSource() != CMD_FROM_AI )
+			if( !member || member->isEffectivelyDead() || ai->getLastCommandSource() != CMD_FROM_AI
+				|| TheAPCombatBehavior->shouldPreserveReleasedPassengerOrders(member) )
 			{
 				//Member is toast -- so remove him from our list!
 				if( m_currentMembers - 1 > i )

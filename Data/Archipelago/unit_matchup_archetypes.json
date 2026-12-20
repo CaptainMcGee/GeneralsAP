@@ -45,7 +45,7 @@
   "defender_base_defense_medium_only_regexes": [
     "StingerSite$",
     "PatriotBattery$",
-    "GattlingCannon$",
+    "(^|_)ChinaGattlingCannon$",
     "TunnelNetwork$",
     "FireBase$",
     "Bunker$"
@@ -84,7 +84,7 @@
     "VehicleCombatBike",
     "StingerSite$",
     "PatriotBattery$",
-    "GattlingCannon$",
+    "(^|_)ChinaGattlingCannon$",
     "TunnelNetwork$",
     "FireBase$",
     "Bunker$"

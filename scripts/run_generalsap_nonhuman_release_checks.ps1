@@ -382,10 +382,13 @@ try {
             throw "Logic Foundry contract export failed."
         }
 
-        Write-Host ("> {0} {1} --foundry-output `"{2}`"" -f $pythonExe, (Join-Path $repoRoot "scripts\archipelago_logic_contract_validate.py"), $logicFoundryExportPath)
-        & $pythonExe @pythonPrefixArgs (Join-Path $repoRoot "scripts\archipelago_logic_contract_validate.py") "--foundry-output" $logicFoundryExportPath
+        & $npmCommand --prefix $logicFoundryDir run validate:source -- $logicFoundryExportPath
         if ($LASTEXITCODE -ne 0) {
-            throw "AP-side Logic Foundry dry-run validation failed."
+            throw "Authored Logic Foundry source validation failed."
+        }
+        & $npmCommand --prefix $logicFoundryDir run test:offline
+        if ($LASTEXITCODE -ne 0) {
+            throw "Tank authoring semantic contracts failed."
         }
     } -ContinueOnFailure:$ContinueOnFailure
 

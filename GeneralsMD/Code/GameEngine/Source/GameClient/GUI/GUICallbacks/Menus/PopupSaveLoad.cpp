@@ -417,7 +417,7 @@ static void doLoadGame()
 	if (TheGameState->loadGame( *selectedGameInfo ) != SC_OK)
 	{
 		if (TheGameLogic->isInGame())
-			TheGameLogic->clearGameData( FALSE );
+			TheGameLogic->clearGameData( FALSE, FALSE );
 		TheGameEngine->reset();
 		TheShell->showShell(TRUE);
 	}

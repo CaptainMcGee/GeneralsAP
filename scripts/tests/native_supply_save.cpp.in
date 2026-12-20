@@ -1,0 +1,81 @@
+#include "GameLogic/APRewardFunds.h"
+#include "GameLogic/APSupplyEconomy.h"
+#include <cstring>
+#include <iostream>
+#include <set>
+#include <vector>
+using Bool=bool;using Int=int;using UnsignedInt=unsigned int;
+enum {SC_INVALID_DATA=73,XFER_LOAD=1,XFER_SAVE=2};
+struct AsciiString {
+    std::string value;AsciiString(){}AsciiString(const char* s):value(s){}
+    const char* str()const{return value.c_str();}bool isEmpty()const{return value.empty();}bool isNotEmpty()const{return !value.empty();}
+    bool operator!=(const char* s)const{return value!=s;}
+};
+struct Xfer {
+    bool loading;std::vector<unsigned char> bytes;size_t at=0;
+    int getXferMode()const{return loading?XFER_LOAD:XFER_SAVE;}
+    void data(void* p,size_t count){if(loading){if(count>bytes.size()-at)throw SC_INVALID_DATA;std::memcpy(p,bytes.data()+at,count);at+=count;}
+        else {auto* start=static_cast<unsigned char*>(p);bytes.insert(bytes.end(),start,start+count);}}
+    void xferInt(int* v){data(v,sizeof(*v));}void xferUnsignedInt(unsigned int* v){data(v,sizeof(*v));}void xferBool(bool* v){data(v,sizeof(*v));}
+    void xferAsciiString(AsciiString* v){int count=(int)v->value.size();xferInt(&count);if(count<0||count>512)throw SC_INVALID_DATA;
+        if(loading)v->value.resize(count);if(count)data(v->value.data(),count);}
+};
+struct Player {
+    APRewardFunds::WalletState m_apRewardWallet;
+    AsciiString m_apSupplySeed,m_apSupplySlot,m_apSupplyPolicy,m_apSupplyMap;
+    UnsignedInt m_apSupplyCarry=0;std::set<int> m_apSupplyReserveApplied;
+    void xferAPRewardWallet(Xfer*);void xferAPSupplyEconomy(Xfer*);
+};
+/* WALLET_XFER */
+/* SUPPLY_XFER */
+#define CHECK(v) do{if(!(v)){std::cerr<<"Failed save fixture line "<<__LINE__<<'\n';return 1;}}while(false)
+int main(){try{
+    Player original;original.m_apSupplySeed=AsciiString("seed");original.m_apSupplySlot=AsciiString("slot");
+    original.m_apSupplyPolicy=AsciiString("supply-economy-v1");original.m_apSupplyMap=AsciiString("tank");
+    original.m_apSupplyCarry=70;original.m_apSupplyReserveApplied={5,9};
+    int cash=0;const std::string policy="starting-money-v2:500:8500:5000:1";
+    CHECK(APRewardFunds::freshOpening(original.m_apRewardWallet,cash,"seed","slot",policy,13000,5000,8500));
+    Xfer writer{false};original.xferAPRewardWallet(&writer);original.xferAPSupplyEconomy(&writer);
+    Player restored;Xfer reader{true,writer.bytes};restored.xferAPRewardWallet(&reader);restored.xferAPSupplyEconomy(&reader);
+    CHECK(reader.at==reader.bytes.size()&&restored.m_apSupplyCarry==70&&restored.m_apSupplyReserveApplied==std::set<int>({5,9}));
+    CHECK(restored.m_apSupplyMap.value=="tank"&&restored.m_apRewardWallet.creditedBonus==8500);
+    cash=17;CHECK(APRewardFunds::reconcile(restored.m_apRewardWallet,cash,"seed","slot",policy,8500,true)&&cash==17);
+    bool refused=false;auto truncated=writer.bytes;truncated.pop_back();try{Player p;Xfer r{true,truncated};p.xferAPRewardWallet(&r);p.xferAPSupplyEconomy(&r);}catch(...){refused=true;}CHECK(refused);
+    original.m_apSupplyCarry=100;refused=false;try{Xfer w{false};original.xferAPSupplyEconomy(&w);}catch(...){refused=true;}CHECK(refused);
+    {
+        // Earliest v2 Player version10 supply body: no new fields or layout tag.
+        Xfer earliest{false};AsciiString seed("seed"),slot("slot"),id("supply-economy-v2:5:30:20:160"),map("tank");
+        earliest.xferAsciiString(&seed);earliest.xferAsciiString(&slot);earliest.xferAsciiString(&id);earliest.xferAsciiString(&map);
+        unsigned int carry=50,count=8;earliest.xferUnsignedInt(&carry);earliest.xferUnsignedInt(&count);
+        for(int receipt:{1,4,7,10,13,16,19,22})earliest.xferInt(&receipt);
+        Player eight;Xfer oldV2{true,earliest.bytes};eight.xferAPSupplyEconomy(&oldV2);
+        CHECK(eight.m_apSupplyReserveApplied.size()==8&&eight.m_apSupplyCarry==50&&oldV2.at==oldV2.bytes.size());
+        Xfer encoded{false};eight.xferAPSupplyEconomy(&encoded);CHECK(encoded.bytes==earliest.bytes);
+        eight.m_apSupplyReserveApplied.insert(25);bool blocked=false;try{Xfer w{false};eight.xferAPSupplyEconomy(&w);}catch(...){blocked=true;}CHECK(blocked);
+        Player high;const std::string maxPolicy="starting-money-v2:1000:30000:5000:1";
+        CHECK(APRewardFunds::freshOpening(high.m_apRewardWallet,cash,"seed","slot",maxPolicy,13000,5000,30000)&&cash==35000);
+        Xfer highBytes{false};high.xferAPRewardWallet(&highBytes);Player reloaded;Xfer highRead{true,highBytes.bytes};reloaded.xferAPRewardWallet(&highRead);
+        cash=7;CHECK(APRewardFunds::reconcile(reloaded.m_apRewardWallet,cash,"seed","slot",maxPolicy,30000,true)&&cash==7);
+        CHECK(!APRewardFunds::reconcile(reloaded.m_apRewardWallet,cash,"seed","slot",maxPolicy,30001,true));
+        std::cout<<"PASS: earliest v2 version10 layout restores eight reserve IDs/carry50 byte-for-byte; ninth refused; actual wallet30000 transfer/replay\n";
+    }
+    for(int nativeBase:{16000,13000,10000}){
+        const std::string id="starting-money-v3:500:2000:15000:1";
+        Player fresh;int balance=0;
+        CHECK(APRewardFunds::freshOpening(fresh.m_apRewardWallet,balance,"seed","slot",id,nativeBase,-1,0));
+        CHECK(balance==(nativeBase==16000?15000:nativeBase));
+        balance-=300; // Already spent money stays spent across a save and reconnect.
+        Xfer w{false};fresh.xferAPRewardWallet(&w);
+        Player restored;Xfer r{true,w.bytes};restored.xferAPRewardWallet(&r);
+        CHECK(r.at==w.bytes.size());
+        for(int count=0;count<2;++count){
+            CHECK(APRewardFunds::reconcile(restored.m_apRewardWallet,balance,"seed","slot",id,2000,true));
+            CHECK(balance==(nativeBase==10000?11700:14700));
+        }
+    }
+    // Legacy wallet binary field layout is unchanged: its transfer still contains exactly four fields + flag.
+    Player legacy;CHECK(APRewardFunds::freshOpening(legacy.m_apRewardWallet,cash,"seed","slot","policy",13000,-1,500));
+    Xfer old{false};legacy.xferAPRewardWallet(&old);Player recovered;Xfer oldReader{true,old.bytes};recovered.xferAPRewardWallet(&oldReader);
+    CHECK(oldReader.at==oldReader.bytes.size()&&recovered.m_apRewardWallet.creditedBonus==500);
+    std::cout<<"PASS: actual Player wallet/supply transfer bodies preserve carry70, reserve receipt IDs, context, credited8500, spent replay, legacy wallet bytes; reject truncated/invalid carry\n";return 0;
+}catch(...){std::cerr<<"Unhandled save fixture exception\n";return 2;}}

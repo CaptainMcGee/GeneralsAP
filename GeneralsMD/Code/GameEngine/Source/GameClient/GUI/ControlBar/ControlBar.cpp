@@ -70,6 +70,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GadgetPushButton.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameClient/GadgetProgressBar.h"
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GadgetTextEntry.h"
@@ -232,9 +233,13 @@ void ControlBar::populatePurchaseScience( Player* player )
 			// populate the visible button with data from the command button
 
 			setControlCommand( m_sciencePurchaseWindowsRank1[ i ], commandButton );
+			GadgetButtonSetArchipelagoLocked( m_sciencePurchaseWindowsRank1[ i ], FALSE );
 			if (!commandButton->getScienceVec().empty())
 			{
 				ScienceType	st = commandButton->getScienceVec()[ 0 ];
+				const Bool managed = TheArchipelagoState && !TheArchipelagoState->mayPurchaseScience(player, st);
+				const Bool pending = managed && !TheArchipelagoState->isScienceAvailableForPlayer(player, st);
+				GadgetButtonSetArchipelagoLocked( m_sciencePurchaseWindowsRank1[ i ], pending );
 
 				if( player->isScienceDisabled( st ) )
 				{
@@ -249,7 +254,7 @@ void ControlBar::populatePurchaseScience( Player* player )
 				else
 				{
 					//Handle normal game logic cases!
-					if(!player->hasScience(st) && TheScienceStore->playerHasPrereqsForScience(player, st) && TheScienceStore->getSciencePurchaseCost(st) <= player->getSciencePurchasePoints())
+					if(!managed && !player->hasScience(st) && TheScienceStore->playerHasPrereqsForScience(player, st) && TheScienceStore->getSciencePurchaseCost(st) <= player->getSciencePurchasePoints())
 					{
 						m_sciencePurchaseWindowsRank1[ i ]->winEnable( TRUE );
 					}
@@ -292,12 +297,16 @@ void ControlBar::populatePurchaseScience( Player* player )
 			// populate the visible button with data from the command button
 
 			setControlCommand( m_sciencePurchaseWindowsRank3[ i ], commandButton );
+			GadgetButtonSetArchipelagoLocked( m_sciencePurchaseWindowsRank3[ i ], FALSE );
 			ScienceType	st = SCIENCE_INVALID;
 			ScienceVec sv = commandButton->getScienceVec();
 			if (! sv.empty())
 			{
 				st = sv[ 0 ];
 			}
+			const Bool managed = st != SCIENCE_INVALID && TheArchipelagoState && !TheArchipelagoState->mayPurchaseScience(player, st);
+			const Bool pending = managed && !TheArchipelagoState->isScienceAvailableForPlayer(player, st);
+			GadgetButtonSetArchipelagoLocked( m_sciencePurchaseWindowsRank3[ i ], pending );
 
 			if( player->isScienceDisabled( st ) )
 			{
@@ -312,7 +321,7 @@ void ControlBar::populatePurchaseScience( Player* player )
 			else
 			{
 				//Handle normal game logic cases!
-				if(!player->hasScience(st) && TheScienceStore->playerHasPrereqsForScience(player, st) && TheScienceStore->getSciencePurchaseCost(st) <= player->getSciencePurchasePoints())
+				if(!managed && !player->hasScience(st) && TheScienceStore->playerHasPrereqsForScience(player, st) && TheScienceStore->getSciencePurchaseCost(st) <= player->getSciencePurchasePoints())
 				{
 					m_sciencePurchaseWindowsRank3[ i ]->winEnable( TRUE );
 				}
@@ -355,8 +364,12 @@ void ControlBar::populatePurchaseScience( Player* player )
 			// populate the visible button with data from the command button
 
 			setControlCommand( m_sciencePurchaseWindowsRank8[ i ], commandButton );
+			GadgetButtonSetArchipelagoLocked( m_sciencePurchaseWindowsRank8[ i ], FALSE );
 			ScienceType	st = SCIENCE_INVALID;
 			st = commandButton->getScienceVec()[ 0 ];
+			const Bool managed = TheArchipelagoState && !TheArchipelagoState->mayPurchaseScience(player, st);
+			const Bool pending = managed && !TheArchipelagoState->isScienceAvailableForPlayer(player, st);
+			GadgetButtonSetArchipelagoLocked( m_sciencePurchaseWindowsRank8[ i ], pending );
 			if( player->isScienceDisabled( st ) )
 			{
 				//A script has deemed this science disabled.
@@ -370,7 +383,7 @@ void ControlBar::populatePurchaseScience( Player* player )
 			else
 			{
 				//Handle normal game logic cases!
-				if(!player->hasScience(st) && TheScienceStore->playerHasPrereqsForScience(player, st) && TheScienceStore->getSciencePurchaseCost(st) <= player->getSciencePurchasePoints())
+				if(!managed && !player->hasScience(st) && TheScienceStore->playerHasPrereqsForScience(player, st) && TheScienceStore->getSciencePurchaseCost(st) <= player->getSciencePurchasePoints())
 				{
 					m_sciencePurchaseWindowsRank8[ i ]->winEnable( TRUE );
 				}
@@ -2453,6 +2466,7 @@ void ControlBar::setControlCommand( GameWindow *button, const CommandButton *com
 		return;
 
 	}
+	GadgetButtonSetArchipelagoLocked( button, FALSE );
 
 	//
 	// set the button gadget control to be a normal button or a check like button if

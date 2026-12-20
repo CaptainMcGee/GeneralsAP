@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "camps": {
+    "gla_rebel_yard_easy": {
+      "mapId": "GC_ChemGeneral",
+      "editorClusterId": "REPLACE_WITH_EDITOR_CLUSTER_ID",
+      "reviewed": false
+    },
+    "technical_screen_easy": {
+      "mapId": "GC_ChemGeneral",
+      "editorClusterId": "REPLACE_WITH_ANOTHER_EDITOR_CLUSTER_ID",
+      "reviewed": false
+    },
+    "rocket_tank_hold_medium": {
+      "mapId": "GC_TankGeneral",
+      "editorClusterId": "REPLACE_WITH_EDITOR_CLUSTER_ID",
+      "reviewed": false
+    },
+    "elite_air_hard": {
+      "mapId": "GC_LaserGeneral",
+      "editorClusterId": "REPLACE_WITH_EDITOR_CLUSTER_ID",
+      "reviewed": false
+    }
+  }
+}

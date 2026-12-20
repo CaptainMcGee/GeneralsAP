@@ -70,6 +70,8 @@ extern void APCheckTrackerShutdown( WindowLayout *layout, void *userData );
 extern WindowMsgHandledType APCheckTrackerSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
 extern WindowMsgHandledType APCheckTrackerInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
 
+#include "GameClient/APLogicMapView.h"
+
 // Single Player Menu -----------------------------------------------------------------------------
 extern void SinglePlayerMenuInit( WindowLayout *layout, void *userData );
 extern void SinglePlayerMenuUpdate( WindowLayout *layout, void *userData );

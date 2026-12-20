@@ -271,6 +271,7 @@ public:
 		m_deathType = DEATH_NORMAL;
 		m_amount = 0;
 		m_kill = FALSE;
+		m_sourceIsCampUnit = FALSE;
 		m_sourceWeaponName.clear();
 		m_sourceSpecialPowerName.clear();
 
@@ -289,6 +290,7 @@ public:
 	DeathType			 m_deathType;						///< if this kills us, death type to be used
 	Real					 m_amount;								///< # value of how much damage to inflict
 	Bool						m_kill;									///< will always cause object to die regardless of damage.
+	Bool						m_sourceIsCampUnit;						///< TRUE if damage originated from a Foundry AP camp unit/child (survives source death).
 	AsciiString     m_sourceWeaponName;        ///< optional exact weapon template name that produced this damage
 	AsciiString     m_sourceSpecialPowerName;  ///< optional exact special-power template name that produced this damage
 

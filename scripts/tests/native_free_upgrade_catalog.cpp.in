@@ -1,0 +1,57 @@
+static int checks=0;
+static void check(bool yes,const char* text){if(!yes)throw std::runtime_error(text);checks++;}
+static std::string read(const char* p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("fixture missing");return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};}
+int main(int argc,char** argv)
+{
+    try {
+        check(argc==3,"explicit actual bridge and slot fixtures required");
+        ArchipelagoJson::JsonValue inbound,slot;std::vector<ArchipelagoProgress::Receipt> receipts;std::string error,mode;
+        check(ArchipelagoProgress::parseInbound(read(argv[1]),inbound,receipts,error),"expanded bridge inbound rejected");
+        check(ArchipelagoJson::JsonParser(read(argv[2])).parse(slot,error) && FoundrySlotValidation::validate(slot,error),"v2 free catalog seed rejected");
+        check(APFreeUpgradePolicy::readMode(slot,mode,error) && mode=="free-v2","seed catalog downgraded");
+        check(receipts.size()==22 && receipts.front().sequence==1,"expanded receipt count/sequence changed");
+        ArchipelagoState state;state.m_upgradeMode="free-v2";int cursor=-1,collateral=0;
+        check(ArchipelagoProgress::applyReceipts(receipts,cursor,[&](const std::string&){collateral++;return true;},
+            [&](const std::string&){collateral++;return true;},[&](const std::string& k){state.m_receivedUpgrades.insert(AsciiString(k.c_str()));return true;},error)
+            && collateral==0 && cursor==22,"typed catalog acquisition failed");
+        auto corrupt=inbound;corrupt.objectValue["upgradeMode"].stringValue="free";
+        check(!ArchipelagoProgress::parseInbound(ArchipelagoProgress::jsonText(corrupt),slot,receipts,error),"new entitlement admitted to old catalog");
+        std::set<AsciiString> owned;ArchipelagoJson::JsonValue saved;
+        check(ArchipelagoJson::JsonParser("{\"upgradeMode\":\"free-v2\",\"receivedUpgrades\":[\"arm_the_mob\",\"land_mines\",\"uranium_shells\"]}").parse(saved,error)
+            && APFreeUpgradePolicy::readSaved(saved,owned,mode,error) && owned.size()==3,"expanded saved grants not readable");
+        auto original=owned;saved.objectValue["upgradeMode"].stringValue="free";
+        check(!APFreeUpgradePolicy::readSaved(saved,owned,mode,error) && owned==original,"old catalog saved new entitlement");
+        UpgradeCenter upgrades;
+        for(const auto& r:APFreeUpgradeRegistry::Entries)upgrades.entries[r.upgrade]={AsciiString(r.upgrade),r.objectUpgrade?UPGRADE_TYPE_OBJECT:UPGRADE_TYPE_PLAYER};
+        upgrades.entries["Upgrade_AmericaScoutDrone"]={"Upgrade_AmericaScoutDrone",UPGRADE_TYPE_OBJECT};
+        upgrades.entries["Upgrade_AmericaHellfireDrone"]={"Upgrade_AmericaHellfireDrone",UPGRADE_TYPE_OBJECT};
+        PlayerList players;GameLogic logic;CombatBehavior behavior;
+        ThePlayerList=&players;TheGameLogic=&logic;TheUpgradeCenter=&upgrades;TheControlBar=&players;TheAPCombatBehavior=&behavior;
+        for(int g=0;g<9;g++){state.m_startingGenerals.insert(g);state.m_slotData.selected.insert(g);}
+        for(const auto& r:APFreeUpgradeRegistry::Entries)state.m_receivedUpgrades.insert(AsciiString(r.key));
+        // Every actual player-wide token uses native completion, not a multiplier.
+        for(const auto& r:APFreeUpgradeRegistry::Routes) {
+            Player player;player.side.name=r.playerTemplate;players.local=&player;
+            state.reconcileFreeUpgrades();
+            const auto* entry=APFreeUpgradeRegistry::find(r.key);
+            if(!entry->objectUpgrade)check(player.complete.count(entry->upgrade)!=0,"missing applicable PLAYER grant");
+            check(state.isFreeUpgradePurchaseBlocked(&player,&upgrades.entries[entry->upgrade]),"managed research purchase bypass");
+            int n=player.grants;state.reconcileFreeUpgrades();check(player.grants==n,"repeated completion");
+        }
+        Player tank;tank.side.name="FactionChinaTankGeneral";players.local=&tank;
+        Object building,unfinished,unit,enemy,camp;
+        for(Object* obj:{&building,&unfinished,&unit,&enemy,&camp}) {obj->owner=&tank;obj->type.name="Tank_ChinaCommandCenter";}
+        building.next=&unfinished;unfinished.next=&unit;unit.next=&enemy;enemy.next=&camp;
+        unfinished.constructing=true;unit.type.name="Tank_ChinaTankBattleMaster";enemy.owner=NULL;camp.camp=true;
+        building.complete.insert("Upgrade_AmericaScoutDrone"); // Drone conflicts must not suppress mines.
+        logic.first=&building;state.reconcileFreeUpgrades();
+        check(building.complete.count("Upgrade_ChinaMines") && building.grants==1,"mine grant missing or drone conflict leaked");
+        check(unfinished.grants==0 && unit.grants==0 && enemy.grants==0 && camp.grants==0,"mine grant leaked to unfinished/unit/enemy/camp");
+        unfinished.constructing=false;state.reconcileFreeUpgrades();check(unfinished.grants==1,"completed building lost deferred mines");
+        state.m_upgradeMode="free";Player old;old.side.name="FactionChinaTankGeneral";players.local=&old;
+        state.reconcileFreeUpgrades();check(old.complete.size()==1 && old.complete.count("Tank_Upgrade_ChinaTankAutoLoader"),"old catalog acquired new effects");
+        check(!state.isFreeUpgradePurchaseBlocked(&old,&upgrades.entries["Upgrade_ChinaUraniumShells"]),"old catalog blocked unmanaged research");
+        std::cout<<"PASS "<<checks<<" expanded native catalog decisions; engine effect calls stubbed; no game\n";
+        return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
+}

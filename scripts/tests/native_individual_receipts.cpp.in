@@ -1,0 +1,149 @@
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#define CHECK(v) do{if(!(v)){std::cerr<<"Failed line "<<__LINE__<<": "#v"\n";return 1;}}while(0)
+using Bool=bool;
+constexpr int GAME_SINGLE_PLAYER=1;
+struct AsciiString {
+    std::string s;AsciiString(const char* p=""):s(p){}
+    const char* str()const{return s.c_str();}
+    bool operator<(const AsciiString& b)const{return s<b.s;}
+    bool operator==(const AsciiString& b)const{return s==b.s;}
+};
+struct PT {AsciiString name{"FactionChinaTankGeneral"};AsciiString getName()const{return name;}};
+struct Player {PT pt;const PT* getPlayerTemplate()const{return &pt;}} player;
+struct ThingTemplate{AsciiString name;const AsciiString& getName()const{return name;}};
+struct Players{Player* getLocalPlayer(){return &player;}} players;
+auto* ThePlayerList=&players;
+struct Logic{int getGameMode(){return GAME_SINGLE_PLAYER;}} logic;
+auto* TheGameLogic=&logic;
+struct Slot {
+    APIndividualUnits::Policy p;
+    std::set<int> selected{0,3,6};
+    AsciiString seed{"seed"},slot{"slot"};
+    bool isLoaded()const{return true;}
+    const APIndividualUnits::Policy& getUnitPolicy()const{return p;}
+    AsciiString getSeedId()const{return seed;}
+    AsciiString getSlotName()const{return slot;}
+    bool isSelectedStarterGeneral(int g)const{return selected.count(g)!=0;}
+};
+struct ArchipelagoState {
+    APIndividualUnits::Policy m_unitPolicy;
+    std::set<AsciiString> m_receivedUnitItems,m_unlockedUnits;
+    bool m_persistenceBlocked=false,m_persistenceDirty=false,m_slotDataLoadFailed=false;
+    std::set<int> m_startingGenerals{0,3,6};
+    Slot m_slotData;
+    AsciiString m_progressSeedId{"seed"},m_progressSlotName{"slot"};
+    bool ownsFreeUpgrade(Player*,const char*)const{return false;}
+    AsciiString resolveLegacyTemplateName(const AsciiString& name)const{return name;}
+    bool isAlwaysUnlocked(const AsciiString& name)const{return name.s=="baseline";}
+    Bool isUnitUnlocked(const AsciiString&)const;
+    Bool isIndividualUnitPurchaseBlocked(const Player*,const ThingTemplate*)const;
+};
+/* IS_UNLOCKED */
+/* PURCHASE */
+int run(const char* input,const char* destination,const char* slotInput){
+    using namespace ArchipelagoProgress;
+    std::ifstream slotFile(slotInput);std::string slotBytes((std::istreambuf_iterator<char>(slotFile)),{}),slotError;
+    JsonValue slotDoc;CHECK(JsonParser(slotBytes).parse(slotDoc,slotError));
+    CHECK(FoundrySlotValidation::validate(slotDoc,slotError));
+    auto wrongSlot=slotDoc;wrongSlot.objectValue["logicModel"].stringValue="generalszh-foundry-free-upgrades-v3";
+    CHECK(!FoundrySlotValidation::validate(wrongSlot,slotError));
+    wrongSlot=slotDoc;wrongSlot.objectValue["unitUnlockPolicy"].objectValue["catalogHash"].stringValue="wrong";
+    CHECK(!FoundrySlotValidation::validate(wrongSlot,slotError));
+    std::ifstream f(input);std::string bytes((std::istreambuf_iterator<char>(f)),{}),error;
+    JsonValue doc;std::vector<Receipt> receipts;
+    CHECK(parseInbound(bytes,doc,receipts,error));CHECK(receipts.size()==3);
+    ArchipelagoState state;CHECK(APIndividualUnits::read(doc,state.m_unitPolicy,error));
+    state.m_slotData.p=state.m_unitPolicy;
+    // The fixture uses actual admitted seed identity, not a replacement seed.
+    state.m_progressSeedId=AsciiString(stringField(doc,"seedId").c_str());
+    state.m_progressSlotName=AsciiString(stringField(doc,"slotName").c_str());
+    state.m_slotData.seed=state.m_progressSeedId;state.m_slotData.slot=state.m_progressSlotName;
+    auto exact=[&](const std::string& key)->const APIndividualCatalog::Entry*{
+        if(!state.m_unitPolicy.shared())return APIndividualCatalog::find(key);
+        for(const auto& row:APIndividualCatalog::Entries)
+            if(row.general==3 && key==APSharedCatalog::permission(row.key))return &row;
+        return nullptr;
+    };
+    std::set<std::string> keys;int cursor=-1;
+    auto apply=[&](){return applyReceipts(receipts,cursor,[](const std::string&){return false;},
+        [](const std::string&){return false;},[](const std::string&){return false;},[](const Receipt&){return false;},
+        [&](const std::string& key){keys.insert(key);return true;},error);};
+    CHECK(apply());CHECK(cursor==2 && keys.size()==3);
+    for(const auto& key:keys){
+        const auto* row=exact(key);CHECK(row);
+        state.m_unlockedUnits.insert(AsciiString(row->engine));
+        CHECK(!state.isUnitUnlocked(AsciiString(row->engine))); // Category grants cannot unlock exact units.
+        state.m_receivedUnitItems.insert(AsciiString(key.c_str()));
+        state.m_persistenceDirty=true;CHECK(!state.isUnitUnlocked(AsciiString(row->engine)));
+    }
+    auto integer=[&](const char* k,int n){auto& v=doc.objectValue[k];v.type=JsonValue::JSON_NUMBER;v.numberValue=n;};
+    integer("version",7);integer("lastAppliedReceivedItemSequence",cursor);integer("localFallbackUnlockSeed",1);integer("localFallbackConsumedCount",0);
+    doc.objectValue["lastImportedSessionNonce"]=*doc.get("sessionNonce");
+    doc.objectValue["missionStartOptionsApplied"].type=JsonValue::JSON_BOOL;
+    auto& owned=doc.objectValue["receivedUnitItems"];owned.type=JsonValue::JSON_ARRAY;
+    for(const auto& key:keys){JsonValue v;v.type=JsonValue::JSON_STRING;v.stringValue=key;owned.arrayValue.push_back(v);}
+    WriteHooks fail;fail.write=[](HANDLE,const std::string&){return false;};
+    CHECK(!commitSave(destination,jsonText(doc),error,false,fail));
+    CHECK(state.m_persistenceDirty);
+    CHECK(commitSave(destination,jsonText(doc),error));state.m_persistenceDirty=false;
+    JsonValue restored;CHECK(loadSave(destination,Identity(stringField(doc,"seedId"),stringField(doc,"slotName")),restored,error));
+    CHECK(APIndividualUnits::saved(restored,state.m_unitPolicy,state.m_receivedUnitItems,error));
+    for(const auto& key:keys){
+        const auto* row=exact(key);CHECK(row && state.isUnitUnlocked(AsciiString(row->engine)));
+        player.pt.name=AsciiString("FactionChinaInfantryGeneral");CHECK(!state.isUnitUnlocked(AsciiString(row->engine)));
+        player.pt.name=AsciiString("FactionChinaTankGeneral");
+    }
+    const auto* other=APIndividualCatalog::native("Tank_ChinaTankEmperor");CHECK(other);
+    if(!keys.count(state.m_unitPolicy.shared()?APSharedCatalog::permission(other->key):other->key)){state.m_unlockedUnits.insert(AsciiString(other->engine));CHECK(!state.isUnitUnlocked(AsciiString(other->engine)));}
+    CHECK(state.isUnitUnlocked(AsciiString("baseline")));
+    CHECK(apply());CHECK(keys.size()==3 && cursor==2);
+    auto original=jsonText(restored);
+    fail.write=writeAndFlush;fail.replace=[](const char*,const char*){return false;};
+    CHECK(!commitSave(destination,jsonText(doc),error,false,fail));
+    CHECK(loadSave(destination,Identity(),restored,error) && jsonText(restored)==original);
+    auto bad=doc;bad.objectValue["receivedUnitItems"].arrayValue.push_back(owned.arrayValue[0]);
+    CHECK(!stageSave(jsonText(bad),Identity(),restored,error));
+    bad=doc;bad.objectValue["unitUnlockPolicy"].objectValue["catalogHash"].stringValue="wrong";
+    CHECK(!stageSave(jsonText(bad),Identity(),restored,error));
+    bad=doc;bad.objectValue["lastAppliedReceivedItemSequence"].numberValue=-1;
+    CHECK(!stageSave(jsonText(bad),Identity(),restored,error));
+    CHECK(!loadSave(destination,Identity("wrong",stringField(doc,"slotName")),restored,error));
+    CHECK(!stageSave(jsonText(doc).substr(0,30),Identity(),restored,error));
+    auto legacy=doc;legacy.objectValue.erase("unitUnlockPolicy");legacy.objectValue.erase("receivedUnitItems");
+    legacy.objectValue["version"].numberValue=5;
+    CHECK(stageSave(jsonText(legacy),Identity(),restored,error));
+    CHECK(!commitSave(destination,jsonText(legacy),error)); // No policy stripping/migration.
+    CHECK(loadSave(destination,Identity(),restored,error) && jsonText(restored)==original);
+    bad=doc;bad.objectValue["receivedItems"].arrayValue[0].objectValue["apItemId"].numberValue=270100002;
+    bad.objectValue.erase("receivedUnitItems");CHECK(!parseInbound(jsonText(bad),restored,receipts,error));
+    bad=doc;bad.objectValue.erase("receivedUnitItems");
+    bad.objectValue["receivedItems"].arrayValue.push_back(bad.objectValue["receivedItems"].arrayValue[0]);
+    CHECK(!parseInbound(jsonText(bad),restored,receipts,error));
+    for(const auto& row:APIndividualCatalog::Entries){
+        bool knownFaction=false;
+        for(const auto& existing:APFreeUpgradeRegistry::Routes)
+            if(existing.general==row.general && std::string(existing.playerTemplate)==APIndividualUnits::side(row.general))knownFaction=true;
+        CHECK(knownFaction);
+        state.m_startingGenerals={row.general};state.m_slotData.selected={row.general};
+        player.pt.name=AsciiString(APIndividualUnits::side(row.general));
+        state.m_receivedUnitItems.clear();state.m_unlockedUnits.insert(AsciiString(row.engine));
+        CHECK(!state.isUnitUnlocked(AsciiString(row.engine)));
+        ThingTemplate unit{AsciiString(row.engine)};Player enemy;
+        CHECK(state.isIndividualUnitPurchaseBlocked(&player,&unit));
+        CHECK(!state.isIndividualUnitPurchaseBlocked(&enemy,&unit));
+        CHECK(!state.isIndividualUnitPurchaseBlocked(&player,nullptr));
+        state.m_receivedUnitItems.insert(AsciiString(state.m_unitPolicy.shared()?APSharedCatalog::permission(row.key):row.key));CHECK(state.isUnitUnlocked(AsciiString(row.engine)));
+        CHECK(!state.isIndividualUnitPurchaseBlocked(&player,&unit));
+        state.m_slotData.seed=AsciiString("wrong");CHECK(!state.isUnitUnlocked(AsciiString(row.engine)));
+        state.m_slotData.seed=state.m_progressSeedId;
+    }
+    state.m_unitPolicy=APIndividualUnits::Policy();ThingTemplate retail{AsciiString("Tank_ChinaTankEmperor")};
+    CHECK(!state.isIndividualUnitPurchaseBlocked(&player,&retail));
+    std::cout<<"Actual unit permission method, receipt parser, atomic save/reload/replay and failure controls passed.\n";
+    return 0;
+}
+int main(int argc,char** argv){try{return argc==4?run(argv[1],argv[2],argv[3]):2;}catch(...){std::cerr<<"Unit fixture exception\n";return 2;}}

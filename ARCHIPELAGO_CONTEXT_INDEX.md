@@ -2,7 +2,9 @@
 
 **Purpose**: First-stop handoff document for the Generals Archipelago project.
 
-**Last updated**: May 4, 2026
+**Original index updated May 4, 2026.**
+
+The [completed comprehensive review](Docs/Archipelago/Planning/GeneralsAP-Comprehensive-Review-Findings.md) records the two played seeds, verified defects, feature coverage, evidence gaps and repair order. The [review goal and plan](Docs/Archipelago/Planning/GeneralsAP-Implemented-Project-Review.md) defines its scope.
 
 ---
 

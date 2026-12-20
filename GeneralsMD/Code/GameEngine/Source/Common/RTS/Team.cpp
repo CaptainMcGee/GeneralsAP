@@ -233,7 +233,7 @@ void TeamFactory::initFromSides(SidesList *sides)
 }
 
 // ------------------------------------------------------------------------
-void TeamFactory::initTeam(const AsciiString& name, const AsciiString& owner, Bool isSingleton, Dict *d)
+void TeamFactory::initTeam(const AsciiString& name, const AsciiString& owner, Bool isSingleton, Dict *d, Bool createSingleton)
 {
 	DEBUG_ASSERTCRASH(findTeamPrototype(name)==nullptr,("team already exists"));
 	Player *pOwner = ThePlayerList->findPlayerWithNameKey(NAMEKEY(owner));
@@ -241,7 +241,7 @@ void TeamFactory::initTeam(const AsciiString& name, const AsciiString& owner, Bo
 	if (!pOwner)
 		pOwner = ThePlayerList->getNeutralPlayer();
 	/*TeamPrototype *tp =*/ newInstance(TeamPrototype)(this, name, pOwner, isSingleton, d, ++m_uniqueTeamPrototypeID);
-	if (isSingleton) {
+	if (isSingleton && createSingleton) {
 		// Create the singleton team.
 		createInactiveTeam(name);
 	}
@@ -452,6 +452,8 @@ void TeamFactory::xfer( Xfer *xfer )
 	if( prototypeCount != m_prototypes.size() )
 	{
 
+		DEBUG_LOG(( "TeamFactory::xfer - Saved prototype count %u differs from prepared count %u",
+			(unsigned)prototypeCount, (unsigned)m_prototypes.size() ));
 		DEBUG_CRASH(( "TeamFactory::xfer - Prototype count mismatch '%d should be '%d'",
 									prototypeCount, m_prototypes.size() ));
 		throw SC_INVALID_DATA;
@@ -1266,6 +1268,11 @@ void TeamPrototype::xfer( Xfer *xfer )
 			// created with exactly the same team IDs they had before
 			//
 			teamInstance = TheTeamFactory->findTeamByID( teamID );
+			if ( teamInstance && teamInstance->getPrototype() != this )
+			{
+				DEBUG_LOG(("TeamPrototype::xfer - Saved team %u belongs to a different prepared prototype", (unsigned)teamID));
+				throw SC_INVALID_DATA;
+			}
 			if( teamInstance == nullptr )
 			{
 

@@ -1,0 +1,556 @@
+// Actual production save/load, root dispatch and reward methods; inert services.
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+using Bool=bool;using Int=int;using UnsignedInt=unsigned;using Real=float;
+#define DEBUG_LOG(...) ((void)0)
+struct AsciiString:std::string {
+    using std::string::string;
+    const char* str() const{return c_str();}
+    bool isEmpty() const{return empty();} bool isNotEmpty() const{return !empty();}
+};
+/* JSON_HELPERS */
+struct Money {int deposits=0,balance=1000;void deposit(int){++deposits;}unsigned countMoney()const{return balance;}};
+struct ThingTemplate;
+struct PlayerTemplate{AsciiString name="FactionAmericaAirForceGeneral";const AsciiString& getName()const{return name;}};
+struct Handicap{enum{BUILDCOST};Real value=1;Real getHandicap(int,const void*)const{return value;}};
+struct Player {Money money;PlayerTemplate pt;Handicap handicap;Real costChange=0,kindCost=1;
+    bool m_radarDisabled=false;int m_radarCount=1,m_disableProofRadarCount=0;Bool hasRadar()const;
+    Money* getMoney(){return &money;}const PlayerTemplate* getPlayerTemplate()const{return &pt;}
+    const Money* getMoney()const{return &money;}Bool canAffordBuild(const ThingTemplate*)const;
+    const Handicap* getHandicap()const{return &handicap;}Real getProductionCostChangePercent(const AsciiString&)const{return costChange;}
+    Real getProductionCostChangeBasedOnKindOf(Int)const{return kindCost;}
+} local,enemy;
+struct Players {Player* getLocalPlayer(){return &local;}} players,*ThePlayerList=&players;
+constexpr int GAME_SINGLE_PLAYER=1;
+constexpr int LOGICFRAMES_PER_SECOND=30;
+enum {KINDOF_STRUCTURE,KINDOF_BRIDGE,KINDOF_LANDMARK_BRIDGE,KINDOF_BRIDGE_TOWER,KINDOF_REBUILD_HOLE,
+    KINDOF_INFANTRY,KINDOF_VEHICLE,KINDOF_AIRCRAFT,KINDOF_DOZER,KINDOF_HARVESTER,KINDOF_MONEY_HACKER};
+enum{SPECIAL_INFANTRY_CAPTURE_BUILDING,SPECIAL_BLACKLOTUS_CAPTURE_BUILDING,SPECIAL_MISSILE_DEFENDER_LASER_GUIDED_MISSILES};
+struct Logic{int mode=GAME_SINGLE_PLAYER;unsigned frame=0;bool paused=false,loading=false;
+    int getGameMode(){return mode;}unsigned getFrame(){return frame;}
+    bool isGamePaused(){return paused;}bool isLoadingMap(){return loading;}bool isLoadingSave(){return loading;}
+}logic,*TheGameLogic=&logic;
+class Object;
+struct ThingTemplate;
+class ArchipelagoState {
+public:
+    AsciiString m_progressSeedId,m_progressSlotName,m_savedProgressSeedId,m_savedProgressSlotName;
+    AsciiString m_saveFilePath,m_bridgeOutboundFilePath,m_promotionMode="shuffled_optional",m_upgradeMode="free-v3",m_lastImportedSessionNonce="synthetic";
+    std::set<AsciiString> m_unlockedUnits,m_unlockedBuildings,m_unlockedGroupIds,m_completedChecks,
+        m_receivedVictoryMedals,m_receivedPromotions,m_receivedUpgrades;
+    APMoneyPolicy::Policy m_moneyPolicy;
+    std::set<int> m_receivedMoneySequences;
+    APIndividualUnits::Policy m_unitPolicy;
+    APMissionEntry::Policy m_missionEntryPolicy;std::set<AsciiString> m_receivedMissionEntries;
+    APReinforcements::Policy m_reinforcementPolicy;APReinforcements::State m_receivedReinforcements;
+    std::set<AsciiString> m_receivedUnitItems;
+    APWorkRewards::Policy m_workPolicy;
+    std::set<int> m_receivedProductionSequences,m_receivedRepairSequences;
+    APUnitSupport::Policy m_supportPolicy;std::set<int> m_receivedUnitSupport[4];
+    APSequentialTraps::Policy m_trapPolicy;APSequentialTraps::State m_traps;
+    unsigned m_trapLastFrame=0,m_trapPendingFrames=0;
+    std::set<Int> m_unlockedGenerals{0,3,6},m_startingGenerals{0,3,6},m_completedLocations,m_sessionOptionStarterGenerals{0,3,6};
+    const std::set<Int>& getRewardGenerals()const{return m_missionEntryPolicy.enabled()?m_unlockedGenerals:m_startingGenerals;}
+    std::string m_capturedBuildingStateJson="[]",m_supplyPileStateJson="[]";
+    Int m_startingCashBonus=0,m_lastAppliedReceivedItemSequence=-1,m_localFallbackConsumedCount=0;
+    Real m_productionMultiplier=1;
+    Bool m_disableZoomLimit=false,m_appliedMissionStartOptions=false,m_persistenceBlocked=false,
+        m_persistenceDirty=false,m_deferPersistence=false,m_slotDataReferencePresent=true,m_pendingMissionStartOptions=false;
+    UnsignedInt m_localFallbackUnlockSeed=0,m_missionStartCashTarget=0,m_missionStartOptionsEarliestFrame=0,m_missionStartOptionsLatestFrame=0,m_lastImportedBridgeHash=0;
+    bool verified=true;int caches=0,fallbacks=0;
+    struct Slot {std::set<AsciiString> keys;APWorkRewards::Policy work;APUnitSupport::Policy support;APSequentialTraps::Policy traps;AsciiString seed,slot;
+        bool isSelectedRuntimeKey(const AsciiString& key)const{return keys.count(key)!=0;}
+        bool isLoaded()const{return true;}const APWorkRewards::Policy& getWorkPolicy()const{return work;}
+        const APUnitSupport::Policy& getSupportPolicy()const{return support;}
+        const APSequentialTraps::Policy& getTrapPolicy()const{return traps;}
+        const AsciiString& getSeedId()const{return seed;}const AsciiString& getSlotName()const{return slot;}
+        bool isSelectedStarterGeneral(int g)const{return g==0||g==3||g==6;}
+    }m_slotData;
+    bool m_slotDataLoadFailed=false;
+    Real getProductionMultiplier()const;Bool workRewardsReady(const Player*)const;
+    Real getBuildingRepairMultiplier(const Object*,const Object*)const;
+    Bool supportRewardsReady(const Player*)const;Int getUnitDiscountPercent(const Player*,const ThingTemplate*)const;
+    UnsignedInt getCapturePreparationFrames(const Object*,Int,UnsignedInt)const;
+    Bool trapsReady(const Player*)const;Bool isRadarInterferenceActive(const Player*)const;
+    Bool shouldAdvanceProduction(const Player*)const;void updateSequentialTraps();
+    bool hasVerifiedSlotData()const{return verified;}
+    AsciiString getRuntimeSpawnSource()const{return "slot_data";}
+    void syncUnlockedGroupsFromCurrentState(){++caches;}void refreshUnlockedTemplateCachesFromGroups(){++caches;}
+    struct UnlockItemOutcome{int cashAward=0,result=0;AsciiString groupId;};
+    UnlockItemOutcome replayConfiguredCheckReward(const AsciiString&,const AsciiString&,bool){++fallbacks;return {};}
+    UnlockItemOutcome applyConfiguredCheckReward(const AsciiString&,const AsciiString&,bool){++fallbacks;return {};}
+    UnlockItemOutcome consumeLocalFallbackUnlockItem(const AsciiString&,bool){++fallbacks;return {};}
+    Bool markRuntimeCheckComplete(const AsciiString&,const AsciiString&);
+    Bool grantCheckForKill(const AsciiString&,const AsciiString&,Bool);
+    Bool saveToFile(Bool explicitReset=false);void loadFromFile();void exportBridgeState()const;
+} state,*TheArchipelagoState=&state;
+struct ThingTemplate{AsciiString name="Tank_ChinaInfantryRedguard";std::set<int> kinds;Int m_kindof=0,cost=1000;
+    const AsciiString& getName()const{return name;}bool isKindOf(int k)const{return kinds.count(k)!=0;}
+    Int getBuildCost()const{return cost;}Int calcCostToBuild(const Player*)const;Int calcPurchaseCostToBuild(const Player*)const;
+    Int calcTimeToBuild(const Player*)const{return 100;}
+};
+using Template=ThingTemplate;
+class Object {
+public:
+    struct Body {float health=0;float getMaxHealth()const{return 1000;}void internalChangeHealth(float v){health+=v;}}body;
+    float construction=0;float getConstructionPercent()const{return construction;}void setConstructionPercent(float p){construction=p;}
+    Body* getBodyModule(){return &body;}
+    AsciiString checkId;Template tmpl;Player* owner=&enemy;
+    const AsciiString& getArchipelagoCheckId()const{return checkId;}
+    const Template* getTemplate()const{return &tmpl;}
+    Player* getControllingPlayer()const{return owner;}
+    std::set<int> kinds;bool isKindOf(int k)const{return kinds.count(k)!=0;}
+    void scoreTheKill(const Object*);
+};
+class UnlockableCheckSpawner {
+public:
+    Bool m_enabled=true,m_currentMapUsesSlotData=true,m_repeatLocalRewardsForCompletedChecks=true;
+    std::vector<AsciiString> m_currentMapAllCheckIds;std::set<AsciiString> m_unlockedCheckIds;
+    std::set<const Object*> registered;
+    bool isSpawnedUnit(const Object* o)const{return registered.count(o)!=0;}
+    AsciiString getAssignedRewardGroupIdForCheck(const AsciiString&){return "";}
+    void onArchipelagoCheckKilled(const Object*,Bool);
+} spawner,*TheUnlockableCheckSpawner=&spawner;
+/* METHODS */
+/* WORK_METHODS */
+/* SUPPORT_METHODS */
+/* TRAP_METHODS */
+/* UNIT_COST */
+/* CAN_AFFORD */
+/* HAS_RADAR */
+using BodyModuleInterface=Object::Body;
+#define INT_TO_REAL(x) (float(x))
+/* PRODUCTION_STEP */
+/* CONSTRUCTION_STEP */
+/* REPAIR_HEALTH */
+/* ROOT_DISPATCH */
+/* ROOT_REWARD */
+int checks=0;
+void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);++checks;}
+std::string bytes(const std::filesystem::path& path){std::ifstream f(path,std::ios::binary);std::ostringstream s;s<<f.rdbuf();return s.str();}
+void preserveFile(const std::filesystem::path& from,const std::filesystem::path& to){std::filesystem::copy_file(from,to,std::filesystem::copy_options::none);}
+
+int main(int argc,char** argv){try{
+    if(argc==4&&std::string(argv[1])=="--entry-save"){
+        using namespace ArchipelagoProgress;JsonValue packet;std::vector<Receipt> receipts;std::string error;
+        check(parseInbound(bytes(argv[2]),packet,receipts,error),error.c_str());
+        std::filesystem::path out=argv[3];std::filesystem::create_directory(out);
+        state.m_progressSeedId=stringField(packet,"seedId").c_str();state.m_progressSlotName=stringField(packet,"slotName").c_str();
+        check(APMissionEntry::read(packet,state.m_missionEntryPolicy,error),error.c_str());
+        check(APMissionEntry::readEntries(packet,state.m_missionEntryPolicy,state.m_receivedMissionEntries,error),error.c_str());
+        intSet(packet,"unlockedGenerals",state.m_unlockedGenerals);intSet(packet,"startingGenerals",state.m_startingGenerals);state.m_sessionOptionStarterGenerals=state.m_startingGenerals;
+        state.m_promotionMode="earned";state.m_upgradeMode="legacy";for(const auto& r:receipts)state.m_lastAppliedReceivedItemSequence=r.sequence;
+        state.m_saveFilePath=(out/"Progress.json").string().c_str();state.m_bridgeOutboundFilePath=(out/"Bridge-Outbound.json").string().c_str();
+        check(state.saveToFile(),"Actual entry save failed");auto committed=bytes(state.m_saveFilePath.str());
+        JsonValue saved;check(JsonParser(committed).parse(saved,error)&&intField(saved,"version")==12,"Entry save version not 12");
+        auto entries=state.m_receivedMissionEntries;auto generals=state.m_unlockedGenerals;
+        state.m_receivedMissionEntries.clear();state.m_unlockedGenerals.clear();state.m_missionEntryPolicy=APMissionEntry::Policy();state.loadFromFile();
+        check(!state.m_persistenceBlocked&&state.m_receivedMissionEntries==entries&&state.m_unlockedGenerals==generals,"Actual reload changed entry ownership");
+        state.exportBridgeState();check(bytes(state.m_bridgeOutboundFilePath.str()).find("completedChecks")!=std::string::npos&&state.m_completedChecks.empty(),"Entry receipt awarded checks");
+        JsonValue outbound;std::set<AsciiString> reflected;check(JsonParser(bytes(state.m_bridgeOutboundFilePath.str())).parse(outbound,error)
+            &&APMissionEntry::readEntries(outbound,state.m_missionEntryPolicy,reflected,error)&&reflected==entries,"Outbound lost entry ownership reflection");
+        auto wrong=saved;wrong.objectValue["missionEntryPolicy"].objectValue["enabledGenerals"].arrayValue.pop_back();
+        check(validateProgress(wrong,true,error),"Policy substitution control was not independently valid");
+        check(!commitSave(state.m_saveFilePath.str(),jsonText(wrong),error)&&bytes(state.m_saveFilePath.str())==committed,"Policy substitution changed save");
+        wrong=saved;wrong.objectValue["unlockedGenerals"]=*saved.get("startingGenerals");
+        check(!commitSave(state.m_saveFilePath.str(),jsonText(wrong),error)&&bytes(state.m_saveFilePath.str())==committed,"General rollback changed save");
+        wrong=saved;wrong.objectValue["receivedMissionEntries"].arrayValue.erase(wrong.objectValue["receivedMissionEntries"].arrayValue.begin());
+        check(validateProgress(wrong,true,error),"Entry rollback control was not independently valid");
+        check(!commitSave(state.m_saveFilePath.str(),jsonText(wrong),error)&&bytes(state.m_saveFilePath.str())==committed,"Entry rollback changed save");
+        state.m_saveFilePath=(out/"missing/Progress.json").string().c_str();check(!state.saveToFile()&&state.m_persistenceDirty,"Failed entry write was admitted");
+        state.m_saveFilePath=(out/"Progress.json").string().c_str();check(state.saveToFile()&&!state.m_persistenceDirty,"Entry save retry failed");
+        std::cout<<"PASS "<<checks<<" actual entry save/reload assertions\n";return 0;
+    }
+    if(argc==4&&std::string(argv[1])=="--trap-save"){
+        using namespace ArchipelagoProgress;
+        JsonValue packet,slot;std::vector<Receipt> records;std::string error;
+        check(parseInbound(bytes(argv[2]),packet,records,error),error.c_str());
+        check(JsonParser(bytes(std::filesystem::path(argv[2]).parent_path()/"trap-slot.json")).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),error.c_str());
+        std::filesystem::path out=argv[3];std::filesystem::create_directory(out);
+        state.m_progressSeedId=stringField(packet,"seedId").c_str();state.m_progressSlotName=stringField(packet,"slotName").c_str();
+        check(APSequentialTraps::read(packet,state.m_trapPolicy,error),error.c_str());
+        for(int slow=10;slow<=25;++slow){int ticks=0;for(unsigned f=0;f<100;++f)ticks+=APSequentialTraps::workFrame(f,slow);check(ticks==100-slow,"Bounded work frame rate mismatch");}
+        JsonValue vectors;check(JsonParser(bytes(std::filesystem::path(argv[2]).parent_path()/"trap-delay-vectors.json")).parse(vectors,error),error.c_str());
+        for(const auto& v:vectors.arrayValue)check(APSequentialTraps::delay(state.m_trapPolicy,stringField(v,"seed"),stringField(v,"slot"),intField(v,"sequence"),APSequentialTraps::index(stringField(v,"kind")))==intField(v,"delay"),"Python/native trap delay differs");
+        state.m_slotData.traps=state.m_trapPolicy;state.m_slotData.seed=state.m_progressSeedId;state.m_slotData.slot=state.m_progressSlotName;
+        state.m_saveFilePath=(out/"Progress.json").string().c_str();
+        int grants=0;
+        auto apply=[&](){return applyReceipts(records,state.m_lastAppliedReceivedItemSequence,
+            [](const std::string&){return false;},[](const std::string&){return false;},[](const std::string&){return false;},
+            [](const Receipt&){return false;},[](const std::string&){return false;},[](const Receipt&){return false;},[](const Receipt&){return false;},
+            [&](const Receipt& r){++grants;return APSequentialTraps::receive(state.m_trapPolicy,state.m_traps,state.m_progressSeedId.str(),state.m_progressSlotName.str(),r.sequence,r.groupId);},error);};
+        check(apply()&&grants==3&&state.m_traps.size()==3,"Trap receipts lost");
+        check(state.saveToFile(),"Actual trap save failed");const auto accepted=bytes(state.m_saveFilePath.str());
+        check(apply()&&grants==3&&bytes(state.m_saveFilePath.str())==accepted,"Replay duplicated trap");
+        auto chosen=state.m_traps[0].delay;
+        for(int i=0;i<chosen/30;i++){for(int f=0;f<30;f++){++logic.frame;state.updateSequentialTraps();}}
+        check(APSequentialTraps::active(state.m_traps)==0,"First trap never became active");
+        check(state.m_traps[1].wait==state.m_traps[1].delay,"Waiting traps advanced together");
+        int work=0,queueFrames=0;Object builder,building;builder.owner=&local;building.owner=&local;
+        for(int f=0;f<100;f++){logic.frame=f;work+=state.shouldAdvanceProduction(&local);productionStep(&local,queueFrames);constructionStep(&builder,&building);}
+        check(work==75,"Production slowdown does not match policy");
+        check(queueFrames==75&&building.construction==75&&building.body.health==750,"Actual queue/build work tick mismatch");
+        check(state.shouldAdvanceProduction(&enemy)&&local.hasRadar(),"Trap leaked to enemy or other effect");
+        auto activeBytes=bytes(state.m_saveFilePath.str());state.m_traps.clear();state.loadFromFile();
+        check(APSequentialTraps::active(state.m_traps)==0&&state.m_traps[0].delay==chosen,"Reload rerolled/lost active trap");
+        check(apply()&&grants==3,"Reload replay repeated trap");
+        logic.frame=1000;state.updateSequentialTraps();auto left=state.m_traps[0].left;
+        logic.paused=true;for(int f=0;f<90;f++){++logic.frame;state.updateSequentialTraps();}
+        check(state.m_traps[0].left==left,"Pause advanced trap");logic.paused=false;
+        logic.loading=true;for(int f=0;f<90;f++){++logic.frame;state.updateSequentialTraps();}
+        check(state.m_traps[0].left==left,"Load advanced trap");logic.loading=false;
+        logic.mode=0;for(int f=0;f<90;f++){++logic.frame;state.updateSequentialTraps();}
+        check(state.m_traps[0].left==left,"Menu advanced trap");logic.mode=GAME_SINGLE_PLAYER;
+        auto goodPath=state.m_saveFilePath;state.m_saveFilePath=(out/"missing/Progress.json").string().c_str();
+        check(!state.saveToFile()&&state.m_persistenceDirty,"Failed trap write accepted");
+        check(state.shouldAdvanceProduction(&local),"Uncommitted trap applied");
+        check(bytes(goodPath.str())==activeBytes,"Failed trap write changed committed file");
+        state.m_saveFilePath=goodPath;check(state.saveToFile(),"Trap write retry failed");
+        for(int i=0;i<left/30;i++)for(int f=0;f<30;f++){++logic.frame;state.updateSequentialTraps();}
+        check(state.m_traps[0].phase==2&&APSequentialTraps::active(state.m_traps)==-1,"First trap did not finish alone");
+        auto secondDelay=state.m_traps[1].delay;
+        for(int i=0;i<secondDelay/30;i++)for(int f=0;f<30;f++){++logic.frame;state.updateSequentialTraps();}
+        check(APSequentialTraps::active(state.m_traps)==1&&!local.hasRadar()&&enemy.hasRadar(),"Radar effect missing or leaked");
+        local.m_radarDisabled=true;
+        const int duration=state.m_trapPolicy.duration*30;
+        for(int i=0;i<duration;i++){++logic.frame;state.updateSequentialTraps();}
+        check(state.m_traps[1].phase==2&&!local.hasRadar(),"Trap expiry removed native radar restriction");
+        local.m_radarDisabled=false;check(local.hasRadar(),"Trap expiry failed to restore normal radar query");
+        auto finalBytes=bytes(state.m_saveFilePath.str());
+        check(!commitSave(state.m_saveFilePath.str(),accepted,error)&&bytes(state.m_saveFilePath.str())==finalBytes,"Older trap history rewound ledger");
+        JsonValue bad;const auto committed=bytes(state.m_saveFilePath.str());check(JsonParser(committed).parse(bad,error),error.c_str());
+        bad.objectValue["trapState"].arrayValue[2].objectValue["sequence"].numberValue=records[0].sequence;
+        JsonValue staged;check(!stageSave(jsonText(bad),Identity(),staged,error),"Duplicate trap timing admitted");
+        check(!stageSave(committed.substr(0,committed.size()/2),Identity(),staged,error),"Truncated trap save admitted");
+        WriteHooks fail;fail.replace=[](const char*,const char*){return false;};
+        check(!commitSave(goodPath.str(),committed,error,false,fail)&&bytes(goodPath.str())==committed,"Failed replace damaged trap progress");
+        state.loadFromFile();check(state.m_traps[0].phase==2&&state.m_traps[1].phase==2,"Reload resurrected consumed traps");
+        auto boundPolicy=state.m_trapPolicy.id;
+        check(JsonParser(committed).parse(bad,error),error.c_str());
+        bad.objectValue["trapPolicy"].objectValue["durationSeconds"].numberValue=45;
+        bad.objectValue["trapPolicy"].objectValue["id"].stringValue="sequential-traps-v1:5:15:45:25:production_delay,radar_interference";
+        check(!commitSave(goodPath.str(),jsonText(bad),error)&&bytes(goodPath.str())==committed,"Trap policy replaced");
+        const auto changedPath=out/"ChangedPolicy.json";{std::ofstream f(changedPath);f<<jsonText(bad);}
+        state.m_saveFilePath=changedPath.string().c_str();state.loadFromFile();
+        check(state.m_persistenceBlocked&&state.m_trapPolicy.id==boundPolicy&&state.m_traps[0].phase==2,"Changed policy erased live traps");
+        state.m_saveFilePath=goodPath;state.loadFromFile();check(!state.m_persistenceBlocked,"Correct trap policy did not recover");
+        const auto corruptPath=out/"Corrupt.json";{std::ofstream f(corruptPath);f<<"{\"version\":10,";}
+        state.m_saveFilePath=corruptPath.string().c_str();state.loadFromFile();
+        check(state.m_persistenceBlocked&&state.m_traps[0].phase==2,"Corrupt trap save erased consumed state");
+        state.m_saveFilePath=goodPath;state.loadFromFile();check(!state.m_persistenceBlocked,"Corrupt-read recovery failed");
+        auto seq=state.m_traps.back().sequence;auto count=state.m_traps.size();
+        check(!APSequentialTraps::receive(state.m_trapPolicy,state.m_traps,state.m_progressSeedId.str(),state.m_progressSlotName.str(),seq,"unknown")&&state.m_traps.size()==count,"Unknown trap mutated queue");
+        check(APSequentialTraps::receive(state.m_trapPolicy,state.m_traps,state.m_progressSeedId.str(),state.m_progressSlotName.str(),seq,"production_delay")&&state.m_traps.size()==count,"Duplicate receipt rerolled queue");
+        for(const char* key:{"wait","left","phase","delay"}){
+            check(JsonParser(committed).parse(bad,error),error.c_str());bad.objectValue["trapState"].arrayValue[0].objectValue[key].numberValue=999999;
+            check(!stageSave(jsonText(bad),Identity(),staged,error),"Invalid trap timing accepted");
+        }
+        check(JsonParser(committed).parse(bad,error),error.c_str());bad.objectValue["trapState"].arrayValue.pop_back();
+        check(!commitSave(goodPath.str(),jsonText(bad),error)&&bytes(goodPath.str())==committed,"Pending trap deleted");
+        check(JsonParser(committed).parse(bad,error),error.c_str());bad.objectValue["lastAppliedReceivedItemSequence"].numberValue=0;
+        check(!stageSave(jsonText(bad),Identity(),staged,error),"Trap exceeds saved cursor");
+        WriteHooks failWrite;failWrite.write=[](HANDLE,const std::string&){return false;};
+        check(!commitSave(goodPath.str(),committed,error,false,failWrite)&&bytes(goodPath.str())==committed,"Interrupted write damaged trap progress");
+        local.pt.name="FactionAmericaLaserGeneral";check(!state.trapsReady(&local),"Trap applied through wrong general");local.pt.name="FactionAmericaAirForceGeneral";
+        JsonValue combo;std::vector<Receipt> mixed;
+        check(parseInbound(bytes(std::filesystem::path(argv[2]).parent_path()/"trap-combined-inbound.json"),combo,mixed,error)&&mixed.size()==10,"Combined trap/reward packet rejected");
+        ArchipelagoState joined;joined.m_progressSeedId=stringField(combo,"seedId").c_str();joined.m_progressSlotName=stringField(combo,"slotName").c_str();
+        joined.m_saveFilePath=(out/"Combined.json").string().c_str();
+        check(APSequentialTraps::read(combo,joined.m_trapPolicy,error)&&APMoneyPolicy::read(combo,joined.m_moneyPolicy,error)
+            &&APIndividualUnits::read(combo,joined.m_unitPolicy,error)&&APWorkRewards::read(combo,joined.m_workPolicy,error)
+            &&APUnitSupport::read(combo,joined.m_supportPolicy,error),"Combined reward policies failed");
+        check(applyReceipts(mixed,joined.m_lastAppliedReceivedItemSequence,[](const std::string&){return false;},[](const std::string&){return false;},[](const std::string&){return false;},
+            [&](const Receipt& r){joined.m_receivedMoneySequences.insert(r.sequence);return true;},
+            [&](const std::string& k){joined.m_receivedUnitItems.insert(AsciiString(k.c_str()));return true;},
+            [&](const Receipt& r){(r.groupId=="production"?joined.m_receivedProductionSequences:joined.m_receivedRepairSequences).insert(r.sequence);return true;},
+            [&](const Receipt& r){joined.m_receivedUnitSupport[APUnitSupport::index(r.groupId)].insert(r.sequence);return true;},
+            [&](const Receipt& r){return APSequentialTraps::receive(joined.m_trapPolicy,joined.m_traps,joined.m_progressSeedId.str(),joined.m_progressSlotName.str(),r.sequence,r.groupId);},error),"Combined reward receipt application failed");
+        check(joined.saveToFile(),"Actual combined trap/reward save failed");
+        joined.m_receivedUnitItems.clear();joined.m_traps.clear();joined.m_receivedUnitSupport[3].clear();joined.loadFromFile();
+        check(joined.m_traps.size()==2&&joined.m_receivedUnitItems.size()==1&&joined.m_receivedUnitSupport[3].size()==1,"Combined reload lost trap/reward ownership");
+        check(JsonParser(bytes(joined.m_saveFilePath.str())).parse(bad,error),error.c_str());
+        bad.objectValue["receivedUnitSupport"].objectValue["capture"].arrayValue[0].numberValue=8;
+        check(!stageSave(jsonText(bad),Identity(),staged,error),"Trap/reward receipt collision accepted");
+        std::cout<<"PASS "<<checks<<" actual trap receipt/save/replay/timing/effect assertions; synthetic only\n";return 0;
+    }
+    if(argc==4&&std::string(argv[1])=="--support-save"){
+        using namespace ArchipelagoProgress;
+        JsonValue inbound,slot;std::vector<Receipt> receipts;std::string error;
+        check(parseInbound(bytes(argv[2]),inbound,receipts,error),error.c_str());
+        auto slotPath=std::filesystem::path(argv[2]).parent_path()/"support-slot.json";
+        check(JsonParser(bytes(slotPath)).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),error.c_str());
+        const std::filesystem::path out=argv[3];std::filesystem::create_directory(out);
+        state.m_progressSeedId=stringField(inbound,"seedId").c_str();state.m_progressSlotName=stringField(inbound,"slotName").c_str();
+        state.m_promotionMode=stringField(inbound,"promotionMode").c_str();state.m_upgradeMode=stringField(inbound,"upgradeMode").c_str();
+        state.m_saveFilePath=(out/"Support.json").string().c_str();state.m_bridgeOutboundFilePath=(out/"Outbound.json").string().c_str();
+        check(APUnitSupport::read(inbound,state.m_supportPolicy,error),error.c_str());
+        state.m_slotData.support=state.m_supportPolicy;state.m_slotData.seed=state.m_progressSeedId;state.m_slotData.slot=state.m_progressSlotName;
+        int grants=0;auto apply=[&](){return applyReceipts(receipts,state.m_lastAppliedReceivedItemSequence,
+            [](const std::string&){return false;},[](const std::string&){return false;},[](const std::string&){return false;},
+            [](const Receipt&){return false;},[](const std::string&){return false;},[](const Receipt&){return false;},
+            [&](const Receipt& r){++grants;state.m_receivedUnitSupport[APUnitSupport::index(r.groupId)].insert(r.sequence);return true;},error);};
+        check(apply()&&grants==20,"Support receipts missing");
+        ThingTemplate unit;unit.kinds={KINDOF_INFANTRY};state.m_persistenceDirty=true;
+        check(unit.calcPurchaseCostToBuild(&local)==1000,"Uncommitted discount applied");check(state.saveToFile(),"Actual support save failed");
+        for(int kind:{KINDOF_INFANTRY,KINDOF_VEHICLE,KINDOF_AIRCRAFT}){unit.kinds={kind};check(unit.calcPurchaseCostToBuild(&local)==900,"Category discount missing");check(unit.calcCostToBuild(&local)==1000,"Native valuation changed");check(unit.calcPurchaseCostToBuild(&enemy)==1000,"Enemy discount leaked");}
+        local.money.balance=899;check(!local.canAffordBuild(&unit),"Unaffordable discounted order admitted");local.money.balance=900;check(local.canAffordBuild(&unit),"Affordable discounted order refused");
+        enemy.money.balance=900;check(!enemy.canAffordBuild(&unit),"Enemy got discounted affordability");local.money.balance=1000;enemy.money.balance=1000;
+        unit.kinds={KINDOF_AIRCRAFT,KINDOF_VEHICLE};check(unit.calcPurchaseCostToBuild(&local)==900,"Aircraft discounted twice");
+        auto infantryOwned=state.m_receivedUnitSupport[0],vehicleOwned=state.m_receivedUnitSupport[1];
+        state.m_receivedUnitSupport[0]={0};state.m_receivedUnitSupport[1].clear();
+        unit.kinds={KINDOF_INFANTRY};check(unit.calcPurchaseCostToBuild(&local)==950,"Infantry discount used another category");
+        unit.kinds={KINDOF_VEHICLE};check(unit.calcPurchaseCostToBuild(&local)==1000,"Vehicle discount used another category");
+        unit.kinds={KINDOF_AIRCRAFT,KINDOF_VEHICLE};check(unit.calcPurchaseCostToBuild(&local)==900,"Aircraft category lost priority");
+        state.m_receivedUnitSupport[0]=infantryOwned;state.m_receivedUnitSupport[1]=vehicleOwned;
+        for(int excluded:{KINDOF_STRUCTURE,KINDOF_DOZER,KINDOF_HARVESTER,KINDOF_MONEY_HACKER}){unit.kinds={KINDOF_VEHICLE,excluded};check(unit.calcPurchaseCostToBuild(&local)==1000,"Excluded unit discounted");}
+        unit.kinds={KINDOF_INFANTRY};local.costChange=-.2f;local.kindCost=.75f;local.handicap.value=.5f;
+        check(unit.calcPurchaseCostToBuild(&local)==270&&unit.calcCostToBuild(&local)==300,"Native general/category/handicap price lost");local.costChange=0;local.kindCost=1;local.handicap.value=1;
+        unit.cost=333;check(unit.calcPurchaseCostToBuild(&local)==300,"Discount rounding exceeded bound");check(unit.calcPurchaseCostToBuild(nullptr)==0,"Null owner changed");
+        Object actor;actor.owner=&local;actor.kinds={KINDOF_INFANTRY};
+        check(state.getCapturePreparationFrames(&actor,SPECIAL_INFANTRY_CAPTURE_BUILDING,1000)==800,"Capture cap incorrect");
+        check(state.getCapturePreparationFrames(&actor,SPECIAL_INFANTRY_CAPTURE_BUILDING,7)==6,"Capture rounding exceeded cap");
+        for(int power:{SPECIAL_BLACKLOTUS_CAPTURE_BUILDING,SPECIAL_MISSILE_DEFENDER_LASER_GUIDED_MISSILES})check(state.getCapturePreparationFrames(&actor,power,1000)==1000,"Other ability altered");
+        actor.owner=&enemy;check(state.getCapturePreparationFrames(&actor,SPECIAL_INFANTRY_CAPTURE_BUILDING,1000)==1000,"Enemy capture buffed");actor.owner=&local;
+        actor.checkId="camp.root";check(state.getCapturePreparationFrames(&actor,SPECIAL_INFANTRY_CAPTURE_BUILDING,1000)==1000,"Camp capture buffed");actor.checkId.clear();
+        auto committed=bytes(state.m_saveFilePath.str());auto expected=state.m_receivedUnitSupport[3];
+        for(auto& ids:state.m_receivedUnitSupport)ids.clear();state.loadFromFile();
+        check(state.m_receivedUnitSupport[3]==expected&&unit.calcPurchaseCostToBuild(&local)==300,"Actual support reload lost benefit");
+        check(apply()&&grants==20&&bytes(state.m_saveFilePath.str())==committed,"Support replay changed state");
+        auto save=state.m_saveFilePath;state.m_saveFilePath=(out/"missing/Support.json").string().c_str();
+        check(!state.saveToFile()&&state.m_persistenceDirty&&unit.calcPurchaseCostToBuild(&local)==333,"Failed write activated discount");
+        check(bytes(save.str())==committed,"Failed write changed old support file");state.m_saveFilePath=save;check(state.saveToFile(),"Support retry failed");
+        JsonValue bad;check(JsonParser(committed).parse(bad,error),error.c_str());
+        bad.objectValue["unitSupportPolicy"].objectValue["capture"].objectValue["cap"].numberValue=25;
+        bad.objectValue["unitSupportPolicy"].objectValue["id"].stringValue="unit-support-v1:infantry_discount:1:5:10:vehicle_discount:1:5:10:aircraft_discount:1:5:10:capture:1:5:25";
+        check(!commitSave(save.str(),jsonText(bad),error)&&bytes(save.str())==committed,"Support policy replaced");
+        auto changedPolicy=out/"ChangedPolicy.json";{std::ofstream f(changedPolicy);f<<jsonText(bad);}
+        const auto originalPolicy=state.m_supportPolicy.id;state.m_saveFilePath=changedPolicy.string().c_str();state.loadFromFile();
+        check(state.m_persistenceBlocked&&state.m_supportPolicy.id==originalPolicy&&state.m_receivedUnitSupport[3]==expected,"Actual reader replaced bound support policy");
+        state.m_saveFilePath=save;state.loadFromFile();check(!state.m_persistenceBlocked&&unit.calcPurchaseCostToBuild(&local)==300,"Unchanged support policy could not recover");
+        WriteHooks fail;fail.replace=[](const char*,const char*){return false;};check(!commitSave(save.str(),committed,error,false,fail)&&bytes(save.str())==committed,"Support replacement damaged file");
+        check(JsonParser(committed).parse(bad,error),error.c_str());
+        bad.objectValue["receivedUnitSupport"].objectValue["capture"].arrayValue.push_back(bad.objectValue["receivedUnitSupport"].objectValue["vehicle_discount"].arrayValue[0]);
+        JsonValue untouched;check(!stageSave(jsonText(bad),Identity(),untouched,error),"Duplicate support receipt accepted");
+        check(JsonParser(committed).parse(bad,error),error.c_str());bad.objectValue["lastAppliedReceivedItemSequence"].numberValue=0;
+        check(!stageSave(jsonText(bad),Identity(),untouched,error),"Support receipt exceeds cursor");
+        local.pt.name="FactionAmericaLaserGeneral";check(unit.calcPurchaseCostToBuild(&local)==333,"Wrong general discounted");local.pt.name="FactionAmericaAirForceGeneral";
+        auto corrupt=out/"Corrupt.json";{std::ofstream f(corrupt);f<<"{\"version\":9,";}
+        state.m_saveFilePath=corrupt.string().c_str();state.loadFromFile();check(state.m_persistenceBlocked&&state.m_receivedUnitSupport[3]==expected&&unit.calcPurchaseCostToBuild(&local)==333,"Corrupt support reload changed ownership");
+        auto comboPath=std::filesystem::path(argv[2]).parent_path()/"combined-inbound.json";
+        if(std::filesystem::exists(comboPath)){
+            JsonValue packet;std::vector<Receipt> records;check(parseInbound(bytes(comboPath),packet,records,error)&&records.size()==8,"Combined support packet rejected");
+            ArchipelagoState combined;combined.m_progressSeedId=stringField(packet,"seedId").c_str();combined.m_progressSlotName=stringField(packet,"slotName").c_str();
+            combined.m_saveFilePath=(out/"Combined.json").string().c_str();
+            check(APUnitSupport::read(packet,combined.m_supportPolicy,error)&&APWorkRewards::read(packet,combined.m_workPolicy,error)
+                &&APMoneyPolicy::read(packet,combined.m_moneyPolicy,error)&&APIndividualUnits::read(packet,combined.m_unitPolicy,error),"Combined support identity failed");
+            auto applyCombo=[&](){return applyReceipts(records,combined.m_lastAppliedReceivedItemSequence,
+                [](const std::string&){return false;},[](const std::string&){return false;},[](const std::string&){return false;},
+                [&](const Receipt& r){combined.m_receivedMoneySequences.insert(r.sequence);return true;},
+                [&](const std::string& key){combined.m_receivedUnitItems.insert(AsciiString(key.c_str()));return true;},
+                [&](const Receipt& r){(r.groupId=="production"?combined.m_receivedProductionSequences:combined.m_receivedRepairSequences).insert(r.sequence);return true;},
+                [&](const Receipt& r){combined.m_receivedUnitSupport[APUnitSupport::index(r.groupId)].insert(r.sequence);return true;},error);};
+            check(applyCombo()&&combined.saveToFile(),"Combined support actual save failed");
+            combined.m_receivedMoneySequences.clear();combined.m_receivedUnitItems.clear();combined.m_receivedProductionSequences.clear();combined.m_receivedRepairSequences.clear();for(auto& ids:combined.m_receivedUnitSupport)ids.clear();
+            combined.loadFromFile();check(combined.m_receivedMoneySequences==std::set<int>{0}&&combined.m_receivedUnitItems.size()==1
+                &&combined.m_receivedProductionSequences==std::set<int>{1}&&combined.m_receivedRepairSequences==std::set<int>{3}
+                &&combined.m_lastAppliedReceivedItemSequence==7,"Combined support lost earlier reward identities");
+            for(int i=0;i<4;++i)check(combined.m_receivedUnitSupport[i]==std::set<int>{4+i},"Combined support sequence changed");
+            check(applyCombo()&&combined.m_receivedUnitSupport[3].size()==1,"Combined support replay duplicated receipt");
+        }
+        std::cout<<"PASS "<<checks<<" actual category price/capture/receipt/save/replay assertions; synthetic only\n";return 0;
+    }
+    if(argc==4&&std::string(argv[1])=="--work-save"){
+        using namespace ArchipelagoProgress;
+        JsonValue inbound;std::vector<Receipt> receipts;std::string error;
+        check(parseInbound(bytes(argv[2]),inbound,receipts,error),error.c_str());
+        JsonValue slot;auto slotPath=std::filesystem::path(argv[2]).parent_path()/"work-slot.json";
+        check(JsonParser(bytes(slotPath)).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),error.c_str());
+        const std::filesystem::path out=argv[3];std::filesystem::create_directory(out);
+        state.m_saveFilePath=(out/"WorkProgress.json").string().c_str();state.m_bridgeOutboundFilePath=(out/"WorkOutbound.json").string().c_str();
+        state.m_progressSeedId=stringField(inbound,"seedId").c_str();state.m_progressSlotName=stringField(inbound,"slotName").c_str();
+        state.m_promotionMode=stringField(inbound,"promotionMode").c_str();state.m_upgradeMode=stringField(inbound,"upgradeMode").c_str();
+        check(APWorkRewards::read(inbound,state.m_workPolicy,error),error.c_str());
+        state.m_slotData.work=state.m_workPolicy;state.m_slotData.seed=state.m_progressSeedId;state.m_slotData.slot=state.m_progressSlotName;
+        int grants=0;
+        auto apply=[&](){return applyReceipts(receipts,state.m_lastAppliedReceivedItemSequence,
+            [](const std::string&){return false;},[](const std::string&){return false;},[](const std::string&){return false;},
+            [](const Receipt&){return false;},[](const std::string&){return false;},[&](const Receipt& r){
+                ++grants;(r.groupId=="production"?state.m_receivedProductionSequences:state.m_receivedRepairSequences).insert(r.sequence);return true;},error);};
+        check(apply()&&grants==12,"Work receipts not applied");state.m_persistenceDirty=true;
+        check(state.getProductionMultiplier()==1,"Uncommitted production activated");
+        check(state.saveToFile(),"Actual work save failed");check(state.getProductionMultiplier()==2,"Production cap incorrect");
+        Object builder,building;builder.owner=&local;building.owner=&local;building.kinds.insert(KINDOF_STRUCTURE);
+        check(state.getBuildingRepairMultiplier(&builder,&building)==1.5f,"Repair cap incorrect");
+        check(std::abs(repairedHealth(&builder,&building,.01f,1000)-.5f)<.00001f,"Dozer repair health not scaled exactly once");
+        check(std::abs(repairedHealth(&builder,&building,.02f,1000)-1.0f)<.00001f,"Worker repair health not scaled exactly once");
+        building.owner=&enemy;check(state.getBuildingRepairMultiplier(&builder,&building)==1,"Enemy repair affected");building.owner=&local;
+        for(int kind:{KINDOF_BRIDGE,KINDOF_LANDMARK_BRIDGE,KINDOF_BRIDGE_TOWER,KINDOF_REBUILD_HOLE}){building.kinds.insert(kind);check(state.getBuildingRepairMultiplier(&builder,&building)==1,"Excluded structure affected");building.kinds.erase(kind);}
+        building.kinds.clear();check(state.getBuildingRepairMultiplier(&builder,&building)==1,"Vehicle repair affected");building.kinds.insert(KINDOF_STRUCTURE);
+        builder.owner=&enemy;check(state.getBuildingRepairMultiplier(&builder,&building)==1,"Enemy builder affected");builder.owner=&local;
+        building.checkId="camp.root";check(state.getBuildingRepairMultiplier(&builder,&building)==1,"Camp structure affected");building.checkId.clear();
+        builder.checkId="camp.root";check(state.getBuildingRepairMultiplier(&builder,&building)==1,"Camp builder affected");builder.checkId.clear();
+        local.pt.name="FactionAmericaLaserGeneral";check(state.getProductionMultiplier()==1,"Wrong general got production");local.pt.name="FactionAmericaAirForceGeneral";
+        logic.mode=2;check(state.getProductionMultiplier()==1,"Non-AP mode got reward");logic.mode=GAME_SINGLE_PLAYER;
+        state.m_slotData.seed="wrong";check(state.getProductionMultiplier()==1,"Wrong seed got reward");state.m_slotData.seed=state.m_progressSeedId;
+        auto committed=bytes(state.m_saveFilePath.str());auto savedProduction=state.m_receivedProductionSequences,savedRepairs=state.m_receivedRepairSequences;
+        state.m_receivedProductionSequences.clear();state.m_receivedRepairSequences.clear();state.loadFromFile();
+        check(state.m_receivedProductionSequences==savedProduction&&state.m_receivedRepairSequences==savedRepairs&&state.getProductionMultiplier()==2,"Actual work reload lost ownership");
+        check(apply()&&grants==12&&bytes(state.m_saveFilePath.str())==committed,"Work replay multiplied rewards");
+        auto savePath=state.m_saveFilePath;state.m_saveFilePath=(out/"missing/Work.json").string().c_str();
+        check(!state.saveToFile()&&state.m_persistenceDirty&&state.getProductionMultiplier()==1,"Failed save activated work");
+        check(bytes(savePath.str())==committed,"Failed write changed old work save");state.m_saveFilePath=savePath;check(state.saveToFile()&&state.getProductionMultiplier()==2,"Work retry failed");
+        WriteHooks replaceFailure;replaceFailure.replace=[](const char*,const char*){return false;};
+        check(!commitSave(savePath.str(),committed,error,false,replaceFailure)&&bytes(savePath.str())==committed,"Failed work replacement changed committed bytes");
+        JsonValue bad;check(JsonParser(committed).parse(bad,error),error.c_str());
+        bad.objectValue["workRewardPolicy"].objectValue["production"].objectValue["cap"].numberValue=150;
+        bad.objectValue["workRewardPolicy"].objectValue["id"].stringValue="work-rewards-v1:production:1:25:150:repairs:1:10:50";
+        check(!commitSave(savePath.str(),jsonText(bad),error)&&bytes(savePath.str())==committed,"Bound work policy replacement changed save");
+        check(JsonParser(committed).parse(bad,error),error.c_str());
+        bad.objectValue["receivedWorkRewards"].objectValue["repairs"].arrayValue.push_back(bad.objectValue["receivedWorkRewards"].objectValue["production"].arrayValue[0]);
+        JsonValue untouched;check(!stageSave(jsonText(bad),Identity(),untouched,error),"Shared work receipt sequence admitted");
+        check(JsonParser(committed).parse(bad,error),error.c_str());bad.objectValue["lastAppliedReceivedItemSequence"].numberValue=0;
+        check(!stageSave(jsonText(bad),Identity(),untouched,error),"Receipt beyond saved cursor admitted");
+        auto malformed=inbound;malformed.objectValue["receivedItems"].arrayValue[0].objectValue["apItemId"].numberValue=270100006;
+        std::vector<Receipt> rejected;check(!parseInbound(jsonText(malformed),untouched,rejected,error),"Wrong work item admitted");
+        auto corrupt=out/"Corrupt.json";{std::ofstream f(corrupt);f<<"{\"version\":8,";}
+        state.m_saveFilePath=corrupt.string().c_str();state.loadFromFile();check(state.m_persistenceBlocked&&state.m_receivedRepairSequences==savedRepairs&&state.getProductionMultiplier()==1,"Corrupt load activated or erased work");
+        ArchipelagoState legacy;legacy.m_progressSeedId="legacy-seed";legacy.m_progressSlotName="legacy-slot";
+        legacy.m_saveFilePath=(out/"Legacy.json").string().c_str();legacy.m_productionMultiplier=4;
+        check(legacy.saveToFile(),"Legacy source writer failed");legacy.m_productionMultiplier=0;legacy.loadFromFile();
+        check(!legacy.m_workPolicy.enabled()&&legacy.getProductionMultiplier()==4,"Legacy production save semantics changed");
+        auto combinedPath=std::filesystem::path(argv[2]).parent_path()/"combined-inbound.json";
+        if(std::filesystem::exists(combinedPath)){
+            JsonValue packet;std::vector<Receipt> combinedReceipts;
+            check(parseInbound(bytes(combinedPath),packet,combinedReceipts,error)&&combinedReceipts.size()==4,"Combined policies rejected");
+            ArchipelagoState combined;combined.m_progressSeedId=stringField(packet,"seedId").c_str();combined.m_progressSlotName=stringField(packet,"slotName").c_str();
+            combined.m_saveFilePath=(out/"Combined.json").string().c_str();
+            check(APWorkRewards::read(packet,combined.m_workPolicy,error)&&APMoneyPolicy::read(packet,combined.m_moneyPolicy,error)
+                &&APIndividualUnits::read(packet,combined.m_unitPolicy,error),"Combined policy identity failed");
+            auto applyCombined=[&](){return applyReceipts(combinedReceipts,combined.m_lastAppliedReceivedItemSequence,
+                [](const std::string&){return false;},[](const std::string&){return false;},[](const std::string&){return false;},
+                [&](const Receipt& r){combined.m_receivedMoneySequences.insert(r.sequence);return true;},
+                [&](const std::string& key){combined.m_receivedUnitItems.insert(AsciiString(key.c_str()));return true;},
+                [&](const Receipt& r){(r.groupId=="production"?combined.m_receivedProductionSequences:combined.m_receivedRepairSequences).insert(r.sequence);return true;},error);};
+            check(applyCombined()&&combined.saveToFile(),"Combined actual save failed");
+            combined.m_receivedMoneySequences.clear();combined.m_receivedUnitItems.clear();combined.m_receivedProductionSequences.clear();combined.m_receivedRepairSequences.clear();
+            combined.loadFromFile();
+            check(combined.m_receivedMoneySequences==std::set<int>{0}&&combined.m_receivedUnitItems.size()==1
+                &&combined.m_receivedProductionSequences==std::set<int>{1}&&combined.m_receivedRepairSequences==std::set<int>{3}
+                &&combined.m_lastAppliedReceivedItemSequence==3,"Combined receipt identities changed after reload");
+            check(applyCombined()&&combined.m_receivedMoneySequences.size()==1&&combined.m_receivedUnitItems.size()==1,"Combined replay duplicated ownership");
+        }
+        for(APWorkRewards::Family family: {APWorkRewards::Family{true,10,50},APWorkRewards::Family{true,25,150},APWorkRewards::Family{true,7,25},APWorkRewards::Family{false,10,50}})
+            for(int n=0;n<30;++n)check(APWorkRewards::bonus(family,n)==(family.enabled?(std::min)(n*family.step,family.cap):0),"Native bounded benefit differs from policy");
+        std::cout<<"PASS "<<checks<<" actual work receipt/save/load/repair/production assertions; synthetic only\n";return 0;
+    }
+    if(argc==4&&std::string(argv[1])=="--unit-save"){
+        using namespace ArchipelagoProgress;
+        JsonValue inbound;std::vector<Receipt> receipts;std::string error;
+        check(parseInbound(bytes(argv[2]),inbound,receipts,error),error.c_str());
+        const std::filesystem::path out=argv[3];std::filesystem::create_directory(out);
+        state.m_saveFilePath=(out/"ActualProgress.json").string().c_str();
+        state.m_bridgeOutboundFilePath=(out/"ActualOutbound.json").string().c_str();
+        state.m_progressSeedId=stringField(inbound,"seedId").c_str();state.m_progressSlotName=stringField(inbound,"slotName").c_str();
+        state.m_promotionMode=stringField(inbound,"promotionMode").c_str();state.m_upgradeMode=stringField(inbound,"upgradeMode").c_str();
+        check(APIndividualUnits::read(inbound,state.m_unitPolicy,error),error.c_str());
+        int grants=0;
+        auto apply=[&](){return applyReceipts(receipts,state.m_lastAppliedReceivedItemSequence,
+            [](const std::string&){return false;},[](const std::string&){return false;},
+            [](const std::string&){return false;},[](const Receipt&){return false;},
+            [&](const std::string& key){++grants;state.m_receivedUnitItems.insert(AsciiString(key.c_str()));return true;},error);};
+        check(apply()&&grants==3,"Exact unit receipts not applied");
+        check(state.saveToFile(),"Actual unit writer failed");
+        const auto committed=bytes(state.m_saveFilePath.str());
+        const auto expected=state.m_receivedUnitItems;const auto policy=state.m_unitPolicy.id;
+        state.m_receivedUnitItems.clear();state.m_unitPolicy=APIndividualUnits::Policy();state.m_lastAppliedReceivedItemSequence=-1;
+        state.loadFromFile();
+        check(!state.m_persistenceBlocked&&state.m_receivedUnitItems==expected&&state.m_unitPolicy.id==policy
+            &&state.m_lastAppliedReceivedItemSequence==2,"Actual reader lost unit identities or cursor");
+        check(apply()&&grants==3,"Actual reload replayed an entitlement");
+        const auto savePath=state.m_saveFilePath;
+        const char* extra=state.m_unitPolicy.shared()?APSharedCatalog::permission("unit.Tank_ChinaTankEmperor"):"unit.Tank_ChinaTankEmperor";
+        state.m_receivedUnitItems.insert(extra);state.m_lastAppliedReceivedItemSequence=3;
+        state.m_saveFilePath=(out/"missing/ActualProgress.json").string().c_str();
+        check(!state.saveToFile()&&state.m_persistenceDirty,"Actual failure did not retain pending state");
+        check(bytes(savePath.str())==committed,"Failed unit save changed committed bytes");
+        state.m_saveFilePath=savePath;check(state.saveToFile(),"Actual pending save did not resume");
+        state.m_receivedUnitItems.clear();state.loadFromFile();
+        check(state.m_receivedUnitItems.count(extra)&&state.m_lastAppliedReceivedItemSequence==3,"Actual retry lost new unit");
+        const auto after=state.m_receivedUnitItems;
+        auto corrupt=out/"Corrupt.json";{std::ofstream f(corrupt);f<<"{\"version\":7,";}
+        state.m_saveFilePath=corrupt.string().c_str();state.loadFromFile();
+        check(state.m_persistenceBlocked&&state.m_receivedUnitItems==after,"Corrupt actual reload changed unit ownership");
+        std::cout<<"PASS "<<checks<<" actual unit save/load/replay/pending-write assertions; synthetic only\n";return 0;
+    }
+    if(argc==4&&std::string(argv[1])=="--ack"){
+        ArchipelagoJson::JsonValue inbound,slot;std::vector<ArchipelagoProgress::Receipt> receipts;std::string error;
+        check(ArchipelagoJson::JsonParser(bytes(argv[3])).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),error.c_str());
+        check(ArchipelagoProgress::parseInbound(bytes(argv[2]),inbound,receipts,error),error.c_str());
+        check(ArchipelagoProgress::stringField(inbound,"seedId")==ArchipelagoProgress::stringField(slot,"seedId")
+            &&ArchipelagoProgress::stringField(inbound,"slotName")==ArchipelagoProgress::stringField(slot,"slotName"),"Acknowledgment identity drift");
+        std::set<std::string> completed;ArchipelagoProgress::stringSet(inbound,"completedChecks",completed);
+        check(completed.size()==23&&completed.count("mission.tank.victory")&&!completed.count("mission.boss.victory"),"Acknowledgment changed exact root/mission progress");
+        int cursor=-1,grants=0;auto grant=[&](const std::string&){++grants;return true;};
+        check(ArchipelagoProgress::applyReceipts(receipts,cursor,grant,grant,error)&&grants==0,"Acknowledgment awarded items");
+        check(ArchipelagoProgress::applyReceipts(receipts,cursor,grant,grant,error)&&grants==0,"Replayed acknowledgment awarded items");
+        std::cout<<"PASS "<<checks<<" actual native acknowledgment/replay assertions; synthetic only\n";return 0;
+    }
+    check(argc==3,"Expected actual slot and empty disposable state directory");
+    const std::filesystem::path out=argv[2];std::filesystem::create_directory(out);
+    using namespace ArchipelagoJson;using namespace ArchipelagoProgress;
+    JsonValue slot;std::string error;
+    check(JsonParser(bytes(argv[1])).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),error.c_str());
+    const auto* tank=slot.get("maps")->get("tank");
+    state.m_progressSeedId=stringField(slot,"seedId").c_str();state.m_progressSlotName=stringField(slot,"slotName").c_str();
+    state.m_saveFilePath=(out/"Progress.json").string().c_str();state.m_bridgeOutboundFilePath=(out/"Outbound.json").string().c_str();
+    std::vector<Object> roots;roots.reserve(22);
+    for(const auto& camp:tank->get("clusters")->arrayValue)for(const auto& unit:camp.get("units")->arrayValue){
+        Object o;o.checkId=stringField(unit,"runtimeKey").c_str();o.tmpl.name=stringField(unit,"defenderTemplate").c_str();
+        roots.push_back(o);state.m_slotData.keys.insert(o.checkId);spawner.m_currentMapAllCheckIds.push_back(o.checkId);
+    }
+    check(roots.size()==22,"Expected 22 exact root identities");
+    for(auto& o:roots)spawner.registered.insert(&o);
+    AsciiString victory=stringField(*tank->get("missionVictory"),"runtimeKey").c_str();state.m_slotData.keys.insert(victory);
+    check(state.saveToFile(),"First-save setup failed");
+    Object attacker;attacker.owner=&local;
+    attacker.scoreTheKill(&roots[0]);
+    check(state.m_completedChecks.size()==1&&!state.m_persistenceDirty,"Root did not commit before outbound");
+    const auto firstSave=bytes(state.m_saveFilePath.str()),firstOutbound=bytes(state.m_bridgeOutboundFilePath.str());
+    attacker.scoreTheKill(&roots[0]);
+    check(bytes(state.m_saveFilePath.str())==firstSave&&bytes(state.m_bridgeOutboundFilePath.str())==firstOutbound,"Duplicate changed progress");
+    Object child;child.checkId=roots[1].checkId;attacker.scoreTheKill(&child);
+    Object ordinary;attacker.scoreTheKill(&ordinary);
+    Object enemyKiller;enemyKiller.scoreTheKill(&roots[1]);
+    check(state.m_completedChecks.size()==1,"Child, ordinary or nonlocal kill created a check");
+    check(!state.markRuntimeCheckComplete("cluster.tank.unknown.u01","synthetic"),"Unselected root admitted");
+    state.verified=false;attacker.scoreTheKill(&roots[1]);state.verified=true;
+    check(state.m_completedChecks.size()==1,"Unverified slot admitted progress");
+    const auto savePath=state.m_saveFilePath;
+    state.m_saveFilePath=(out/"missing/Progress.json").string().c_str();attacker.scoreTheKill(&roots[1]);
+    check(state.m_completedChecks.size()==2&&state.m_persistenceDirty,"Failed write lost pending live progress");
+    check(bytes(savePath.str())==firstSave&&bytes(state.m_bridgeOutboundFilePath.str())==firstOutbound,"Failed commit published reward or replaced old save");
+    state.m_saveFilePath=savePath;check(state.saveToFile(),"Pending commit did not resume");
+    for(size_t i=2;i<roots.size();++i)attacker.scoreTheKill(&roots[i]);
+    check(state.m_completedChecks.size()==22&&spawner.m_unlockedCheckIds.size()==22,"Root expansion lost or duplicated a check");
+    check(state.fallbacks==0&&local.money.deposits==0&&state.m_receivedVictoryMedals.empty(),"Seeded kills granted local rewards or medal");
+    preserveFile(state.m_bridgeOutboundFilePath.str(),out/"Bridge-After-Roots.json");
+    // This is an already-authorized synthetic dispatch, not a claimed natural win.
+    check(state.markRuntimeCheckComplete(victory,"synthetic-mission-dispatch"),"Tank victory did not commit");
+    check(!state.markRuntimeCheckComplete(victory,"replay")&&state.m_completedChecks.size()==23,"Mission replay duplicated progress");
+    check(state.m_receivedVictoryMedals.empty()&&!state.m_completedChecks.count("mission.boss.victory"),"Tank victory directly granted medal or Boss goal");
+    preserveFile(state.m_bridgeOutboundFilePath.str(),out/"Bridge-After-Mission.json");
+    const auto complete=bytes(state.m_saveFilePath.str());const auto expected=state.m_completedChecks;
+    state.m_completedChecks.clear();state.loadFromFile();
+    check(state.m_completedChecks==expected&&!state.m_persistenceDirty&&!state.m_persistenceBlocked&&state.caches==2,"Actual reload lost committed checks");
+    attacker.scoreTheKill(&roots[0]);check(bytes(state.m_saveFilePath.str())==complete,"Reload replay rewrote saved progress");
+    JsonValue wrong;check(!loadSave(state.m_saveFilePath.str(),Identity("wrong-seed",state.m_progressSlotName.str()),wrong,error),"Wrong seed save admitted");
+    check(bytes(state.m_saveFilePath.str())==complete,"Wrong seed read mutated save");
+    auto corrupt=out/"Corrupt.json";{std::ofstream f(corrupt);f<<"{\"version\":5,";}
+    state.m_saveFilePath=corrupt.string().c_str();state.loadFromFile();
+    check(state.m_persistenceBlocked&&state.m_completedChecks==expected,"Corrupt reload damaged progress");
+    std::cout<<"PASS "<<checks<<" actual root/save/outbound/reload assertions; synthetic only\n";
+    return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

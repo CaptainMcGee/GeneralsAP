@@ -19,6 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.archipelago_bridge_executable_smoke import native_outbound  # noqa: E402
 from scripts.archipelago_bridge_local import DEFAULT_SLOT_DATA_FILENAME, load_generalszh_slot_helpers  # noqa: E402
 
 BUILD_TESTING_SLOT_DATA, _, _, VALIDATE_SLOT_DATA = load_generalszh_slot_helpers()
@@ -234,6 +235,7 @@ async def run_bridge(
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        timeout=15,
     )
     if expect_success and completed.returncode != 0:
         raise AssertionError(
@@ -291,7 +293,7 @@ async def run_smoke_async(bridge_exe: Path, keep_temp: bool) -> dict[str, Any]:
             raise AssertionError(f"productionMultiplier mismatch: {options}")
 
         (archipelago_dir / "Bridge-Outbound.json").write_text(
-            json.dumps({"completedChecks": list(DEFAULT_RUNTIME_CHECKS)}, indent=2),
+            json.dumps(native_outbound(slot_data, completedChecks=list(DEFAULT_RUNTIME_CHECKS)), indent=2),
             encoding="utf-8",
         )
         await run_bridge(bridge_exe, archipelago_dir, server_url)
@@ -307,8 +309,19 @@ async def run_smoke_async(bridge_exe: Path, keep_temp: bool) -> dict[str, Any]:
             if flattened.count(location) != 1:
                 raise AssertionError(f"location {location} submitted {flattened.count(location)} times")
 
+        published = (slot_data_path, session_path, inbound_path)
+        before = [path.read_bytes() for path in published]
         (archipelago_dir / "Bridge-Outbound.json").write_text(
-            json.dumps({"completedChecks": [BOSS_RUNTIME_CHECK]}, indent=2),
+            json.dumps({"completedChecks": [BOSS_RUNTIME_CHECK]}), encoding="utf-8",
+        )
+        rejected = await run_bridge(bridge_exe, archipelago_dir, server_url, expect_success=False)
+        if "Native outbound seedId missing or mismatched" not in rejected.stderr:
+            raise AssertionError("network bridge did not reject an identityless Boss check")
+        if [path.read_bytes() for path in published] != before or CLIENT_GOAL_STATUS in fake_server.status_updates:
+            raise AssertionError("identityless Boss check changed published progress")
+
+        (archipelago_dir / "Bridge-Outbound.json").write_text(
+            json.dumps(native_outbound(slot_data, completedChecks=[BOSS_RUNTIME_CHECK]), indent=2),
             encoding="utf-8",
         )
         await run_bridge(bridge_exe, archipelago_dir, server_url)
@@ -329,7 +342,7 @@ async def run_smoke_async(bridge_exe: Path, keep_temp: bool) -> dict[str, Any]:
 
             await run_bridge(bridge_exe, future_dir, future_url, "--reset-session")
             (future_dir / "Bridge-Outbound.json").write_text(
-                json.dumps({"completedChecks": list(FUTURE_LOCATION_RUNTIME_CHECKS)}, indent=2),
+                json.dumps(native_outbound(future_slot_data, completedChecks=list(FUTURE_LOCATION_RUNTIME_CHECKS)), indent=2),
                 encoding="utf-8",
             )
             await run_bridge(bridge_exe, future_dir, future_url)
@@ -339,7 +352,7 @@ async def run_smoke_async(bridge_exe: Path, keep_temp: bool) -> dict[str, Any]:
                 raise AssertionError(f"network bridge did not submit selected future-family AP IDs: {missing_future}")
 
             (future_dir / "Bridge-Outbound.json").write_text(
-                json.dumps({"completedChecks": ["capture.tank.b999"]}, indent=2),
+                json.dumps(native_outbound(future_slot_data, completedChecks=["capture.tank.b999"]), indent=2),
                 encoding="utf-8",
             )
             future_bad = await run_bridge(bridge_exe, future_dir, future_url, expect_success=False)

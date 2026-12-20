@@ -790,6 +790,156 @@ def test_logic_contract_schemas_validate() -> None:
     assert upgrade_summary["playerItemCount"] == 5
 
 
+def test_capability_sources_reject_false_production_and_economy_coverage() -> None:
+    _, constants, _, _, _, _ = import_generalszh()
+    sys.path.insert(0, str(REPO / "scripts"))
+    import archipelago_logic_contract_validate as validator
+
+    schema = json.loads(CAPABILITY_SOURCES_SCHEMA_PATH.read_text(encoding="utf-8"))
+    fixture = json.loads(EXAMPLE_LOGIC_CONTRACTS_PATH.read_text(encoding="utf-8"))
+    source = fixture["capabilitySources"][0]
+    validator.validate_capability_source_record(source, schema, constants.MAP_SLOTS)
+
+    bad_records = []
+    for production_items in ([""], ["   "], [None], [7], [{}], ["Example Barracks Item"] * 2):
+        bad = copy.deepcopy(source)
+        bad["requiresProductionItems"] = production_items
+        bad_records.append(bad)
+    for source_type in ("economy_item", "production_item"):
+        for strength in ("green", "yellow"):
+            bad = copy.deepcopy(source)
+            bad["sourceType"] = source_type
+            for entry in bad["satisfies"]:
+                entry["strength"] = strength
+            bad_records.append(bad)
+        valid = copy.deepcopy(source)
+        valid["sourceType"] = source_type
+        valid["satisfies"] = []
+        valid["requiresProductionItems"] = []
+        validator.validate_capability_source_record(valid, schema, constants.MAP_SLOTS)
+
+    for record in bad_records:
+        try:
+            validator.validate_capability_source_record(record, schema, constants.MAP_SLOTS)
+        except validator.LogicContractValidationError:
+            pass
+        else:
+            raise AssertionError(f"Invalid capability record accepted: {record}")
+
+
+def test_production_routes_match_runtime_sources() -> None:
+    _, _, _, items, _, _ = import_generalszh()
+    from worlds.generalszh import production
+    sys.path.insert(0, str(REPO / "scripts"))
+    from archipelago_generate_matchup_graph import parse_unit_templates, parse_command_buttons
+
+    data = REPO / "Data"
+    units = parse_unit_templates(data / "INI/Object/FactionUnit.ini")
+    buildings = parse_unit_templates(data / "INI/Object/FactionBuilding.ini")
+    buttons = parse_command_buttons(data / "INI/CommandButton.ini")
+    command_sets = dict(re.findall(r"^CommandSet\s+(\w+)\s*\n(.*?)^End\s*$",
+                                  (data / "INI/CommandSet.ini").read_text(), re.M | re.S))
+    groups = json.loads((data / "Archipelago/groups.json").read_text())
+    baseline = json.loads((data / "Archipelago/always_unlocked.json").read_text())["buildings"]
+    from archipelago_expand_group_templates import parse_archipelago_ini
+    runtime_groups = {group["name"]: group for group in parse_archipelago_ini(data / "INI/Archipelago.ini")}
+    runtime_ini = (data / "INI/Archipelago.ini").read_text()
+    runtime_baseline = set(re.search(r"AlwaysUnlocked\s*\n(.*?)^End", runtime_ini, re.M | re.S)[1].split())
+    bridge = (REPO / "tools/bridge/GeneralsAPBridge/ApNetworkBridge.cs").read_text()
+    for offset, (item, group) in enumerate(production.FACILITY_ITEMS.items(), start=9):
+        assert items.ITEM_NAME_TO_ID[item] == items.ITEM_ID_BASE + offset
+        assert items.DEFAULT_ITEM_CLASSIFICATIONS[item] == items.ItemClassification.progression
+        assert items.SKELETON_ITEM_POOL.count(item) == 1
+        assert groups[group].get("item_pool", True)
+        assert f'["{item}"] = "{group}"' in bridge
+    assert len(items.ITEM_NAME_TO_ID.values()) == len(set(items.ITEM_NAME_TO_ID.values()))
+    for template, item in production.FACILITY_ITEM_BY_TEMPLATE.items():
+        if item is None:
+            assert template in baseline or template in runtime_baseline
+        else:
+            assert template not in baseline
+            assert template not in runtime_baseline
+            assert template in runtime_groups[production.FACILITY_ITEMS[item]]["buildings"]
+    for item, routes in production.ITEM_PRODUCTION_ROUTES.items():
+        group = item.replace("Shared ", "Shared_").replace(" ", "")
+        for route in routes:
+            if route.general is not None:
+                assert route.template in runtime_groups[group]["units"]
+                assert route.general in production.GENERAL_KEYS
+                continue  # Retail menus are checked by the read-only source qualification script.
+            assert route.template in groups[group]["units"]
+            body = units[route.template].body
+            prereqs = re.search(r"^\s*Prerequisites\s*\n(.*?)^\s*End\s*$", body, re.M | re.S)
+            prerequisite_body = prereqs[1] if prereqs else ""
+            required = re.findall(r"^\s*Object\s*=\s*(\w+)", prerequisite_body, re.M)
+            # A UNIT_BUILD menu still requires its producer even when the unit
+            # has no explicit Prerequisites block (the GLA RPG Trooper case).
+            assert set(required) | {route.facilities[0]} == set(route.facilities), (route.template, required)
+            assert not re.search(r"^\s*Science\s*=", prerequisite_body, re.M), route.template
+            producer = buildings[route.facilities[0]].body
+            command_set = re.search(r"^\s*CommandSet\s*=\s*(\w+)", producer, re.M)[1]
+            commands = re.findall(r"=\s*(Command_\w+)", command_sets[command_set])
+            assert any(buttons[command]["command"] == "UNIT_BUILD"
+                       and buttons[command]["object"] == route.template for command in commands), route.template
+
+
+def test_seed_starter_general_contract() -> None:
+    _, _, _, _, _, slot_data = import_generalszh()
+    from worlds.generalszh import production, rules
+
+    payload = slot_data.build_testing_slot_data("seed", "Tester", "nonce", starter_generals=(6, 2, 5))
+    assert payload["starterGenerals"] == [2, 5, 6]
+    assert "starterGenerals" not in slot_data.build_testing_slot_data("seed", "Tester", "nonce")
+    for bad in ([], [True], [9], [-1], [2.0], ["2"], [2, 2], None):
+        invalid = copy.deepcopy(payload)
+        invalid["starterGenerals"] = bad
+        try:
+            slot_data.validate_slot_data(invalid)
+        except slot_data.SlotDataValidationError:
+            pass
+        else:
+            raise AssertionError(f"Invalid seed starters accepted: {bad}")
+    # Runtime numeric IDs are not inferred from enemy-map order.
+    header = (REPO / "GeneralsMD/Code/GameEngine/Include/GameLogic/ArchipelagoState.h").read_text()
+    for index, name in enumerate(("USA_AIRFORCE", "USA_LASER", "USA_SUPERWEAPON", "CHINA_TANK", "CHINA_INFANTRY", "CHINA_NUKE", "GLA_TOXIN", "GLA_DEMOLITION", "GLA_STEALTH")):
+        assert f"GENERAL_{name} = {index}" in header
+    assert production.GENERAL_KEYS[6] == "toxin"
+    try:
+        rules._selected_general_access_rule(("anti_vehicle",), 1, [])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Absent selected routes inherited base-faction possibilities")
+
+
+def test_production_starter_admission() -> None:
+    world_type, _, _, _, _, slot_data = import_generalszh()
+    for preset in ("default", "minimal"):
+        for starters in (None, (2, 4, 8), (2, 3), (2, 5, 6)):
+            world = world_type()
+            world.options = types.SimpleNamespace(unlock_preset=types.SimpleNamespace(current_key=preset),
+                                                  content_mode=types.SimpleNamespace(value=1))
+            world.player = 1
+            world.multiworld = types.SimpleNamespace(seed_name="admission", get_player_name=lambda player: "Tester")
+            if starters is not None:
+                world.configure_starter_generals(starters)
+            if starters is not None and (starters == (2, 5, 6) or preset == "minimal"):
+                world.generate_early()
+                assert world.fill_slot_data()["starterGenerals"] == list(starters)
+                continue
+            hooks = (world.set_rules, world.fill_slot_data) if starters is None else (world.generate_early, world.set_rules, world.fill_slot_data)
+            for hook in hooks:
+                try:
+                    hook()
+                except ValueError as exc:
+                    expected = "requires an explicitly supported starter set" if starters is None else "Selected generals cannot satisfy boss cluster 0"
+                    assert expected in str(exc), str(exc)
+                else:
+                    raise AssertionError(f"{hook.__name__} admitted unsupported starters {starters}")
+            assert not world._rules_configured
+        assert "starterGenerals" not in slot_data.build_testing_slot_data("fixture", "Tester", "nonce", preset)
+
+
 def test_invalid_ids_fail() -> None:
     _, constants, _, _, _, _ = import_generalszh()
     failures = [
@@ -883,6 +1033,17 @@ def test_testing_slot_data_default_and_minimal() -> None:
 def test_slot_data_validator_rejects_bad_clusters() -> None:
     _, _, _, _, _, slot_data = import_generalszh()
     payload = slot_data.build_testing_slot_data("seed-001", "Player 1", "run-001", "default")
+
+    for cluster_index in (1, 2):
+        duplicated_weakness = copy.deepcopy(payload)
+        cluster = duplicated_weakness["maps"]["tank"]["clusters"][cluster_index]
+        cluster["requiredWeaknesses"] = ["anti_vehicle", "anti_vehicle"]
+        try:
+            slot_data.validate_slot_data(duplicated_weakness)
+        except slot_data.SlotDataValidationError as exc:
+            assert "duplicate weaknesses" in str(exc)
+        else:
+            raise AssertionError("Repeated weakness was counted as distinct coverage")
 
     bad_duplicate = copy.deepcopy(payload)
     tank_units = bad_duplicate["maps"]["tank"]["clusters"][0]["units"]
@@ -1094,6 +1255,10 @@ def main() -> int:
         test_future_location_enable_criteria_validates,
         test_location_authoring_fixture_examples_validate,
         test_logic_contract_schemas_validate,
+        test_capability_sources_reject_false_production_and_economy_coverage,
+        test_production_routes_match_runtime_sources,
+        test_seed_starter_general_contract,
+        test_production_starter_admission,
         test_invalid_ids_fail,
         test_slot_data_shell_validates,
         test_slot_data_validation_catches_drift,

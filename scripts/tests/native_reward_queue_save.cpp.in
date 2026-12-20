@@ -1,0 +1,130 @@
+#include <algorithm>
+#include <cassert>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+#undef assert
+#define assert(condition) do { if (!(condition)) { std::cerr << "Failed check at " << __LINE__ << '\n'; return 1; } } while (false)
+using Int = int;
+using UnsignedInt = unsigned;
+using UnsignedShort = unsigned short;
+using XferVersion = unsigned char;
+using Real = float;
+using Bool = bool;
+using ProductionID = int;
+enum { XFER_SAVE, XFER_LOAD, SC_INVALID_DATA = 73, DOOR_COUNT_MAX = 3 };
+enum ProductionType { PRODUCTION_INVALID, PRODUCTION_UNIT, PRODUCTION_UPGRADE };
+enum ExitDoorType { DOOR_NONE_AVAILABLE = -1 };
+#define DEBUG_CRASH(x) ((void)0)
+#define newInstance(T) new T
+struct AsciiString {
+    std::string text;
+    const char* str() const { return text.c_str(); }
+};
+struct Xfer {
+    int mode;
+    std::vector<unsigned char> bytes;
+    size_t offset = 0;
+    int getXferMode() const { return mode; }
+    void xferUser(void* value, size_t size) {
+        if (mode == XFER_SAVE) {
+            auto* at = static_cast<unsigned char*>(value);
+            bytes.insert(bytes.end(), at, at + size);
+        } else {
+            if (size > bytes.size() - offset) throw SC_INVALID_DATA;
+            std::memcpy(value, bytes.data() + offset, size);
+            offset += size;
+        }
+    }
+    void xferVersion(XferVersion* value, XferVersion max) {
+        xferUser(value, sizeof(*value));
+        if (*value > max || *value < 1) throw SC_INVALID_DATA;
+    }
+    void xferInt(Int* v) { xferUser(v, sizeof(*v)); }
+    void xferUnsignedInt(UnsignedInt* v) { xferUser(v, sizeof(*v)); }
+    void xferUnsignedShort(UnsignedShort* v) { xferUser(v, sizeof(*v)); }
+    void xferReal(Real* v) { xferUser(v, sizeof(*v)); }
+    void xferBool(Bool* v) { xferUser(v, sizeof(*v)); }
+    void xferAsciiString(AsciiString* value) {
+        UnsignedShort count = static_cast<UnsignedShort>(value->text.size());
+        xferUnsignedShort(&count);
+        if (mode == XFER_LOAD) value->text.resize(count);
+        if (count) xferUser(value->text.data(), count);
+    }
+};
+struct ThingTemplate { AsciiString getName() const { return {"unit"}; } } unit;
+struct UpgradeTemplate { AsciiString getUpgradeName() const { return {"upgrade"}; } } upgrade;
+struct ThingFactory { const ThingTemplate* findTemplate(AsciiString name) { return name.text == "unit" ? &unit : nullptr; } } factory;
+struct UpgradeCenter { const UpgradeTemplate* findUpgrade(AsciiString name) { return name.text == "upgrade" ? &upgrade : nullptr; } } upgrades;
+ThingFactory* TheThingFactory = &factory;
+UpgradeCenter* TheUpgradeCenter = &upgrades;
+struct UpdateModule { void xfer(Xfer*) {} };
+struct Flags { unsigned value = 0; void xfer(Xfer* f) { f->xferUnsignedInt(&value); } };
+struct ProductionEntry {
+    ProductionType m_type = PRODUCTION_UNIT;
+    const ThingTemplate* m_objectToProduce = &unit;
+    const UpgradeTemplate* m_upgradeToResearch = &upgrade;
+    ProductionID m_productionID = 0;
+    Real m_percentComplete = 0.25f;
+    Int m_framesUnderConstruction = 7, m_paidUnitCost = -1;
+    Int m_productionQuantityTotal = 2, m_productionQuantityProduced = 1;
+    ExitDoorType m_exitDoor = DOOR_NONE_AVAILABLE;
+    ProductionEntry* m_next = nullptr;
+    ProductionEntry* m_prev = nullptr;
+};
+struct ProductionUpdate : UpdateModule {
+    struct DoorInfo { unsigned frame = 0; };
+    ProductionEntry* m_productionQueue = nullptr;
+    ProductionEntry* m_productionQueueTail = nullptr;
+    ProductionID m_uniqueID = 18;
+    UnsignedInt m_productionCount = 2, m_constructionCompleteFrame = 7;
+    DoorInfo m_doors[DOOR_COUNT_MAX];
+    Flags m_clearFlags, m_setFlags;
+    Bool m_flagsDirty = true;
+    void xfer(Xfer*);
+    void xferLegacy(Xfer*);
+    ~ProductionUpdate() {
+        while (m_productionQueue) { auto* n = m_productionQueue->m_next; delete m_productionQueue; m_productionQueue = n; }
+    }
+};
+/* CURRENT_XFER */
+/* LEGACY_XFER */
+int run() {
+    ProductionUpdate original;
+    original.m_productionQueue = new ProductionEntry;
+    original.m_productionQueue->m_paidUnitCost = 900;
+    original.m_productionQueue->m_next = new ProductionEntry;
+    original.m_productionQueue->m_next->m_type = PRODUCTION_UPGRADE;
+    Xfer written{XFER_SAVE}; original.xfer(&written);
+    assert(written.bytes[0] == 2);
+    ProductionUpdate restored;
+    Xfer loaded{XFER_LOAD, written.bytes}; restored.xfer(&loaded);
+    assert(loaded.offset == loaded.bytes.size());
+    assert(restored.m_productionQueue->m_paidUnitCost == 900);
+    assert(restored.m_productionQueue->m_next->m_type == PRODUCTION_UPGRADE);
+    assert(restored.m_productionQueue->m_next->m_paidUnitCost == -1);
+    assert(restored.m_productionQueue->m_productionQuantityTotal == 2);
+    assert(restored.m_productionQueue->m_productionQuantityProduced == 1);
+    assert(restored.m_uniqueID == 18 && restored.m_flagsDirty);
+    Xfer old{XFER_SAVE}; original.xferLegacy(&old);
+    assert(old.bytes[0] == 1);
+    ProductionUpdate legacy;
+    Xfer legacyLoad{XFER_LOAD, old.bytes}; legacy.xfer(&legacyLoad);
+    assert(legacyLoad.offset == legacyLoad.bytes.size());
+    assert(legacy.m_productionQueue->m_paidUnitCost == -1);
+    auto malformed = written.bytes;
+    int paid = 900;
+    auto* first = reinterpret_cast<unsigned char*>(&paid);
+    auto at = std::search(malformed.begin(), malformed.end(), first, first + sizeof(paid));
+    assert(at != malformed.end());
+    paid = -2; std::memcpy(&*at, &paid, sizeof(paid));
+    try { ProductionUpdate bad; Xfer input{XFER_LOAD, malformed}; bad.xfer(&input); assert(false); }
+    catch (decltype(SC_INVALID_DATA) error) { assert(error == SC_INVALID_DATA); }
+    malformed = written.bytes; malformed.pop_back();
+    try { ProductionUpdate bad; Xfer input{XFER_LOAD, malformed}; bad.xfer(&input); assert(false); }
+    catch (decltype(SC_INVALID_DATA) error) { assert(error == SC_INVALID_DATA); }
+    std::cout << "Actual production writer/reader: v2 paid-price roundtrip, v1 compatibility, corrupt/truncated rejection.\n";
+    return 0;
+}
+int main() { try { return run(); } catch (...) { std::cerr << "Unhandled fixture exception\n"; return 2; } }
