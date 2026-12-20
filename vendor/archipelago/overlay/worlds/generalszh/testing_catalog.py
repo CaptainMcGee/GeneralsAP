@@ -77,11 +77,48 @@ def _cluster(
 
 
 MAP_CLUSTER_CENTERS: dict[str, tuple[tuple[float, float, float], ...]] = {
+    # Terrain-audited dry-land, cliff-free centers from scripts/ap_logic_v2/generate_8map_placements.mjs
+    # (radii <= SPAWN_RADIUS=157.5 except verified superweapon c02).
+    "air_force": (
+        (1898.0, 418.0, 150.0),   # af_ranger_patrol_e1
+        (1098.0, 1138.0, 150.0),  # af_md_humvee_m1
+        (1738.0, 1058.0, 155.0),  # af_comanche_avenger_h1
+    ),
+    "laser": (
+        (1418.0, 418.0, 150.0),   # lz_ranger_post_e1
+        (2538.0, 2778.0, 150.0),  # lz_crusader_column_m1
+        (2338.0, 1018.0, 155.0),  # lz_crusader_drone_h1
+    ),
     # Terrain-audited dry-land, cliff-free centers on GC_SuperWeaponsGeneral (2490x2990, waterBarrierY=1340).
     "superweapon": (
-        (1600.0, 1200.0, 150.0),
-        (2100.0, 820.0, 150.0),
-        (1080.0, 1485.0, 160.0),
+        (1600.0, 1200.0, 150.0),  # sw_ranger_guard_e1
+        (2100.0, 820.0, 150.0),   # sw_md_checkpoint_e2 (medium slot)
+        (1080.0, 1485.0, 160.0),  # verified dry-land island ridge across waterBarrierY=1340
+    ),
+    # Preserved authored Tank placements in (easy, medium, hard) order.
+    "tank": (
+        (820.0, 1360.0, 150.0),   # tank_red_guard_easy
+        (1380.6, 791.4, 150.0),   # rocket_tank_hold_medium
+        (2000.0, 2100.0, 155.0),  # tank_emperor_helix_hard
+    ),
+    "nuke": (
+        (298.0, 1738.0, 150.0),   # nk_redguard_post_e1
+        (258.0, 2378.0, 150.0),   # nk_battlemaster_m1
+        (738.0, 3218.0, 155.0),   # nk_overlord_helix_h1
+    ),
+    "stealth": (
+        (2658.0, 1898.0, 150.0),  # st_rebel_ambush_e1
+        (1938.0, 1378.0, 150.0),  # st_quad_rpg_m1
+        (1738.0, 1858.0, 155.0),  # st_buggy_quad_h1
+    ),
+    "toxin": (
+        (178.0, 1258.0, 150.0),   # tx_rebel_patrol_e1
+        (2098.0, 178.0, 150.0),   # tx_scorpion_rocket_m1
+        (738.0, 1378.0, 155.0),   # tx_marauder_anthrax_h1
+    ),
+    # Single default-catalog Boss cluster (preserves 51 default / 35 minimal location contract).
+    "boss": (
+        (418.0, 1938.0, 155.0),   # bs_paladin_helix_h1 (x <= 1900 dry land)
     ),
 }
 
@@ -150,6 +187,7 @@ def _main_map_clusters(map_key: str, map_slot: int) -> list[ClusterDef]:
 
 
 def _boss_clusters() -> list[ClusterDef]:
+    center = MAP_CLUSTER_CENTERS["boss"][0]
     return [
         _cluster(
             0,
@@ -159,9 +197,9 @@ def _boss_clusters() -> list[ClusterDef]:
             ("frontline_units", "siege_units"),
             None,
             "win",
-            2200.0,
-            2200.0,
-            240.0,
+            center[0],
+            center[1],
+            center[2],
             (
                 _unit(1, "AmericaTankPaladin", "Paladin"),
                 _unit(2, "ChinaVehicleNukeLauncher", "Nuke Cannon"),

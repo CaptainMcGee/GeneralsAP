@@ -1772,6 +1772,49 @@ Team* UnlockableCheckSpawner::getEnemyTeam( const MapConfig& config ) const
 			}
 		}
 	}
+	// Challenge maps such as GC_LaserGeneral omit ThePlayer and leave the AI opponent's
+	// playerEnemies empty in SidesList until frame-1 scripts run PLAYER_RELATES_PLAYER.
+	// Fall back to the active computer opponent with a playable side (preferring the one
+	// owning the most map objects so PlyrAmericaLaserGeneral beats TurretsA1..D2, while
+	// breaking 0-object save-load ties deterministically by first player index).
+	if ( localPlayer && TheCampaignManager && TheCampaignManager->getCurrentCampaign()
+		&& TheCampaignManager->getCurrentCampaign()->m_isChallengeCampaign )
+	{
+		Player* neutralPlayer = ThePlayerList->getNeutralPlayer();
+		Player* bestOpponent = nullptr;
+		Int bestObjectCount = -1;
+		for ( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+		{
+			Player* p = ThePlayerList->getNthPlayer( i );
+			if ( !p || p == localPlayer || p == neutralPlayer || !p->isPlayerActive() )
+				continue;
+			if ( p->getPlayerType() != PLAYER_COMPUTER || !p->isPlayableSide() )
+				continue;
+			if ( localPlayer->getRelationship( p->getDefaultTeam() ) == ALLIES )
+				continue;
+			Int objCount = 0;
+			if ( TheGameLogic != nullptr )
+			{
+				for ( Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject() )
+				{
+					if ( !obj->isEffectivelyDead() && obj->getControllingPlayer() == p )
+						++objCount;
+				}
+			}
+			if ( objCount > bestObjectCount )
+			{
+				bestObjectCount = objCount;
+				bestOpponent = p;
+			}
+		}
+		if ( bestOpponent && bestOpponent->getDefaultTeam() )
+		{
+			DEBUG_LOG( ( "UnlockableCheckSpawner::getEnemyTeam: using Challenge playable opponent %s (objects=%d)",
+				bestOpponent->getPlayerNameKey() != NAMEKEY_INVALID ? KEYNAME( bestOpponent->getPlayerNameKey() ).str() : "?",
+				bestObjectCount ) );
+			return bestOpponent->getDefaultTeam();
+		}
+	}
 	// Last resort: team by name (e.g. "teamplayer1" for Generals Challenge AI)
 	Team* team = TheTeamFactory->findTeam( config.enemyTeamName );
 	DEBUG_LOG( ( "UnlockableCheckSpawner::getEnemyTeam: findTeam(%s)=%p", config.enemyTeamName.str(), (void*)team ) );

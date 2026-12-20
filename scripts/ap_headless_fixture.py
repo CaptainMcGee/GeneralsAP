@@ -285,6 +285,27 @@ def _copy_if_changed(src: Path, dst: Path) -> None:
         raise
 
 
+def _write_bytes_if_changed(data: bytes, dst: Path) -> str:
+    """Write bytes to dst atomically only when missing or SHA-256 differs."""
+    digest = hashlib.sha256(data).hexdigest()
+    if dst.is_file() and not dst.is_symlink():
+        try:
+            if dst.stat().st_size == len(data) and _sha256_file(dst) == digest:
+                return digest
+        except OSError:
+            pass
+    tmp_dst = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
+    tmp_dst.write_bytes(data)
+    try:
+        os.replace(tmp_dst, dst)
+    except PermissionError:
+        tmp_dst.unlink(missing_ok=True)
+        if dst.is_file() and _sha256_file(dst) == digest:
+            return digest
+        raise
+    return digest
+
+
 def _link_read_only_file(src: Path, dst: Path) -> str:
     """Create an idempotent zero-copy symlink or NTFS hardlink to src without touching src."""
     if dst.exists():
@@ -405,6 +426,14 @@ def stage_runtime(
             _copy_if_changed(src_ini, runtime_dir / "Data" / "INI" / ini_name)
             copied_inis.append(ini_name)
 
+        _install_archipelago_import_stubs()
+        from worlds.generalszh.foundry_loadouts import materialize_correction
+
+        _, profile_obj = _load_compiled_foundry_combat_profile()
+        marauder_bytes = materialize_correction(profile_obj)
+        marauder_dst = runtime_dir / "Data" / "APCampMarauder.ini"
+        marauder_sha256 = _write_bytes_if_changed(marauder_bytes, marauder_dst)
+
         receipt = {
             "runtimeDir": str(runtime_dir),
             "retailDir": str(retail_dir),
@@ -414,6 +443,10 @@ def stage_runtime(
             "linkedDlls": linked_dlls,
             "linkedDataSubdirs": linked_subdirs,
             "copiedInis": copied_inis,
+            "apCampMarauderIni": {
+                "path": str(marauder_dst),
+                "sha256": marauder_sha256,
+            },
         }
         receipt_tmp = runtime_dir / f".staging-receipt.json.tmp.{os.getpid()}"
         receipt_tmp.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

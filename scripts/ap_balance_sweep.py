@@ -1,0 +1,2099 @@
+#!/usr/bin/env python3
+"""Reusable parameterized headless balance sweep harness for GeneralsAP (9 generals x 8 maps).
+
+Promotes the proven Stealth vs. Superweapon helpers (run_sweep.py, run_breach_probes.py,
+analyze_sweep.py) into a single CLI tool supporting:
+- All 9 playable generals (USA / China / GLA) with retail sub-general roster exclusions.
+- All 8 Challenge maps with enemy-facing placement vectors and dry-land cluster centers.
+- Automatic Boss General victory-medal injection (receivedVictoryMedals) so GC_ChinaBoss loads.
+- Canonical v2 and v3 (shuffled_optional) Seed-Slot-Data.json via initialSeedSlotDataFile.
+- Dynamic optional-promotion apItemId lookup from optional_promotion_catalog.CATALOG.
+- Atomic step-control.json writer with 80-attempt WinError 5 retry loop and 25s stall bailout.
+- Faction-aware transport/breach probes (USA Chinook, China Helix, GLA Sneak Attack) with
+  5-frame settle before enter and distinct home-garrison templates.
+- Automatic per-map and per-general rollup sweep_summary.json + REPORT.md generation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import copy
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import ap_headless_fixture as fixture  # noqa: E402
+
+fixture._install_archipelago_import_stubs()
+from worlds.generalszh.constants import build_slot_data_shell  # noqa: E402
+from worlds.generalszh.optional_promotion_catalog import CATALOG as OPTIONAL_PROMO_CATALOG  # noqa: E402
+from worlds.generalszh.slot_data import (  # noqa: E402
+    build_testing_slot_data,
+    canonical_slot_data_json,
+)
+from worlds.generalszh.testing_catalog import MAP_CLUSTER_CENTERS, all_testing_clusters  # noqa: E402
+
+ALL_MAP_KEYS: tuple[str, ...] = (
+    "air_force",
+    "laser",
+    "superweapon",
+    "tank",
+    "nuke",
+    "stealth",
+    "toxin",
+    "boss",
+)
+
+ALL_VICTORY_MEDALS: list[str] = [
+    "air_force",
+    "laser",
+    "superweapon",
+    "tank",
+    "nuke",
+    "stealth",
+    "toxin",
+]
+
+# Dynamic promotion key -> apItemId lookup from optional_promotion_catalog.
+PROMO_ITEM_IDS: dict[str, int] = {
+    str(row["key"]): int(row["id"])
+    for row in OPTIONAL_PROMO_CATALOG.get("families", [])
+}
+
+# Verified 9 playable general profiles (exact templates checked against individual_unit_catalog.py,
+# always_unlocked.json, and Data/INI/Archipelago.ini).
+GENERAL_PROFILES: dict[str, dict[str, Any]] = {
+    "air_force": {
+        "id": 0,
+        "key": "air_force",
+        "label": "USA Air Force General",
+        "faction": "usa",
+        "prefix": "AirF_",
+        "builder": "AirF_AmericaVehicleDozer",
+        "builderCost": 1000,
+        "power": "AirF_AmericaPowerPlant",
+        "powerCost": 800,
+        "rax": "AirF_AmericaBarracks",
+        "raxCost": 600,
+        "supply": "AirF_AmericaSupplyCenter",
+        "supplyCost": 2000,
+        "factory": "AirF_AmericaWarFactory",
+        "factoryCost": 2000,
+        "airfield": "AirF_AmericaAirfield",
+        "airfieldCost": 1000,
+        "strategy": "AirF_AmericaStrategyCenter",
+        "strategyCost": 2500,
+        "altMoney": "AirF_AmericaSupplyDropZone",
+        "altMoneyCost": 2500,
+        "defAA": "AirF_AmericaPatriotBattery",
+        "defAACost": 1000,
+        "defSec": "AirF_AmericaFireBase",
+        "defSecCost": 1000,
+        "superweapon": "AirF_AmericaParticleCannonUplink",
+        "superweaponCost": 5000,
+        "superweaponPower": "SuperweaponParticleUplinkCannon",
+        "rifle": "AirF_AmericaInfantryRanger",
+        "rifleCost": 225,
+        "rocket": "AirF_AmericaInfantryMissileDefender",
+        "rocketCost": 300,
+        "mobileAA": "AirF_AmericaTankAvenger",
+        "mobileAACost": 1500,
+        "frontline": "AirF_AmericaVehicleHumvee",
+        "frontlineCost": 700,
+        "siege": "AirF_AmericaVehicleTomahawk",
+        "siegeCost": 1200,
+        "heli": "AirF_AmericaVehicleComanche",
+        "heliCost": 1200,
+        "transport": "AirF_AmericaVehicleChinook",
+        "hero": "AirF_AmericaInfantryColonelBurton",
+        "garrisonUnit": "AirF_AmericaInfantryRanger",
+        "probeStrike": [
+            ("AirF_AmericaInfantryMissileDefender", 6, ["Upgrade_AmericaRangerFlashBangGrenade"]),
+            ("AirF_AmericaVehicleHumvee", 2, ["Upgrade_AmericaTOWMissile"]),
+        ],
+        "promotions": [],
+        "upgrades": [
+            ("Upgrade_AmericaTOWMissile", 1200, "Upgrade_Vehicles"),
+            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles"),
+        ],
+    },
+    "laser": {
+        "id": 1,
+        "key": "laser",
+        "label": "USA Laser General",
+        "faction": "usa",
+        "prefix": "Lazr_",
+        "builder": "Lazr_AmericaVehicleDozer",
+        "builderCost": 1000,
+        "power": "Lazr_AmericaPowerPlant",
+        "powerCost": 800,
+        "rax": "Lazr_AmericaBarracks",
+        "raxCost": 600,
+        "supply": "Lazr_AmericaSupplyCenter",
+        "supplyCost": 2000,
+        "factory": "Lazr_AmericaWarFactory",
+        "factoryCost": 2000,
+        "airfield": "Lazr_AmericaAirfield",
+        "airfieldCost": 1000,
+        "strategy": "Lazr_AmericaStrategyCenter",
+        "strategyCost": 2500,
+        "altMoney": "Lazr_AmericaSupplyDropZone",
+        "altMoneyCost": 2500,
+        "defAA": "Lazr_AmericaPatriotBattery",
+        "defAACost": 1000,
+        "defSec": "Lazr_AmericaFireBase",
+        "defSecCost": 1000,
+        "superweapon": "Lazr_AmericaParticleCannonUplink",
+        "superweaponCost": 5000,
+        "superweaponPower": "SuperweaponParticleUplinkCannon",
+        "rifle": "Lazr_AmericaInfantryRanger",
+        "rifleCost": 225,
+        "rocket": "Lazr_AmericaInfantryMissileDefender",
+        "rocketCost": 300,
+        "mobileAA": "Lazr_AmericaTankAvenger",
+        "mobileAACost": 1500,
+        "frontline": "Lazr_AmericaTankCrusader",  # Laser Tank (no Tomahawk/Paladin)
+        "frontlineCost": 900,
+        "siege": "Lazr_AmericaVehicleComanche",
+        "siegeCost": 1500,
+        "heli": "Lazr_AmericaVehicleComanche",
+        "heliCost": 1500,
+        "transport": "Lazr_AmericaVehicleChinook",
+        "hero": "Lazr_AmericaInfantryColonelBurton",
+        "garrisonUnit": "Lazr_AmericaInfantryRanger",
+        "probeStrike": [
+            ("Lazr_AmericaInfantryMissileDefender", 6, []),
+            ("Lazr_AmericaVehicleHumvee", 2, ["Upgrade_AmericaTOWMissile"]),
+        ],
+        "promotions": [],
+        "upgrades": [
+            ("Upgrade_AmericaTOWMissile", 1200, "Upgrade_Vehicles"),
+            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles"),
+        ],
+    },
+    "superweapon": {
+        "id": 2,
+        "key": "superweapon",
+        "label": "USA Superweapon General",
+        "faction": "usa",
+        "prefix": "SupW_",
+        "builder": "SupW_AmericaVehicleDozer",
+        "builderCost": 1000,
+        "power": "SupW_AmericaPowerPlant",
+        "powerCost": 800,
+        "rax": "SupW_AmericaBarracks",
+        "raxCost": 600,
+        "supply": "SupW_AmericaSupplyCenter",
+        "supplyCost": 2000,
+        "factory": "SupW_AmericaWarFactory",
+        "factoryCost": 2000,
+        "airfield": "SupW_AmericaAirfield",
+        "airfieldCost": 1000,
+        "strategy": "SupW_AmericaStrategyCenter",
+        "strategyCost": 2500,
+        "altMoney": "SupW_AmericaSupplyDropZone",
+        "altMoneyCost": 2500,
+        "defAA": "SupW_AmericaPatriotBattery",
+        "defAACost": 1000,
+        "defSec": "SupW_AmericaFireBase",
+        "defSecCost": 1000,
+        "superweapon": "SupW_AmericaParticleCannonUplink",
+        "superweaponCost": 2500,
+        "superweaponPower": "SuperweaponParticleUplinkCannon",
+        "rifle": "SupW_AmericaInfantryRanger",
+        "rifleCost": 225,
+        "rocket": "SupW_AmericaInfantryMissileDefender",
+        "rocketCost": 300,
+        "mobileAA": "SupW_AmericaTankAvenger",
+        "mobileAACost": 2000,
+        "frontline": "SupW_AmericaVehicleHumvee",  # No Crusader/Paladin
+        "frontlineCost": 700,
+        "siege": "SupW_AmericaVehicleTomahawk",
+        "siegeCost": 1200,
+        "heli": "SupW_AmericaVehicleComanche",
+        "heliCost": 1800,
+        "transport": "SupW_AmericaVehicleChinook",
+        "hero": "SupW_AmericaInfantryColonelBurton",
+        "garrisonUnit": "SupW_AmericaInfantryRanger",
+        "probeStrike": [
+            ("SupW_AmericaInfantryMissileDefender", 6, []),
+            ("SupW_AmericaVehicleHumvee", 2, ["Upgrade_AmericaTOWMissile"]),
+        ],
+        "promotions": [],
+        "upgrades": [
+            ("Upgrade_AmericaTOWMissile", 1200, "Upgrade_Vehicles"),
+            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles"),
+        ],
+    },
+    "tank": {
+        "id": 3,
+        "key": "tank",
+        "label": "China Tank General",
+        "faction": "china",
+        "prefix": "Tank_",
+        "builder": "Tank_ChinaVehicleDozer",
+        "builderCost": 1000,
+        "power": "Tank_ChinaPowerPlant",
+        "powerCost": 600,
+        "rax": "Tank_ChinaBarracks",
+        "raxCost": 500,
+        "supply": "Tank_ChinaSupplyCenter",
+        "supplyCost": 2000,
+        "factory": "Tank_ChinaWarFactory",
+        "factoryCost": 2000,
+        "airfield": "Tank_ChinaAirfield",
+        "airfieldCost": 1000,
+        "strategy": "Tank_ChinaPropagandaCenter",
+        "strategyCost": 2000,
+        "altMoney": "Tank_ChinaInternetCenter",
+        "altMoneyCost": 2500,
+        "defAA": "Tank_ChinaGattlingCannon",
+        "defAACost": 1200,
+        "defSec": "Tank_ChinaBunker",
+        "defSecCost": 400,
+        "superweapon": "Tank_ChinaNuclearMissileLauncher",
+        "superweaponCost": 6000,
+        "superweaponPower": "SuperweaponNeutronMissile",
+        "rifle": "Tank_ChinaInfantryRedguard",
+        "rifleCost": 150,
+        "rocket": "Tank_ChinaInfantryTankHunter",
+        "rocketCost": 300,
+        "mobileAA": "Tank_ChinaTankGattling",
+        "mobileAACost": 700,
+        "frontline": "Tank_ChinaTankBattleMaster",
+        "frontlineCost": 700,
+        "siege": "Tank_ChinaTankEmperor",  # Tank uses Emperor (no Overlord/Inferno/Nuke Cannon)
+        "siegeCost": 1800,
+        "heli": "Tank_ChinaVehicleHelix",
+        "heliCost": 1500,
+        "transport": "Tank_ChinaVehicleHelix",
+        "hero": "Tank_ChinaInfantryBlackLotus",
+        "garrisonUnit": "Tank_ChinaInfantryRedguard",
+        "probeStrike": [
+            ("Tank_ChinaInfantryTankHunter", 5, []),
+            ("Tank_ChinaTankGattling", 1, ["Upgrade_ChinaChainGuns"]),
+        ],
+        "promotions": [],
+        "upgrades": [
+            ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles"),
+            ("Upgrade_ChinaUraniumShells", 2500, "Upgrade_Vehicles"),
+        ],
+    },
+    "infantry": {
+        "id": 4,
+        "key": "infantry",
+        "label": "China Infantry General",
+        "faction": "china",
+        "prefix": "Infa_",
+        "builder": "Infa_ChinaVehicleDozer",
+        "builderCost": 1000,
+        "power": "Infa_ChinaPowerPlant",
+        "powerCost": 600,
+        "rax": "Infa_ChinaBarracks",
+        "raxCost": 500,
+        "supply": "Infa_ChinaSupplyCenter",
+        "supplyCost": 2000,
+        "factory": "Infa_ChinaWarFactory",
+        "factoryCost": 2000,
+        "airfield": "Infa_ChinaAirfield",
+        "airfieldCost": 1000,
+        "strategy": "Infa_ChinaPropagandaCenter",
+        "strategyCost": 2000,
+        "altMoney": "Infa_ChinaInternetCenter",
+        "altMoneyCost": 2500,
+        "defAA": "Infa_ChinaGattlingCannon",
+        "defAACost": 1200,
+        "defSec": "Infa_ChinaBunker",
+        "defSecCost": 400,
+        "superweapon": "Infa_ChinaNuclearMissileLauncher",
+        "superweaponCost": 5000,
+        "superweaponPower": "SuperweaponNeutronMissile",
+        "rifle": "Infa_ChinaInfantryMiniGunner",  # AlwaysUnlocked! Replaces Red Guard
+        "rifleCost": 350,
+        "rocket": "Infa_ChinaInfantryTankHunter",
+        "rocketCost": 300,
+        "mobileAA": "Infa_ChinaVehicleListeningOutpost",  # No Gattling Tank/BattleMaster/Overlord
+        "mobileAACost": 1200,
+        "frontline": "Infa_ChinaVehicleTroopCrawler",
+        "frontlineCost": 1400,
+        "siege": "Infa_ChinaVehicleInfernoCannon",
+        "siegeCost": 900,
+        "heli": "Infa_ChinaVehicleHelix",
+        "heliCost": 1500,
+        "transport": "Infa_ChinaVehicleHelix",
+        "hero": "Infa_ChinaInfantryBlackLotus",
+        "garrisonUnit": "Infa_ChinaInfantryMiniGunner",
+        "probeStrike": [
+            ("Infa_ChinaInfantryTankHunter", 8, []),
+        ],
+        "promotions": [],
+        "upgrades": [
+            ("Upgrade_ChinaBlackNapalm", 2000, "Upgrade_Vehicles"),
+        ],
+    },
+    "nuke": {
+        "id": 5,
+        "key": "nuke",
+        "label": "China Nuke General",
+        "faction": "china",
+        "prefix": "Nuke_",
+        "builder": "Nuke_ChinaVehicleDozer",
+        "builderCost": 1000,
+        "power": "Nuke_ChinaPowerPlant",
+        "powerCost": 600,
+        "rax": "Nuke_ChinaBarracks",
+        "raxCost": 500,
+        "supply": "Nuke_ChinaSupplyCenter",
+        "supplyCost": 2000,
+        "factory": "Nuke_ChinaWarFactory",
+        "factoryCost": 2000,
+        "airfield": "Nuke_ChinaAirfield",
+        "airfieldCost": 1000,
+        "strategy": "Nuke_ChinaPropagandaCenter",
+        "strategyCost": 2000,
+        "altMoney": "Nuke_ChinaInternetCenter",
+        "altMoneyCost": 2500,
+        "defAA": "Nuke_ChinaGattlingCannon",
+        "defAACost": 1200,
+        "defSec": "Nuke_ChinaBunker",
+        "defSecCost": 400,
+        "superweapon": "Nuke_ChinaNuclearMissileLauncher",
+        "superweaponCost": 4500,
+        "superweaponPower": "SuperweaponNeutronMissile",
+        "rifle": "Nuke_ChinaInfantryRedguard",
+        "rifleCost": 175,
+        "rocket": "Nuke_ChinaInfantryTankHunter",
+        "rocketCost": 300,
+        "mobileAA": "Nuke_ChinaTankGattling",
+        "mobileAACost": 800,
+        "frontline": "Nuke_ChinaTankBattleMaster",
+        "frontlineCost": 800,
+        "siege": "Nuke_ChinaVehicleNukeLauncher",
+        "siegeCost": 1600,
+        "heli": "Nuke_ChinaVehicleHelix",
+        "heliCost": 1750,
+        "transport": "Nuke_ChinaVehicleHelix",
+        "hero": "Nuke_ChinaInfantryBlackLotus",
+        "garrisonUnit": "Nuke_ChinaInfantryRedguard",
+        "probeStrike": [
+            ("Nuke_ChinaInfantryTankHunter", 5, []),
+            ("Nuke_ChinaTankGattling", 1, ["Upgrade_ChinaChainGuns"]),
+        ],
+        "promotions": [],
+        "upgrades": [
+            ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles"),
+            ("Upgrade_ChinaUraniumShells", 2500, "Upgrade_Vehicles"),
+        ],
+    },
+    "toxin": {
+        "id": 6,
+        "key": "toxin",
+        "label": "GLA Toxin General",
+        "faction": "gla",
+        "prefix": "Chem_",
+        "builder": "Chem_GLAInfantryWorker",
+        "builderCost": 200,
+        "power": "",
+        "powerCost": 0,
+        "rax": "Chem_GLABarracks",
+        "raxCost": 500,
+        "supply": "Chem_GLASupplyStash",
+        "supplyCost": 1500,
+        "factory": "Chem_GLAArmsDealer",
+        "factoryCost": 2000,
+        "airfield": "",
+        "airfieldCost": 0,
+        "strategy": "Chem_GLAPalace",
+        "strategyCost": 2500,
+        "altMoney": "Chem_GLABlackMarket",
+        "altMoneyCost": 2500,
+        "defAA": "Chem_GLAStingerSite",
+        "defAACost": 900,
+        "defSec": "Chem_GLATunnelNetwork",
+        "defSecCost": 800,
+        "superweapon": "Chem_GLAScudStorm",
+        "superweaponCost": 5000,
+        "superweaponPower": "SuperweaponScudStorm",
+        "rifle": "Chem_GLAInfantryRebel",
+        "rifleCost": 150,
+        "rocket": "Chem_GLAInfantryTunnelDefender",
+        "rocketCost": 300,
+        "mobileAA": "Chem_GLAVehicleQuadCannon",
+        "mobileAACost": 750,
+        "frontline": "Chem_GLATankScorpion",
+        "frontlineCost": 600,
+        "siege": "Chem_GLAVehicleRocketBuggy",
+        "siegeCost": 900,
+        "radar": "Chem_GLAVehicleRadarVan",
+        "radarCost": 500,
+        "transport": "GLASneakAttackTunnelNetwork",
+        "hero": "Chem_GLAInfantryJarmenKell",
+        "garrisonUnit": "Chem_GLAInfantryTunnelDefender",
+        "probeStrike": [
+            ("Chem_GLAVehicleRocketBuggy", 6, ["Upgrade_GLABuggyAmmo", "Upgrade_GLAAPRockets"]),
+            ("Chem_GLAVehicleQuadCannon", 4, ["Upgrade_GLAAPBullets"]),
+        ],
+        "promotions": ["toxin:SCIENCE_SneakAttack"],
+        "upgrades": [
+            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles"),
+            ("Upgrade_GLAAPRockets", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLAAPBullets", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLAJunkRepair", 1000, "Upgrade_Vehicles"),
+        ],
+    },
+    "demolition": {
+        "id": 7,
+        "key": "demolition",
+        "label": "GLA Demolition General",
+        "faction": "gla",
+        "prefix": "Demo_",
+        "builder": "Demo_GLAInfantryWorker",
+        "builderCost": 200,
+        "power": "",
+        "powerCost": 0,
+        "rax": "Demo_GLABarracks",
+        "raxCost": 500,
+        "supply": "Demo_GLASupplyStash",
+        "supplyCost": 1500,
+        "factory": "Demo_GLAArmsDealer",
+        "factoryCost": 2000,
+        "airfield": "",
+        "airfieldCost": 0,
+        "strategy": "Demo_GLAPalace",
+        "strategyCost": 2500,
+        "altMoney": "Demo_GLABlackMarket",
+        "altMoneyCost": 2500,
+        "defAA": "Demo_GLAStingerSite",
+        "defAACost": 900,
+        "defSec": "Demo_GLATunnelNetwork",
+        "defSecCost": 800,
+        "superweapon": "Demo_GLAScudStorm",
+        "superweaponCost": 5000,
+        "superweaponPower": "SuperweaponScudStorm",
+        "rifle": "Demo_GLAInfantryRebel",
+        "rifleCost": 150,
+        "rocket": "Demo_GLAInfantryTunnelDefender",
+        "rocketCost": 300,
+        "mobileAA": "Demo_GLAVehicleQuadCannon",
+        "mobileAACost": 700,
+        "frontline": "Demo_GLATankScorpion",
+        "frontlineCost": 600,
+        "siege": "Demo_GLAVehicleRocketBuggy",
+        "siegeCost": 900,
+        "radar": "Demo_GLAVehicleRadarVan",
+        "radarCost": 500,
+        "transport": "GLASneakAttackTunnelNetwork",
+        "hero": "Demo_GLAInfantryJarmenKell",
+        "garrisonUnit": "Demo_GLAInfantryTunnelDefender",
+        "probeStrike": [
+            ("Demo_GLAVehicleRocketBuggy", 6, ["Upgrade_GLABuggyAmmo", "Upgrade_GLAAPRockets"]),
+            ("Demo_GLAVehicleQuadCannon", 4, ["Upgrade_GLAAPBullets"]),
+        ],
+        "promotions": ["demolition:SCIENCE_SneakAttack"],
+        "upgrades": [
+            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles"),
+            ("Upgrade_GLAAPRockets", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLAAPBullets", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLAJunkRepair", 1000, "Upgrade_Vehicles"),
+        ],
+    },
+    "stealth": {
+        "id": 8,
+        "key": "stealth",
+        "label": "GLA Stealth General",
+        "faction": "gla",
+        "prefix": "Slth_",
+        "builder": "Slth_GLAInfantryWorker",
+        "builderCost": 200,
+        "power": "",
+        "powerCost": 0,
+        "rax": "Slth_GLABarracks",
+        "raxCost": 500,
+        "supply": "Slth_GLASupplyStash",
+        "supplyCost": 1500,
+        "factory": "Slth_GLAArmsDealer",
+        "factoryCost": 2000,
+        "airfield": "",
+        "airfieldCost": 0,
+        "strategy": "Slth_GLAPalace",
+        "strategyCost": 2500,
+        "altMoney": "Slth_GLABlackMarket",
+        "altMoneyCost": 2500,
+        "defAA": "Slth_GLAStingerSite",
+        "defAACost": 900,
+        "defSec": "Slth_GLATunnelNetwork",
+        "defSecCost": 800,
+        "superweapon": "Slth_GLAScudStorm",
+        "superweaponCost": 5000,
+        "superweaponPower": "SuperweaponScudStorm",
+        "rifle": "Slth_GLAInfantryRebel",
+        "rifleCost": 150,
+        "rocket": "Slth_GLAInfantryTunnelDefender",
+        "rocketCost": 300,
+        "mobileAA": "Slth_GLAVehicleQuadCannon",
+        "mobileAACost": 700,
+        "frontline": "Slth_GLAVehicleTechnical",  # No Scorpion/Marauder/SCUD Launcher
+        "frontlineCost": 500,
+        "siege": "Slth_GLAVehicleRocketBuggy",
+        "siegeCost": 900,
+        "radar": "Slth_GLAVehicleRadarVan",
+        "radarCost": 500,
+        "transport": "GLASneakAttackTunnelNetwork",
+        "hero": "Slth_GLAInfantryJarmenKell",
+        "garrisonUnit": "Slth_GLAInfantryTunnelDefender",
+        "probeStrike": [
+            ("Slth_GLAVehicleRocketBuggy", 6, ["Upgrade_GLABuggyAmmo", "Upgrade_GLAAPRockets"]),
+            ("Slth_GLAVehicleQuadCannon", 4, ["Upgrade_GLAAPBullets"]),
+        ],
+        "promotions": ["stealth:SCIENCE_SneakAttack", "stealth:Slth_SCIENCE_GPSScrambler"],
+        "gpsPower": "Slth_SuperweaponGPSScrambler",
+        "upgrades": [
+            ("Upgrade_GLACamouflage", 1500, "Upgrade_GLACamouflage"),
+            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles"),
+            ("Upgrade_GLAAPRockets", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLAAPBullets", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLAJunkRepair", 1000, "Upgrade_Vehicles"),
+        ],
+    },
+}
+
+# Verified 8 Challenge map profiles (coordinates from tools/cluster-editor/public/maps/*.map).
+MAP_PROFILES: dict[str, dict[str, Any]] = {
+    "air_force": {
+        "mapName": "GC_AirGeneral",
+        "pStart": (268.0, 456.0),
+        "primaryDock": (108.0, 304.0),
+        "secondaryDock": (1149.0, 361.0),
+        "enemyCenter": (1722.0, 2293.0),
+        "waterBarrier": False,
+        "breachDropPos": (1178.0, 1058.0),
+        "openingStrikeDockHazard": False,
+    },
+    "laser": {
+        "mapName": "GC_LaserGeneral",
+        "pStart": (468.0, 283.0),
+        "primaryDock": (559.0, 509.0),
+        "secondaryDock": (1632.0, 1646.0),
+        "enemyCenter": (1383.0, 2018.0),
+        "waterBarrier": False,
+        "breachDropPos": (1797.0, 873.0),
+        "openingStrikeDockHazard": False,
+    },
+    "superweapon": {
+        "mapName": "GC_SuperWeaponsGeneral",
+        "pStart": (920.0, 474.0),
+        "primaryDock": (657.0, 406.0),
+        "secondaryDock": (1500.0, 814.0),
+        "enemyCenter": (2031.0, 2390.0),
+        "waterBarrier": True,
+        "breachDropPos": (1175.0, 1425.0),
+        "openingStrikeDockHazard": True,
+    },
+    "tank": {
+        "mapName": "GC_TankGeneral",
+        "pStart": (422.0, 433.0),
+        "primaryDock": (238.0, 253.0),
+        "secondaryDock": (829.0, 680.0),
+        "enemyCenter": (3384.0, 2319.0),
+        "waterBarrier": False,
+        "breachDropPos": (1515.0, 1820.0),
+        "openingStrikeDockHazard": False,
+    },
+    "nuke": {
+        "mapName": "GC_NukeGeneral",
+        "pStart": (307.0, 320.0),
+        "primaryDock": (122.0, 124.0),
+        "secondaryDock": (122.0, 965.0),
+        "enemyCenter": (1900.0, 2900.0),
+        "waterBarrier": False,
+        "breachDropPos": (593.0, 2677.0),
+        "openingStrikeDockHazard": False,
+    },
+    "stealth": {
+        "mapName": "GC_Stealth",
+        "pStart": (2516.0, 579.0),
+        "primaryDock": (2695.0, 425.0),
+        "secondaryDock": (2620.0, 392.0),
+        "enemyCenter": (803.0, 1355.0),
+        "waterBarrier": False,
+        "breachDropPos": (1883.0, 1317.0),
+        "openingStrikeDockHazard": False,
+    },
+    "toxin": {
+        "mapName": "GC_ChemGeneral",
+        "pStart": (298.0, 306.0),
+        "primaryDock": (127.0, 144.0),
+        "secondaryDock": (2286.0, 209.0),
+        "enemyCenter": (1445.0, 2261.0),
+        "waterBarrier": False,
+        "breachDropPos": (593.0, 837.0),
+        "openingStrikeDockHazard": False,
+    },
+    "boss": {
+        "mapName": "GC_ChinaBoss",
+        "pStart": (349.0, 316.0),
+        "primaryDock": (176.0, 551.0),
+        "secondaryDock": (1089.0, 1413.0),
+        "enemyCenter": (940.0, 3416.0),
+        "waterBarrier": False,
+        "breachDropPos": (547.0, 1455.0),
+        "openingStrikeDockHazard": False,
+    },
+}
+
+
+def _resolve_general(spec: str) -> dict[str, Any]:
+    idx = fixture._parse_general_index(spec)
+    for prof in GENERAL_PROFILES.values():
+        if prof["id"] == idx:
+            return prof
+    raise ValueError(f"Unsupported general spec: {spec!r}")
+
+
+def _starter_triplet(gen_id: int) -> list[int]:
+    """Return 3 starter generals (one per faction) including gen_id."""
+    usa = gen_id if 0 <= gen_id <= 2 else 2
+    china = gen_id if 3 <= gen_id <= 5 else 3
+    gla = gen_id if 6 <= gen_id <= 8 else 8
+    return sorted({usa, china, gla})
+
+
+def _basis_vectors(map_prof: dict[str, Any]) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Return (forward, right) unit vectors pointing from pStart toward enemyCenter."""
+    px, py = map_prof["pStart"]
+    ex, ey = map_prof["enemyCenter"]
+    dx, dy = ex - px, ey - py
+    dist = math.hypot(dx, dy)
+    if dist < 1.0:
+        return (1.0, 0.0), (0.0, 1.0)
+    fx, fy = dx / dist, dy / dist
+    rx, ry = -fy, fx
+    return (fx, fy), (rx, ry)
+
+
+def _cc_offset(map_prof: dict[str, Any], fwd: float, right: float) -> dict[str, Any]:
+    (fx, fy), (rx, ry) = _basis_vectors(map_prof)
+    return {
+        "anchor": "local_cc",
+        "dx": round(fx * fwd + rx * right, 1),
+        "dy": round(fy * fwd + ry * right, 1),
+    }
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    for attempt in range(80):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 79:
+                raise
+            time.sleep(0.005)
+
+
+def _read_status(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _map_clusters_v3(map_key: str, profile_obj: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build valid Foundry v3 clusters for map_key from testing_catalog."""
+    base_clusters = all_testing_clusters()[map_key]
+    med_scaling = profile_obj["scaling"]["gameDifficulty"]["medium"]
+    weak_by_tier = {
+        "easy": ["anti_rifle_infantry"],
+        "medium": ["anti_light_vehicle"],
+        "hard": ["anti_light_vehicle", "anti_tank"],
+    }
+    out: list[dict[str, Any]] = []
+    for c in base_clusters:
+        idx = int(c["clusterIndex"])
+        tier = str(c["tier"])
+        ck = f"c{idx:02d}"
+        wlist = list(weak_by_tier.get(tier, ["anti_light_vehicle"]))
+        slot_units: list[dict[str, Any]] = []
+        for u in c["units"]:
+            ui = int(u["unitIndex"])
+            uk = f"u{ui:02d}"
+            # Compute deterministic unique AP location ID matching constants.py
+            from worlds.generalszh.constants import cluster_runtime_key, cluster_unit_location_id
+
+            slot_units.append(
+                {
+                    "unitKey": uk,
+                    "rootId": f"{ck}.{uk}",
+                    "runtimeKey": cluster_runtime_key(map_key, idx, ui),
+                    "apLocationId": cluster_unit_location_id(map_key, idx, ui),
+                    "defenderTemplate": u["defenderTemplate"],
+                    "displayName": u.get("displayName", u["defenderTemplate"]),
+                    "upgrades": [],
+                    "weaponSetFlags": [],
+                }
+            )
+        out.append(
+            {
+                "clusterKey": ck,
+                "label": c["label"],
+                "tier": tier,
+                "clusterClass": wlist[0],
+                "primaryRequirement": wlist[0],
+                "requiredWeaknesses": wlist,
+                "yellowRequirement": None,
+                "requiredMissionGate": c.get("requiredMissionGate", "none"),
+                "center": copy.deepcopy(c["center"]),
+                "defendRadius": 375.0,
+                "maxChaseRadius": 500.0,
+                "tierScaling": copy.deepcopy(med_scaling[tier]),
+                "units": slot_units,
+            }
+        )
+    return out
+
+
+def build_bridge_payloads(
+    *,
+    gen_prof: dict[str, Any],
+    map_key: str,
+    seed_id: str,
+    nonce: str,
+    unlocked_groups: list[str],
+    promotion_mode: str = "earned",
+    grant_promotions: list[str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    gen_id = int(gen_prof["id"])
+    if promotion_mode == "shuffled_optional":
+        starters = _starter_triplet(gen_id)
+        profile_hash, profile_obj = fixture._load_compiled_foundry_combat_profile()
+        slot_payload = build_slot_data_shell(
+            seed_id=seed_id,
+            slot_name="FixturePlayer",
+            session_nonce=nonce,
+            unlock_preset="default",
+        )
+        slot_payload["version"] = 3
+        slot_payload["logicModel"] = "generalszh-foundry-optional-promotions-v1"
+        slot_payload["sourceHash"] = hashlib.sha256(profile_hash.encode("utf-8")).hexdigest()
+        slot_payload["combatProfileHash"] = profile_hash
+        slot_payload["combatProfile"] = profile_obj
+        slot_payload["candidateOnly"] = True
+        slot_payload["starterGenerals"] = starters
+        slot_payload["promotionPolicy"] = {"schemaVersion": 2, "mode": "shuffled_optional"}
+        slot_payload["upgradePolicy"] = {"schemaVersion": 3, "delivery": "free"}
+        slot_payload["maps"][map_key]["clusters"] = _map_clusters_v3(map_key, profile_obj)
+    else:
+        starters = [gen_id]
+        slot_payload = build_testing_slot_data(
+            seed_id=seed_id,
+            slot_name="FixturePlayer",
+            session_nonce=nonce,
+            unlock_preset="default",
+            starter_generals=(gen_id,),
+        )
+
+    raw_slot_bytes = canonical_slot_data_json(slot_payload).encode("utf-8")
+    slot_hash = "sha256:" + hashlib.sha256(raw_slot_bytes).hexdigest()
+
+    received_items: list[dict[str, Any]] = []
+    seq = 0
+    for gid in unlocked_groups:
+        seq += 1
+        received_items.append({"sequence": seq, "kind": "unlock_group", "groupId": gid})
+    for pkey in (grant_promotions or []):
+        seq += 1
+        rec: dict[str, Any] = {"sequence": seq, "kind": "grant_promotion", "groupId": pkey}
+        if pkey in PROMO_ITEM_IDS:
+            rec["apItemId"] = PROMO_ITEM_IDS[pkey]
+        received_items.append(rec)
+
+    inbound_payload: dict[str, Any] = {
+        "bridgeVersion": 1,
+        "seedId": seed_id,
+        "slotName": "FixturePlayer",
+        "sessionNonce": nonce,
+        "slotDataVersion": int(slot_payload["version"]),
+        "slotDataPath": "Seed-Slot-Data.json",
+        "slotDataHash": slot_hash,
+        "unlockedUnits": [],
+        "unlockedBuildings": [],
+        "unlockedGroupIds": list(unlocked_groups),
+        "completedChecks": [],
+        "unlockedGenerals": list(starters),
+        "startingGenerals": list(starters),
+        "seedStarterGenerals": list(starters),
+        "completedLocations": [],
+        "capturedBuildingState": [],
+        "supplyPileState": [],
+        "sessionOptions": {
+            "startingCashBonus": 0,
+            "productionMultiplier": 1.0,
+            "disableZoomLimit": False,
+            "starterGenerals": list(starters),
+        },
+        "receivedItems": received_items,
+    }
+    if promotion_mode == "shuffled_optional":
+        inbound_payload["promotionMode"] = "shuffled_optional"
+        inbound_payload["upgradeMode"] = "free-v3"
+    if map_key == "boss":
+        inbound_payload["receivedVictoryMedals"] = list(ALL_VICTORY_MEDALS)
+    return slot_payload, inbound_payload
+
+
+def _kit_defs(gen_prof: dict[str, Any], horizon_override: int | None = None) -> list[dict[str, Any]]:
+    faction = gen_prof["faction"]
+    hold_h = horizon_override if horizon_override is not None else 21600
+    win_h = horizon_override if horizon_override is not None else 27000
+
+    base_hold = [
+        "Shared_BaseDefenses",
+        "Shared_WarFactoriesArmsDealers",
+        "Shared_MachineGunVehicles",
+        "Shared_InfantryVehicles",
+    ]
+    if faction == "usa":
+        base_hold += ["Shared_MiscVehicles", "Shared_Tanks"]
+    elif faction == "china":
+        base_hold += ["Shared_Tanks"]
+
+    win_groups = list(dict.fromkeys(base_hold + [
+        "Shared_RocketInfantry",
+        "Shared_MiscInfantry",
+        "Shared_Artillery",
+        "Shared_StrategyBuildings",
+        "Shared_AltMoneyBuildings",
+        "Upgrade_Vehicles",
+        "Upgrade_Radar",
+    ]))
+    if faction in ("usa", "china"):
+        win_groups = list(dict.fromkeys(win_groups + ["Shared_AirFields", "Shared_ComanchesHelixes"]))
+
+    win_sw_groups = list(dict.fromkeys(win_groups + ["Shared_Superweapons"]))
+    promos = list(gen_prof.get("promotions", []))
+
+    return [
+        {
+            "id": "00_default_catalog_smoke",
+            "desc": "Default v2 catalog spawn smoke (verifies dry-land cluster spawn with windows=0).",
+            "kind": "smoke",
+            "groups": [],
+            "horizon": 300,
+            "mode": "smoke",
+        },
+        {
+            "id": "01_baseline_always_unlocked",
+            "desc": "Always-unlocked baseline only.",
+            "kind": "macro",
+            "groups": [],
+            "horizon": hold_h,
+            "mode": "baseline",
+        },
+        {
+            "id": "02_hold_base_defenses",
+            "desc": "Early Hold kit: BaseDefenses only.",
+            "kind": "macro",
+            "groups": ["Shared_BaseDefenses"],
+            "horizon": hold_h,
+            "mode": "def_only",
+        },
+        {
+            "id": "03_hold_defenses_rpg",
+            "desc": "Early Hold kit: BaseDefenses + RocketInfantry.",
+            "kind": "macro",
+            "groups": ["Shared_BaseDefenses", "Shared_RocketInfantry"],
+            "horizon": hold_h,
+            "mode": "def_rpg",
+        },
+        {
+            "id": "04_hold_mobile_aa",
+            "desc": "Early Hold kit (no static defenses): Factory + Mobile AA / InfantryVehicles.",
+            "kind": "macro",
+            "groups": [g for g in base_hold if g != "Shared_BaseDefenses"],
+            "horizon": hold_h,
+            "mode": "mobile_only",
+        },
+        {
+            "id": "05_hold_combined",
+            "desc": "Combined Hold kit: Defenses + Factory + Mobile AA / Frontline.",
+            "kind": "macro",
+            "groups": base_hold,
+            "horizon": hold_h,
+            "mode": "hold_combined",
+        },
+        {
+            "id": "06_hold_tech",
+            "desc": "Hold + Tech/Misc kit: Defenses + Factory + Mobile AA + MiscInfantry + Strategy.",
+            "kind": "macro",
+            "groups": list(dict.fromkeys(base_hold + ["Shared_MiscInfantry", "Shared_StrategyBuildings"])),
+            "horizon": hold_h,
+            "mode": "hold_tech",
+        },
+        {
+            "id": "07_win_siege_no_sw",
+            "desc": "Full Ground/Eco Siege without Superweapon.",
+            "kind": "macro",
+            "groups": win_groups,
+            "horizon": win_h,
+            "mode": "win_no_sw",
+        },
+        {
+            "id": "08_win_full_v3",
+            "desc": "Full Win/Siege (v3 shuffled_optional with transport/promotions).",
+            "kind": "macro",
+            "groups": win_groups,
+            "promotionMode": "shuffled_optional",
+            "grantPromotions": promos,
+            "horizon": win_h,
+            "mode": "win_full",
+        },
+        {
+            "id": "09_win_superweapon_v3",
+            "desc": "Full Late-Game Win with Superweapon (v3 shuffled_optional).",
+            "kind": "macro",
+            "groups": win_sw_groups,
+            "promotionMode": "shuffled_optional",
+            "grantPromotions": promos,
+            "horizon": win_h,
+            "mode": "win_sw",
+        },
+        {
+            "id": "08b_breach_probe",
+            "desc": "Faction transport/breach probe (Chinook / Helix / Sneak Attack) against Hard camp.",
+            "kind": "probe",
+            "groups": win_groups,
+            "promotionMode": "shuffled_optional",
+            "grantPromotions": promos,
+            "withSuperweapon": False,
+            "horizon": 5400,
+            "mode": "breach_probe",
+        },
+        {
+            "id": "09b_superweapon_breach_probe",
+            "desc": "Faction transport/breach probe + Superweapon against enemy base.",
+            "kind": "probe",
+            "groups": win_sw_groups,
+            "promotionMode": "shuffled_optional",
+            "grantPromotions": promos,
+            "withSuperweapon": True,
+            "horizon": 5400,
+            "mode": "breach_probe_sw",
+        },
+    ]
+
+
+class FactionMacroController:
+    """Adaptive step_pause macro controller supporting USA, China, and GLA."""
+
+    def __init__(self, gen_prof: dict[str, Any], map_prof: dict[str, Any], map_key: str, kit: dict[str, Any]):
+        self.g = gen_prof
+        self.m = map_prof
+        self.map_key = map_key
+        self.faction = gen_prof["faction"]
+        self.kit = kit
+        self.groups = set(kit["groups"])
+        self.mode = kit["mode"]
+        self.horizon = int(kit["horizon"])
+        self.seq = 0
+        self.log: list[dict[str, Any]] = []
+
+        self.built: dict[str, int] = {}
+        self.built_frame: dict[str, int] = {}
+        self.built_expected_prod: dict[str, int] = {}
+        self.done_buildings: set[str] = set()
+        self.did_upgrades: set[str] = set()
+        self.last_build_frame = -9999
+        self.last_stash_attempt_frame = -9999
+        self.last_rax_unit_frame = -9999
+        self.last_fac_unit_frame = -9999
+        self.last_cc_unit_frame = -9999
+        self.last_prod_count = 0
+        self.queued_builders = 0
+        self.sent_c00_frame = -9999
+        self.sent_c01_frame = -9999
+        self.sent_c00_tries = 0
+        self.sent_c01_tries = 0
+        self.sw_loss_hit = False
+
+        centers = MAP_CLUSTER_CENTERS[map_key]
+        self.c00_pos = {"x": centers[0][0], "y": centers[0][1]}
+        self.c01_pos = {"x": centers[1][0], "y": centers[1][1]} if len(centers) > 1 else None
+
+    def _note(self, frame: int, msg: str) -> None:
+        self.log.append({"frame": frame, "min": round(frame / 1800.0, 2), "action": msg})
+
+    def _count_alive_checks(self, status: dict[str, Any], tier: str) -> int:
+        sc = status.get("spawnedChecks") or {}
+        return sum(1 for u in (sc.get("units") or []) if u.get("tier") == tier)
+
+    def next_command(self, status: dict[str, Any] | None) -> dict[str, Any]:
+        self.seq += 1
+        if status is None:
+            return {"sequence": self.seq, "command": "step", "frames": 15}
+
+        frame = int(status.get("logicFrame", 0))
+        cash = int(status.get("cash", 0))
+        cc_cnt = int(status.get("commandCenterCount", 0))
+        prod_cnt = int(status.get("productionBuildingCount", 0))
+        prod_hp = float(status.get("productionBuildingHpPct", 0.0))
+        army_cnt = int(status.get("armyCount", 0))
+        wave_u = int((status.get("enemyWavePressureNearBase") or {}).get("unitCount", 0))
+        counters = status.get("counters") or {}
+
+        if counters.get("victory") or counters.get("defeat"):
+            self._note(frame, f"mission_ended victory={counters.get('victory')} defeat={counters.get('defeat')}")
+            return {"sequence": self.seq, "command": "quit"}
+        if frame >= self.horizon:
+            self._note(frame, "reached_horizon")
+            return {"sequence": self.seq, "command": "quit"}
+        if frame > 120 and cc_cnt == 0 and prod_cnt == 0:
+            self._note(frame, "base_wiped_defeat")
+            return {"sequence": self.seq, "command": "quit"}
+
+        actions: list[dict[str, Any]] = []
+        step_frames = 300
+
+        # Detect scripted opening dock strike on GC_SuperWeaponsGeneral
+        if self.m.get("openingStrikeDockHazard") and self.built.get("supply", 0) > 0 and prod_cnt < self.last_prod_count and 700 <= frame <= 1100:
+            self._note(frame, f"detected_opening_strike_loss prod {self.last_prod_count}->{prod_cnt}")
+            self.built["supply"] = 0
+            self.built_frame.pop("supply", None)
+            self.done_buildings.discard("supply")
+            self.last_stash_attempt_frame = -9999
+            self.last_build_frame = -9999
+
+        if frame >= 9000 and prod_cnt < self.last_prod_count:
+            self.sw_loss_hit = True
+            self._note(frame, f"late_prod_loss prod {self.last_prod_count}->{prod_cnt}")
+
+        # USA/China single Dozer must finish the current structure before taking another build order;
+        # keep GLA's multi-worker timing intact.
+        if self.faction in ("usa", "china"):
+            can_build_struct = (self.last_build_frame < 0) or (
+                (frame - self.last_build_frame) >= 600
+                and (prod_cnt == 0 or prod_hp >= 95.0 or (frame - self.last_build_frame) >= 1500)
+            )
+        else:
+            extra_builder_out = (self.queued_builders >= 1) and (frame - self.last_cc_unit_frame >= 600)
+            build_gap = 600 if extra_builder_out else 1050
+            can_build_struct = (self.last_build_frame < 0) or ((frame - self.last_build_frame) >= build_gap)
+        if self.mode == "baseline" and wave_u >= 3 and self.built.get("defAA", 0) == 0:
+            can_build_struct = False
+
+        # Per-building elapsed completion timers (avoids prod_hp averaging trap and premature queue)
+        # Also require productionBuildingCount >= expected count recorded when the building was placed.
+        def _bld_ready(bk: str, min_frames: int) -> bool:
+            if bk not in self.built_frame or (frame - self.built_frame[bk]) < min_frames:
+                return False
+            if prod_cnt < self.built_expected_prod.get(bk, 1):
+                return False
+            if self.faction in ("usa", "china"):
+                return prod_hp >= 95.0 or (frame - self.built_frame[bk]) >= (min_frames + 900)
+            return True
+
+        supply_done = _bld_ready("supply", 1100)
+        rax_done = _bld_ready("rax", 1200)
+        fac_done = _bld_ready("fac", 1800)
+        strat_done = _bld_ready("strat", 2700)
+        alt_done = _bld_ready("alt", 1800)
+        for bk, done in (("supply", supply_done), ("rax", rax_done), ("fac", fac_done), ("strat", strat_done), ("alt", alt_done)):
+            if done:
+                self.done_buildings.add(bk)
+
+        def bld_struct(key: str, template: str, pos: dict[str, Any], cost: int, tag: str = "") -> bool:
+            nonlocal cash, can_build_struct
+            if not template or not can_build_struct or cash < cost:
+                return False
+            act: dict[str, Any] = {
+                "type": "build",
+                "template": template,
+                "pos": pos,
+                "instantComplete": False,
+                "autoFindLocation": True,
+            }
+            if tag:
+                act["tag"] = tag
+            actions.append(act)
+            cash -= cost
+            self.built[key] = self.built.get(key, 0) + 1
+            if key not in self.built_frame:
+                self.built_frame[key] = frame
+                self.built_expected_prod[key] = prod_cnt + 1
+            self.last_build_frame = frame
+            can_build_struct = False
+            self._note(frame, f"build_struct {template} (#{self.built[key]})")
+            return True
+
+        def bld_unit(template: str, cost: int, count: int = 1) -> int:
+            nonlocal cash
+            if not template:
+                return 0
+            made = 0
+            for _ in range(count):
+                if cash < cost:
+                    break
+                actions.append({"type": "build", "template": template})
+                cash -= cost
+                made += 1
+            if made:
+                self._note(frame, f"train {made}x {template}")
+            return made
+
+        g = self.g
+        m = self.m
+        pdx, pdy = m["primaryDock"]
+        sdx, sdy = m["secondaryDock"]
+        dock_hazard = bool(m.get("openingStrikeDockHazard"))
+
+        # --- Phase 1: Builders & Economy ---
+        if frame <= 60 and self.queued_builders == 0:
+            cnt = 2 if self.faction == "gla" else 1
+            made = bld_unit(g["builder"], g["builderCost"], count=cnt)
+            self.queued_builders += made
+            if made:
+                self.last_cc_unit_frame = frame
+
+        if self.faction in ("usa", "china"):
+            # USA/China: Power Plant -> Supply Center (once dock hazard clears) -> Barracks -> DefAA -> War Factory
+            if self.built.get("power", 0) == 0:
+                bld_struct("power", g["power"], _cc_offset(m, -80, -160), g["powerCost"], tag="pp_1")
+            elif self.built.get("supply", 0) == 0 and (not dock_hazard or frame >= 900) and (frame - self.last_stash_attempt_frame >= 300):
+                if bld_struct("supply", g["supply"], {"x": pdx, "y": pdy}, g["supplyCost"], tag="supply_main"):
+                    self.last_stash_attempt_frame = frame
+            elif self.built.get("rax", 0) == 0:
+                bld_struct("rax", g["rax"], _cc_offset(m, -20, 200), g["raxCost"], tag="rax_1")
+            elif self.built.get("power", 0) == 1 and (self.built.get("fac", 0) >= 1 or self.built.get("defAA", 0) >= 1):
+                bld_struct("power", g["power"], _cc_offset(m, -140, -240), g["powerCost"], tag="pp_2")
+        else:
+            # GLA: Barracks first on dock-hazard maps, Supply Stash after f>=900
+            if self.mode == "baseline":
+                if self.built.get("supply", 0) == 0 and (frame - self.last_stash_attempt_frame >= 300):
+                    if bld_struct("supply", g["supply"], {"x": pdx, "y": pdy}, g["supplyCost"], tag="supply_main"):
+                        self.last_stash_attempt_frame = frame
+                elif self.built.get("rax", 0) == 0 and frame >= 900:
+                    bld_struct("rax", g["rax"], _cc_offset(m, 140, 80), g["raxCost"], tag="rax_1")
+            else:
+                if self.built.get("rax", 0) == 0:
+                    bld_struct("rax", g["rax"], _cc_offset(m, 140, 80), g["raxCost"], tag="rax_1")
+                elif self.built.get("supply", 0) == 0 and (not dock_hazard or frame >= 900) and (frame - self.last_stash_attempt_frame >= 300):
+                    if bld_struct("supply", g["supply"], {"x": pdx, "y": pdy}, g["supplyCost"], tag="supply_main"):
+                        self.last_stash_attempt_frame = frame
+
+        # Extra workers for GLA
+        if self.faction == "gla" and self.built.get("supply", 0) >= 1 and self.queued_builders < 5 and frame >= 1500 and prod_cnt >= 1 and wave_u == 0 and (frame - self.last_cc_unit_frame >= 600):
+            made = bld_unit(g["builder"], g["builderCost"], count=min(2, 5 - self.queued_builders))
+            if made:
+                self.queued_builders += made
+                self.last_cc_unit_frame = frame
+
+        # --- Phase 2: Base Defenses (oriented toward enemyCenter!) ---
+        if "Shared_BaseDefenses" in self.groups and rax_done:
+            def_goal = 3 if self.mode in ("def_only", "def_rpg") else 2
+            sec_goal = 2 if self.mode in ("def_only", "def_rpg") else 1
+            aa_offsets = [(220, -110), (220, 120), (280, 0)]
+            sec_offsets = [(150, -160), (150, 170)]
+            if self.built.get("defAA", 0) < min(2, def_goal):
+                fwd, rgt = aa_offsets[self.built.get("defAA", 0)]
+                bld_struct("defAA", g["defAA"], _cc_offset(m, fwd, rgt), g["defAACost"], tag=f"def_aa_{self.built.get('defAA', 0) + 1}")
+            elif self.built.get("defSec", 0) < sec_goal:
+                fwd, rgt = sec_offsets[self.built.get("defSec", 0)]
+                bld_struct("defSec", g["defSec"], _cc_offset(m, fwd, rgt), g["defSecCost"], tag=f"def_sec_{self.built.get('defSec', 0) + 1}")
+            elif self.built.get("defAA", 0) < def_goal and (self.built.get("fac", 0) >= 1 or "Shared_WarFactoriesArmsDealers" not in self.groups):
+                fwd, rgt = aa_offsets[self.built.get("defAA", 0)]
+                bld_struct("defAA", g["defAA"], _cc_offset(m, fwd, rgt), g["defAACost"], tag=f"def_aa_{self.built.get('defAA', 0) + 1}")
+
+        # --- Phase 3: Factory, Tech, Alt Money, Expansion, Superweapon ---
+        if "Shared_WarFactoriesArmsDealers" in self.groups and supply_done:
+            if self.built.get("fac", 0) == 0:
+                bld_struct("fac", g["factory"], _cc_offset(m, -20, 220), g["factoryCost"], tag="fac_1")
+
+        # China Propaganda Center is unlocked by Shared_BaseDefenses; USA Strategy Center & GLA Palace by Shared_StrategyBuildings
+        strat_req = "Shared_BaseDefenses" if self.faction == "china" else "Shared_StrategyBuildings"
+        if not self.sw_loss_hit and strat_req in self.groups and fac_done and self.built.get("strat", 0) == 0:
+            bld_struct("strat", g["strategy"], _cc_offset(m, -140, -140), g["strategyCost"], tag="strat_1")
+
+        if not self.sw_loss_hit and "Shared_AltMoneyBuildings" in self.groups and strat_done and self.built.get("alt", 0) == 0:
+            bld_struct("alt", g["altMoney"], _cc_offset(m, -220, 60), g["altMoneyCost"], tag="alt_1")
+
+        if self.mode in ("hold_combined", "hold_tech", "win_no_sw", "win_full", "win_sw"):
+            if self.built.get("supply", 0) == 1 and frame >= 4500 and cash >= g["supplyCost"] + 1000:
+                bld_struct("supply", g["supply"], {"x": sdx, "y": sdy}, g["supplyCost"], tag="supply_2")
+
+        if "Shared_Superweapons" in self.groups and strat_done and self.built.get("sw", 0) == 0 and cash >= g["superweaponCost"]:
+            bld_struct("sw", g["superweapon"], _cc_offset(m, -260, -100), g["superweaponCost"], tag="sw_1")
+
+        # --- Phase 4: Upgrades ---
+        if not self.sw_loss_hit and strat_done and prod_hp >= 85.0:
+            for upg, cost, req_grp in g.get("upgrades", []):
+                if upg in self.did_upgrades:
+                    continue
+                if req_grp in self.groups or (req_grp == "Upgrade_GLACamouflage" and "Shared_StrategyBuildings" in self.groups):
+                    if cash >= cost:
+                        actions.append({"type": "upgrade", "upgrade": upg})
+                        self.did_upgrades.add(upg)
+                        cash -= cost
+                        self._note(frame, f"upgrade {upg}")
+                        break
+
+        # --- Phase 5: Army Production (per-producer cooldown) ---
+        safe_prod = not self.sw_loss_hit
+        rax_ready = safe_prod and rax_done and (frame - self.last_rax_unit_frame >= 450)
+        fac_ready = safe_prod and fac_done and (frame - self.last_fac_unit_frame >= 600)
+
+        if rax_ready and army_cnt < 16:
+            made = 0
+            if self.mode in ("baseline", "def_only"):
+                made = bld_unit(g["rifle"], g["rifleCost"], count=1)
+            elif self.mode == "def_rpg" and "Shared_RocketInfantry" in self.groups:
+                made = bld_unit(g["rocket"], g["rocketCost"], count=1)
+            elif "Shared_RocketInfantry" in self.groups and self.built.get("rocket", 0) < 4:
+                made = bld_unit(g["rocket"], g["rocketCost"], count=1)
+                if made:
+                    self.built["rocket"] = self.built.get("rocket", 0) + 1
+            elif self.built.get("rifle", 0) < 4:
+                made = bld_unit(g["rifle"], g["rifleCost"], count=1)
+                if made:
+                    self.built["rifle"] = self.built.get("rifle", 0) + 1
+            if made:
+                self.last_rax_unit_frame = frame
+
+        if fac_ready and army_cnt < 20:
+            made = 0
+            if self.built.get("mobileAA", 0) < 3 and (
+                "Shared_MachineGunVehicles" in self.groups
+                or "Shared_MiscVehicles" in self.groups
+                or "Shared_InfantryVehicles" in self.groups
+            ):
+                made = bld_unit(g["mobileAA"], g["mobileAACost"], count=1)
+                if made:
+                    self.built["mobileAA"] = self.built.get("mobileAA", 0) + 1
+            elif strat_done and "Shared_Artillery" in self.groups and self.built.get("siege", 0) < 3:
+                made = bld_unit(g["siege"], g["siegeCost"], count=1)
+                if made:
+                    self.built["siege"] = self.built.get("siege", 0) + 1
+            elif ("Shared_Tanks" in self.groups or "Shared_InfantryVehicles" in self.groups) and self.built.get("frontline", 0) < 4:
+                made = bld_unit(g["frontline"], g["frontlineCost"], count=1)
+                if made:
+                    self.built["frontline"] = self.built.get("frontline", 0) + 1
+            if made:
+                self.last_fac_unit_frame = frame
+
+        # --- Phase 6: Opportunistic Check Clearing (on-island Easy/Medium) ---
+        c00_alive = self._count_alive_checks(status, "easy")
+        c01_alive = self._count_alive_checks(status, "medium")
+
+        if c00_alive > 0 and wave_u == 0 and self.sent_c00_tries < 2 and (frame - self.sent_c00_frame >= 1800) and frame >= 2700:
+            atk = None
+            if self.built.get("mobileAA", 0) >= 2:
+                atk = g["mobileAA"]
+            elif self.built.get("frontline", 0) >= 2:
+                atk = g["frontline"]
+            elif army_cnt >= 6:
+                atk = g["rifle"]
+            if atk:
+                actions.append({"type": "command", "verb": "attack_move", "template": atk, "pos": self.c00_pos})
+                self.sent_c00_frame = frame
+                self.sent_c00_tries += 1
+                self._note(frame, f"attack_move c00 with {atk} (try {self.sent_c00_tries})")
+
+        if self.c01_pos and c00_alive == 0 and c01_alive > 0 and wave_u == 0 and self.sent_c01_tries < 2 and (frame - self.sent_c01_frame >= 2100) and frame >= 4500:
+            atk = g["siege"] if self.built.get("siege", 0) >= 2 else (g["mobileAA"] if self.built.get("mobileAA", 0) >= 2 else None)
+            if atk:
+                actions.append({"type": "command", "verb": "attack_move", "template": atk, "pos": self.c01_pos})
+                self.sent_c01_frame = frame
+                self.sent_c01_tries += 1
+                self._note(frame, f"attack_move c01 with {atk} (try {self.sent_c01_tries})")
+
+        self.last_prod_count = prod_cnt
+        cmd: dict[str, Any] = {"sequence": self.seq, "command": "step", "frames": step_frames}
+        if actions:
+            cmd["appendActions"] = actions
+        return cmd
+
+
+def _stage_smoke_run(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str, Any], map_out: Path) -> tuple[Path, Path]:
+    kit_id = "00_default_catalog_smoke"
+    expected = 2 if map_key == "boss" else 6
+    slot_payload, inbound_payload = build_bridge_payloads(
+        gen_prof=gen_prof,
+        map_key=map_key,
+        seed_id=f"{gen_prof['key']}-{map_key}-smoke",
+        nonce=f"nonce-{gen_prof['key']}-{map_key}-smoke",
+        unlocked_groups=[],
+        promotion_mode="earned",
+    )
+    staged = map_out / "staged" / kit_id
+    staged.mkdir(parents=True, exist_ok=True)
+    slot_file = staged / "Seed-Slot-Data.json"
+    inbound_file = staged / "Bridge-Inbound.json"
+    slot_file.write_bytes(canonical_slot_data_json(slot_payload).encode("utf-8"))
+    inbound_file.write_text(json.dumps(inbound_payload, indent=2) + "\n", encoding="utf-8")
+
+    sc_doc = {
+        "scenarioId": kit_id,
+        "description": f"Default v2 catalog spawn smoke ({gen_prof['key']} on {map_prof['mapName']})",
+        "map": map_prof["mapName"],
+        "playerGeneral": gen_prof["key"],
+        "difficulty": "normal",
+        "telemetryIntervalFrames": 15,
+        "maxFrames": 300,
+        "maxWallClockSeconds": 60,
+        "initialSeedSlotDataFile": str(slot_file),
+        "initialBridgeInboundFile": str(inbound_file),
+        "actions": [
+            {"type": "fast_forward", "frames": 15, "untilSpawnedChecksMin": expected, "maxFrames": 240},
+            {"type": "assert", "label": f"spawned_{expected}", "spawnedChecksAliveEquals": expected},
+        ],
+    }
+    sc_path = map_out / "scenarios" / f"{kit_id}.json"
+    sc_path.parent.mkdir(parents=True, exist_ok=True)
+    sc_path.write_text(json.dumps(sc_doc, indent=2) + "\n", encoding="utf-8")
+    return sc_path, map_out / kit_id
+
+
+def _stage_breach_probe(
+    gen_prof: dict[str, Any],
+    map_key: str,
+    map_prof: dict[str, Any],
+    kit: dict[str, Any],
+    difficulty: str,
+    map_out: Path,
+) -> tuple[Path, Path]:
+    kit_id = kit["id"]
+    with_sw = bool(kit.get("withSuperweapon", False))
+    faction = gen_prof["faction"]
+    centers = MAP_CLUSTER_CENTERS[map_key]
+    target_center = centers[-1]  # c02 Hard on main maps, c00 Hard on boss
+    target_pos = {"x": float(target_center[0]), "y": float(target_center[1])}
+
+    if map_prof.get("breachDropPos"):
+        drop_x, drop_y = map_prof["breachDropPos"]
+    else:
+        (fx, fy), _ = _basis_vectors(map_prof)
+        drop_x = round(float(target_center[0]) - fx * 240.0, 1)
+        drop_y = round(float(target_center[1]) - fy * 240.0, 1)
+    drop_pos = {"x": float(drop_x), "y": float(drop_y)}
+    expected_checks = 2 if map_key == "boss" else 6
+
+    slot_payload, inbound_payload = build_bridge_payloads(
+        gen_prof=gen_prof,
+        map_key=map_key,
+        seed_id=f"{gen_prof['key']}-{map_key}-{kit_id}",
+        nonce=f"nonce-{gen_prof['key']}-{map_key}-{kit_id}",
+        unlocked_groups=kit["groups"],
+        promotion_mode=kit.get("promotionMode", "shuffled_optional"),
+        grant_promotions=kit.get("grantPromotions"),
+    )
+    staged = map_out / "staged" / kit_id
+    staged.mkdir(parents=True, exist_ok=True)
+    slot_file = staged / "Seed-Slot-Data.json"
+    inbound_file = staged / "Bridge-Inbound.json"
+    slot_file.write_bytes(canonical_slot_data_json(slot_payload).encode("utf-8"))
+    inbound_file.write_text(json.dumps(inbound_payload, indent=2) + "\n", encoding="utf-8")
+
+    # Build base + distinct home garrison so attack_move / enter never pulls defenders.
+    actions: list[dict[str, Any]] = [
+        {"type": "fast_forward", "frames": 15, "untilSpawnedChecksMin": expected_checks, "maxFrames": 240},
+    ]
+    pdx, pdy = map_prof["primaryDock"]
+    if faction == "gla":
+        actions += [
+            {"type": "build", "template": gen_prof["supply"], "pos": {"x": pdx, "y": pdy}, "instantComplete": True, "tag": "supply"},
+            {"type": "build", "template": gen_prof["rax"], "pos": _cc_offset(map_prof, 140, 80), "instantComplete": True, "tag": "rax"},
+            {"type": "build", "template": gen_prof["defSec"], "pos": _cc_offset(map_prof, 160, -140), "instantComplete": True, "tag": "home_tunnel"},
+            {"type": "build", "template": gen_prof["factory"], "pos": _cc_offset(map_prof, -20, 220), "instantComplete": True, "tag": "fac"},
+            {"type": "build", "template": gen_prof["strategy"], "pos": _cc_offset(map_prof, -140, -140), "instantComplete": True, "tag": "strat"},
+            {"type": "spawn_unit", "template": gen_prof["garrisonUnit"], "owner": "local", "count": 6, "pos": _cc_offset(map_prof, 140, 0), "tag": "home_def"},
+        ]
+        if with_sw:
+            actions.append({"type": "build", "template": gen_prof["superweapon"], "pos": _cc_offset(map_prof, -240, -100), "instantComplete": True, "tag": "sw"})
+        else:
+            actions.append({"type": "build", "template": gen_prof["defAA"], "pos": _cc_offset(map_prof, 220, -60), "instantComplete": True, "tag": "def_aa"})
+
+        strike_templates: list[str] = []
+        for idx, (tmpl, cnt, upgs) in enumerate(gen_prof["probeStrike"]):
+            strike_templates.append(tmpl)
+            act: dict[str, Any] = {
+                "type": "spawn_unit",
+                "template": tmpl,
+                "owner": "local",
+                "count": cnt,
+                "pos": {"anchorTag": "home_tunnel", "dx": 55 * (idx - 1), "dy": 0},
+                "tag": f"strike_{idx}",
+            }
+            if upgs:
+                act["upgrades"] = list(upgs)
+            actions.append(act)
+
+        # 5-frame settle before enter so partition/shroud registration completes
+        actions.append({"type": "fast_forward", "frames": 5})
+        for tmpl in strike_templates:
+            actions.append({"type": "command", "verb": "enter", "template": tmpl, "targetTag": "home_tunnel"})
+        actions += [
+            {"type": "fast_forward", "frames": 300},
+            {"type": "command", "verb": "special_power", "specialPower": "SuperweaponSneakAttack", "pos": drop_pos, "force": True},
+            {"type": "fast_forward", "frames": 210},
+        ]
+        if gen_prof.get("gpsPower"):
+            actions.append({"type": "command", "verb": "special_power", "specialPower": gen_prof["gpsPower"], "pos": drop_pos, "force": True})
+        actions += [
+            {"type": "command", "verb": "evacuate", "template": "GLASneakAttackTunnelNetwork", "all": True},
+            {"type": "fast_forward", "frames": 30},
+        ]
+        if with_sw:
+            ex, ey = map_prof["enemyCenter"]
+            actions += [
+                {"type": "command", "verb": "special_power", "specialPower": gen_prof["superweaponPower"], "pos": {"x": float(ex), "y": float(ey)}, "force": True},
+                {"type": "fast_forward", "frames": 240},
+            ]
+        for tmpl in strike_templates:
+            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos})
+        actions.append({"type": "fast_forward", "frames": 1800, "maxFrames": 1800, "failOnPredicateTimeout": False})
+
+    elif faction == "usa":
+        actions += [
+            {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -120, -140), "instantComplete": True, "tag": "pp_1"},
+            {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -200, -140), "instantComplete": True, "tag": "pp_2"},
+            {"type": "build", "template": gen_prof["supply"], "pos": {"x": pdx, "y": pdy}, "instantComplete": True, "tag": "supply"},
+            {"type": "build", "template": gen_prof["rax"], "pos": _cc_offset(map_prof, 140, 80), "instantComplete": True, "tag": "rax"},
+            {"type": "build", "template": gen_prof["factory"], "pos": _cc_offset(map_prof, -20, 220), "instantComplete": True, "tag": "fac"},
+            {"type": "build", "template": gen_prof["defAA"], "pos": _cc_offset(map_prof, 220, -80), "instantComplete": True, "tag": "def_aa"},
+            {"type": "spawn_unit", "template": gen_prof["garrisonUnit"], "owner": "local", "count": 6, "pos": _cc_offset(map_prof, 140, 0), "tag": "home_def"},
+        ]
+        if with_sw:
+            actions += [
+                {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -280, -140), "instantComplete": True, "tag": "pp_3"},
+                {"type": "build", "template": gen_prof["superweapon"], "pos": _cc_offset(map_prof, -220, 120), "instantComplete": True, "tag": "sw"},
+            ]
+        # Airlift: 2 Chinooks (separate drop staging near local_cc)
+        actions += [
+            {"type": "spawn_unit", "template": gen_prof["transport"], "owner": "local", "count": 1, "pos": _cc_offset(map_prof, 60, -240), "tag": "trans_1"},
+            {"type": "spawn_unit", "template": gen_prof["transport"], "owner": "local", "count": 1, "pos": _cc_offset(map_prof, -40, -240), "tag": "trans_2"},
+        ]
+        strike_templates = []
+        for idx, (tmpl, cnt, upgs) in enumerate(gen_prof["probeStrike"]):
+            strike_templates.append(tmpl)
+            act = {
+                "type": "spawn_unit",
+                "template": tmpl,
+                "owner": "local",
+                "count": cnt,
+                "pos": {"anchorTag": f"trans_{(idx % 2) + 1}", "dx": 45, "dy": 45},
+                "tag": f"strike_{idx}",
+            }
+            if upgs:
+                act["upgrades"] = list(upgs)
+            actions.append(act)
+
+        actions.append({"type": "fast_forward", "frames": 5})
+        # Load infantry into trans_1 and vehicles into trans_2 (each Chinook holds 8 infantry slots or 2 Humvees)
+        for idx, tmpl in enumerate(strike_templates):
+            actions.append({"type": "command", "verb": "enter", "template": tmpl, "targetTag": f"trans_{(idx % 2) + 1}"})
+        actions += [
+            {"type": "fast_forward", "frames": 300},
+        ]
+        if map_key == "superweapon":
+            actions += [
+                {"type": "command", "verb": "move", "tag": "trans_1", "pos": {"x": 1300.0, "y": 950.0}},
+                {"type": "command", "verb": "move", "tag": "trans_2", "pos": {"x": 1360.0, "y": 950.0}},
+                {"type": "fast_forward", "frames": 160},
+            ]
+        trans2_drop = (
+            {"x": 1125.0, "y": 1425.0}
+            if map_key == "superweapon"
+            else {"x": drop_pos["x"] + 60.0, "y": drop_pos["y"] + 40.0}
+        )
+        actions += [
+            {"type": "command", "verb": "move", "tag": "trans_1", "pos": drop_pos},
+            {"type": "command", "verb": "move", "tag": "trans_2", "pos": trans2_drop},
+            {"type": "fast_forward", "frames": 180},
+            {"type": "command", "verb": "evacuate", "tag": "trans_1"},
+            {"type": "command", "verb": "evacuate", "tag": "trans_2"},
+            {"type": "fast_forward", "frames": 45},
+        ]
+        if with_sw:
+            ex, ey = map_prof["enemyCenter"]
+            actions += [
+                {"type": "command", "verb": "special_power", "specialPower": gen_prof["superweaponPower"], "pos": {"x": float(ex), "y": float(ey)}, "force": True},
+                {"type": "fast_forward", "frames": 240},
+            ]
+        for tmpl in strike_templates:
+            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos})
+        actions.append({"type": "fast_forward", "frames": 1800, "maxFrames": 1800, "failOnPredicateTimeout": False})
+
+    else:  # china
+        actions += [
+            {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -120, -140), "instantComplete": True, "tag": "pp_1"},
+            {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -200, -140), "instantComplete": True, "tag": "pp_2"},
+            {"type": "build", "template": gen_prof["supply"], "pos": {"x": pdx, "y": pdy}, "instantComplete": True, "tag": "supply"},
+            {"type": "build", "template": gen_prof["rax"], "pos": _cc_offset(map_prof, 140, 80), "instantComplete": True, "tag": "rax"},
+            {"type": "build", "template": gen_prof["airfield"], "pos": _cc_offset(map_prof, -20, 220), "instantComplete": True, "tag": "air"},
+            {"type": "build", "template": gen_prof["defAA"], "pos": _cc_offset(map_prof, 220, -80), "instantComplete": True, "tag": "def_aa"},
+            {"type": "spawn_unit", "template": gen_prof["garrisonUnit"], "owner": "local", "count": 6, "pos": _cc_offset(map_prof, 140, 0), "tag": "home_def"},
+        ]
+        if with_sw:
+            actions += [
+                {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -280, -140), "instantComplete": True, "tag": "pp_3"},
+                {"type": "build", "template": gen_prof["superweapon"], "pos": _cc_offset(map_prof, -220, 120), "instantComplete": True, "tag": "sw"},
+            ]
+        # Airlift: 2 Helixes (5 slots each -> 5 Tank Hunters in trans_1, 1 Gattling Tank or 3 Tank Hunters in trans_2)
+        actions += [
+            {"type": "spawn_unit", "template": gen_prof["transport"], "owner": "local", "count": 1, "pos": _cc_offset(map_prof, 60, -240), "tag": "trans_1"},
+            {"type": "spawn_unit", "template": gen_prof["transport"], "owner": "local", "count": 1, "pos": _cc_offset(map_prof, -40, -240), "tag": "trans_2"},
+        ]
+        strike_templates = []
+        for idx, (tmpl, cnt, upgs) in enumerate(gen_prof["probeStrike"]):
+            strike_templates.append(tmpl)
+            act = {
+                "type": "spawn_unit",
+                "template": tmpl,
+                "owner": "local",
+                "count": cnt,
+                "pos": {"anchorTag": f"trans_{(idx % 2) + 1}", "dx": 45, "dy": 45},
+                "tag": f"strike_{idx}",
+            }
+            if upgs:
+                act["upgrades"] = list(upgs)
+            actions.append(act)
+
+        actions.append({"type": "fast_forward", "frames": 5})
+        for idx, tmpl in enumerate(strike_templates):
+            actions.append({"type": "command", "verb": "enter", "template": tmpl, "targetTag": f"trans_{(idx % 2) + 1}"})
+        actions += [
+            {"type": "fast_forward", "frames": 300},
+        ]
+        if map_key == "superweapon":
+            actions += [
+                {"type": "command", "verb": "move", "tag": "trans_1", "pos": {"x": 1300.0, "y": 950.0}},
+                {"type": "command", "verb": "move", "tag": "trans_2", "pos": {"x": 1360.0, "y": 950.0}},
+                {"type": "fast_forward", "frames": 160},
+            ]
+        trans2_drop = (
+            {"x": 1125.0, "y": 1425.0}
+            if map_key == "superweapon"
+            else {"x": drop_pos["x"] + 60.0, "y": drop_pos["y"] + 40.0}
+        )
+        actions += [
+            {"type": "command", "verb": "move", "tag": "trans_1", "pos": drop_pos},
+            {"type": "command", "verb": "move", "tag": "trans_2", "pos": trans2_drop},
+            {"type": "fast_forward", "frames": 300},
+            {"type": "command", "verb": "evacuate", "tag": "trans_1"},
+            {"type": "command", "verb": "evacuate", "tag": "trans_2"},
+            {"type": "fast_forward", "frames": 45},
+        ]
+        if with_sw:
+            ex, ey = map_prof["enemyCenter"]
+            actions += [
+                {"type": "command", "verb": "special_power", "specialPower": gen_prof["superweaponPower"], "pos": {"x": float(ex), "y": float(ey)}, "force": True},
+                {"type": "fast_forward", "frames": 240},
+            ]
+        for tmpl in strike_templates:
+            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos})
+        actions.append({"type": "fast_forward", "frames": 1800, "maxFrames": 1800, "failOnPredicateTimeout": False})
+
+    scenario = {
+        "scenarioId": kit_id,
+        "description": f"{gen_prof['label']} {faction.upper()} breach probe on {map_prof['mapName']} ({'with SW' if with_sw else 'no SW'}).",
+        "map": map_prof["mapName"],
+        "playerGeneral": gen_prof["key"],
+        "difficulty": difficulty,
+        "telemetryIntervalFrames": 30,
+        "maxFrames": 12000,
+        "maxWallClockSeconds": 180,
+        "initialSeedSlotDataFile": str(slot_file),
+        "initialBridgeInboundFile": str(inbound_file),
+        "actions": actions,
+    }
+    sc_path = map_out / "scenarios" / f"{kit_id}.json"
+    sc_path.parent.mkdir(parents=True, exist_ok=True)
+    sc_path.write_text(json.dumps(scenario, indent=2) + "\n", encoding="utf-8")
+    return sc_path, map_out / kit_id
+
+
+def _run_macro_kit(
+    gen_prof: dict[str, Any],
+    map_key: str,
+    map_prof: dict[str, Any],
+    kit: dict[str, Any],
+    difficulty: str,
+    map_out: Path,
+    timeout_sec: float,
+) -> dict[str, Any]:
+    kit_id = kit["id"]
+    out_dir = map_out / kit_id
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    scenario_path = map_out / "scenarios" / f"{kit_id}.json"
+    scenario_path.parent.mkdir(parents=True, exist_ok=True)
+
+    slot_payload, inbound_payload = build_bridge_payloads(
+        gen_prof=gen_prof,
+        map_key=map_key,
+        seed_id=f"{gen_prof['key']}-{map_key}-{kit_id}",
+        nonce=f"nonce-{gen_prof['key']}-{map_key}-{kit_id}",
+        unlocked_groups=kit["groups"],
+        promotion_mode=kit.get("promotionMode", "earned"),
+        grant_promotions=kit.get("grantPromotions"),
+    )
+
+    staged_dir = out_dir / "staged"
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    slot_file = staged_dir / "Seed-Slot-Data.json"
+    inbound_file = staged_dir / "Bridge-Inbound.json"
+    slot_file.write_bytes(canonical_slot_data_json(slot_payload).encode("utf-8"))
+    inbound_file.write_text(json.dumps(inbound_payload, indent=2) + "\n", encoding="utf-8")
+
+    scenario_doc: dict[str, Any] = {
+        "scenarioId": kit_id,
+        "description": kit["desc"],
+        "map": map_prof["mapName"],
+        "playerGeneral": gen_prof["key"],
+        "difficulty": difficulty,
+        "executionMode": "step_pause",
+        "startPaused": True,
+        "telemetryIntervalFrames": 30,
+        "maxFrames": int(kit["horizon"]) + 1200,
+        "maxWallClockSeconds": int(timeout_sec),
+        "initialSeedSlotDataFile": str(slot_file),
+        "initialBridgeInboundFile": str(inbound_file),
+        "actions": [],
+    }
+    scenario_path.write_text(json.dumps(scenario_doc, indent=2) + "\n", encoding="utf-8")
+
+    user_data_dir = out_dir / "UserData"
+    (user_data_dir / "Save").mkdir(parents=True, exist_ok=True)
+    (user_data_dir / "Archipelago").mkdir(parents=True, exist_ok=True)
+
+    exe_path = fixture.DEFAULT_RUNTIME_DIR / "generalszh.exe"
+    cmd = [
+        str(exe_path),
+        "-headless",
+        "-noFPSLimit",
+        "-userDataDir",
+        str(user_data_dir),
+        "-apTestFixture",
+        str(scenario_path),
+        "-apTestOutputDir",
+        str(out_dir),
+    ]
+
+    stdout_path = out_dir / "process-stdout.log"
+    stderr_path = out_dir / "process-stderr.log"
+    ctrl_path = out_dir / "step-control.json"
+    status_path = out_dir / "step-status.json"
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = 0
+
+    ctrl = FactionMacroController(gen_prof, map_prof, map_key, kit)
+    _write_json_atomic(ctrl_path, ctrl.next_command(None))
+
+    observed_windows: list[dict[str, Any]] = []
+    seen_hwnds: set[int] = set()
+    timed_out = False
+    last_ack = 0
+    last_status_time = time.monotonic()
+    t0 = time.monotonic()
+
+    with stdout_path.open("wb") as out_f, stderr_path.open("wb") as err_f:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(fixture.DEFAULT_RUNTIME_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=out_f,
+            stderr=err_f,
+            creationflags=creationflags,
+            startupinfo=startupinfo,
+        )
+        try:
+            while True:
+                for win in fixture.count_top_level_windows_for_pid(proc.pid):
+                    if win["hwnd"] not in seen_hwnds:
+                        seen_hwnds.add(win["hwnd"])
+                        observed_windows.append(win)
+
+                rc = proc.poll()
+                if rc is not None:
+                    break
+                if (time.monotonic() - t0) > timeout_sec:
+                    timed_out = True
+                    proc.kill()
+                    proc.wait(timeout=10)
+                    break
+
+                status = _read_status(status_path)
+                if status is not None and bool(status.get("paused")):
+                    ack = int(status.get("acknowledgedSequence", 0))
+                    if ack == ctrl.seq and ack > last_ack:
+                        last_ack = ack
+                        last_status_time = time.monotonic()
+                        _write_json_atomic(ctrl_path, ctrl.next_command(status))
+                elif (time.monotonic() - last_status_time) > 25.0:
+                    timed_out = True
+                    proc.kill()
+                    proc.wait(timeout=5)
+                    break
+                time.sleep(0.02)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    elapsed_sec = round(time.monotonic() - t0, 3)
+    exit_code = proc.returncode if proc.returncode is not None else -1
+    (out_dir / "controller-log.json").write_text(json.dumps(ctrl.log, indent=2) + "\n", encoding="utf-8")
+
+    summary_path = out_dir / "summary.json"
+    summary_data = fixture.loads_strict_unique_keys(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    events_path = out_dir / "events.jsonl"
+    events_count = 0
+    unique_keys_ok = True
+    json_key_error = ""
+    if events_path.is_file():
+        for idx, line in enumerate(events_path.read_text(encoding="utf-8").splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                fixture.loads_strict_unique_keys(line)
+            except ValueError as exc:
+                unique_keys_ok = False
+                json_key_error = f"events.jsonl:{idx}: {exc}"
+            events_count += 1
+
+    receipt = {
+        "scenarioId": kit_id,
+        "scenarioPath": str(scenario_path),
+        "outputDir": str(out_dir),
+        "userDataDir": str(user_data_dir),
+        "passed": (not timed_out and exit_code == 0 and bool(summary_data.get("passed")) and len(observed_windows) == 0 and unique_keys_ok),
+        "exitCode": exit_code,
+        "timedOut": timed_out,
+        "wallClockSeconds": elapsed_sec,
+        "observedTopLevelWindows": len(observed_windows),
+        "observedWindowsDetail": observed_windows,
+        "eventsLineCount": events_count,
+        "uniqueJsonKeysVerified": unique_keys_ok,
+        "jsonKeyError": json_key_error,
+        "summary": summary_data,
+    }
+    (out_dir / "runner-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
+def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
+    events_p = run_dir / "events.jsonl"
+    if not events_p.is_file():
+        return None
+    receipt_p = run_dir / "runner-receipt.json"
+    summary_p = run_dir / "summary.json"
+    receipt = json.loads(receipt_p.read_text(encoding="utf-8")) if receipt_p.is_file() else {}
+    summary = json.loads(summary_p.read_text(encoding="utf-8")) if summary_p.is_file() else {}
+    events = [json.loads(line) for line in events_p.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    tel = [e for e in events if e.get("event") == "telemetry"]
+    kills = [e for e in events if e.get("event") == "check_kill"]
+    actions = [e for e in events if e.get("event") == "action_executed"]
+    end_ev = next((e for e in reversed(events) if e.get("event") == "scenario_end"), {})
+    in_game_tel = [e for e in tel if int(e.get("frame", 0)) >= 30]
+
+    first_pressure = next(
+        (int(e["frame"]) for e in in_game_tel if int((e.get("enemyWavePressureNearBase") or {}).get("unitCount", 0)) > 0),
+        None,
+    )
+    peak_wave_u = max(
+        ((int((e.get("enemyWavePressureNearBase") or {}).get("unitCount", 0)),
+          int((e.get("enemyWavePressureNearBase") or {}).get("totalCost", 0)),
+          int(e["frame"])) for e in in_game_tel),
+        default=(0, 0, 0),
+    )
+    min_cc_hp = min((float(e.get("commandCenterHpPct", 0.0)) for e in in_game_tel), default=0.0)
+    final_cc_hp = float((in_game_tel[-1] if in_game_tel else {}).get("commandCenterHpPct", 0.0))
+    cc_dead_frame = next(
+        (int(e["frame"]) for e in in_game_tel if int(e.get("commandCenterCount", 1)) == 0),
+        None,
+    )
+    final_prod_cnt = int((in_game_tel[-1] if in_game_tel else {}).get("productionBuildingCount", 0))
+    supply_income = int((in_game_tel[-1] if in_game_tel else {}).get("supplyIncomeTotal", 0))
+    money_spent = int((in_game_tel[-1] if in_game_tel else {}).get("moneySpentTotal", 0))
+    cash_final = int((in_game_tel[-1] if in_game_tel else {}).get("cash", 0))
+    peak_army_cnt = max((int(e.get("armyCount", 0)) for e in in_game_tel), default=0)
+    peak_army_cost = max((int(e.get("armyTotalCost", 0)) for e in in_game_tel), default=0)
+
+    tier_kills = {"easy": 0, "medium": 0, "hard": 0}
+    for k in kills:
+        t = str(k.get("tier", "medium")).lower()
+        if t in tier_kills:
+            tier_kills[t] += 1
+
+    sc_final = (in_game_tel[-1] if in_game_tel else (tel[-1] if tel else {})).get("spawnedChecks") or {}
+    final_frame = int(summary.get("finalFrame", end_ev.get("frame", 0)))
+    rid = run_dir.name
+
+    # Extract enter/evacuate transport diagnostics for breach probes
+    transport_notes = [
+        {"frame": int(a.get("frame", 0)), "detail": str(a.get("detail", ""))}
+        for a in actions
+        if str(a.get("detail", "")).startswith(("enter issued", "evacuate issued"))
+    ]
+
+    if cc_dead_frame is not None and final_prod_cnt == 0:
+        outcome = f"BASE_WIPED ({cc_dead_frame/1800:.2f}m)"
+    elif cc_dead_frame is not None:
+        outcome = f"CC_LOST ({cc_dead_frame/1800:.2f}m)"
+    elif receipt.get("passed") and "smoke" in rid:
+        outcome = "SMOKE_OK"
+    elif receipt.get("passed") and "probe" in rid:
+        outcome = "PROBE_OK"
+    elif receipt.get("passed") and final_cc_hp > 0:
+        outcome = "HELD_HORIZON"
+    elif receipt.get("timedOut"):
+        outcome = "TIMED_OUT"
+    else:
+        outcome = "FAILED"
+
+    return {
+        "runId": rid,
+        "label": label,
+        "passed": bool(receipt.get("passed")),
+        "exitCode": receipt.get("exitCode"),
+        "timedOut": bool(receipt.get("timedOut")),
+        "observedTopLevelWindows": receipt.get("observedTopLevelWindows", 0),
+        "wallClockSeconds": receipt.get("wallClockSeconds"),
+        "finalFrame": final_frame,
+        "durationMinutes": round(final_frame / 1800.0, 2),
+        "outcome": outcome,
+        "firstWaveMin": round(first_pressure / 1800.0, 2) if first_pressure is not None else None,
+        "peakWaveUnits": peak_wave_u[0],
+        "peakWaveCost": peak_wave_u[1],
+        "minCcHpPct": round(min_cc_hp, 1),
+        "finalCcHpPct": round(final_cc_hp, 1),
+        "finalProdCount": final_prod_cnt,
+        "supplyIncomeTotal": supply_income,
+        "moneySpentTotal": money_spent,
+        "cashFinal": cash_final,
+        "peakArmyCount": peak_army_cnt,
+        "peakArmyCost": peak_army_cost,
+        "spawnedChecksTotal": int(sc_final.get("total", 0)),
+        "spawnedChecksAlive": int(sc_final.get("alive", 0)),
+        "killsByTier": tier_kills,
+        "killsTotal": len(kills),
+        "transportNotes": transport_notes,
+        "failedActions": [
+            {"frame": int(a.get("frame", 0)), "type": a.get("actionType"), "detail": a.get("detail")}
+            for a in actions if a.get("ok") is False
+        ],
+    }
+
+
+def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str, Any], difficulty: str, kits: list[dict[str, Any]], map_out: Path) -> dict[str, Any]:
+    rows = []
+    for k in kits:
+        row = _analyze_run_dir(map_out / k["id"], k["desc"])
+        if row is not None:
+            rows.append(row)
+    max_windows = max((int(r["observedTopLevelWindows"] or 0) for r in rows), default=0)
+    all_passed = bool(rows) and all(r["passed"] for r in rows)
+    summary_obj = {
+        "general": gen_prof["key"],
+        "generalLabel": gen_prof["label"],
+        "faction": gen_prof["faction"],
+        "map": map_key,
+        "mapName": map_prof["mapName"],
+        "difficulty": difficulty,
+        "passed": all_passed,
+        "totalRuns": len(rows),
+        "maxObservedTopLevelWindows": max_windows,
+        "runs": rows,
+    }
+    (map_out / "sweep_summary.json").write_text(json.dumps(summary_obj, indent=2) + "\n", encoding="utf-8")
+
+    lines = [
+        f"# Headless Balance Sweep: {gen_prof['label']} (`{gen_prof['key']}`) vs. `{map_prof['mapName']}` (`{map_key}`)",
+        "",
+        f"- **Difficulty**: `{difficulty}`",
+        f"- **Runs**: {len(rows)} | **All Passed**: `{all_passed}` | **Max OS Windows**: `{max_windows}`",
+        "",
+        "| Run | Outcome | Pass | Dur (m) | Win | 1st Wave (m) | Peak Wave | CC min/end | Kills (E/M/H) | Alive/Tot |",
+        "| :--- | :--- | :---: | ---: | ---: | ---: | :--- | :---: | :---: | :---: |",
+    ]
+    for r in rows:
+        k = r["killsByTier"]
+        lines.append(
+            f"| `{r['runId']}` | {r['outcome']} | `{r['passed']}` | {r['durationMinutes']:.2f} | "
+            f"{r['observedTopLevelWindows']} | {r['firstWaveMin'] if r['firstWaveMin'] is not None else '-'} | "
+            f"{r['peakWaveUnits']}u / ${r['peakWaveCost']} | {r['minCcHpPct']:.0f}% / {r['finalCcHpPct']:.0f}% | "
+            f"{k['easy']}/{k['medium']}/{k['hard']} | {r['spawnedChecksAlive']}/{r['spawnedChecksTotal']} |"
+        )
+    for r in rows:
+        if r["transportNotes"] or r["failedActions"]:
+            lines.append("")
+            lines.append(f"### `{r['runId']}` Diagnostics")
+            for tn in r["transportNotes"]:
+                lines.append(f"- `f={tn['frame']}` {tn['detail']}")
+            for fa in r["failedActions"][:3]:
+                lines.append(f"- FAIL `f={fa['frame']}` {fa['type']}: {fa['detail']}")
+    (map_out / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return summary_obj
+
+
+def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summaries: list[dict[str, Any]], out_dir: Path) -> dict[str, Any]:
+    max_windows = max((int(m["maxObservedTopLevelWindows"] or 0) for m in map_summaries), default=0)
+    total_runs = sum(int(m["totalRuns"]) for m in map_summaries)
+    passed_runs = sum(sum(1 for r in m["runs"] if r["passed"]) for m in map_summaries)
+    rollup = {
+        "general": gen_prof["key"],
+        "generalLabel": gen_prof["label"],
+        "faction": gen_prof["faction"],
+        "difficulty": difficulty,
+        "mapsCompleted": len(map_summaries),
+        "totalRuns": total_runs,
+        "passedRuns": passed_runs,
+        "maxObservedTopLevelWindows": max_windows,
+        "maps": map_summaries,
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "sweep_summary.json").write_text(json.dumps(rollup, indent=2) + "\n", encoding="utf-8")
+
+    lines = [
+        f"# Per-General Rollup: {gen_prof['label']} (`{gen_prof['key']}`)",
+        "",
+        f"- **Difficulty**: `{difficulty}` | **Maps**: {len(map_summaries)} | **Runs Passed**: `{passed_runs}/{total_runs}` | **Max OS Windows**: `{max_windows}`",
+        "",
+        "| Map | Runs | Passed | Max Win | Outcomes |",
+        "| :--- | ---: | :---: | ---: | :--- |",
+    ]
+    for m in map_summaries:
+        p = sum(1 for r in m["runs"] if r["passed"])
+        outs = ", ".join(f"`{r['runId']}`:{r['outcome']}" for r in m["runs"])
+        lines.append(f"| `{m['map']}` (`{m['mapName']}`) | {m['totalRuns']} | {p}/{m['totalRuns']} | {m['maxObservedTopLevelWindows']} | {outs} |")
+    (out_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return rollup
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Parameterized 9x8 headless balance sweep harness for GeneralsAP")
+    parser.add_argument("--general", required=True, help="Player general key (air_force..stealth or 0..8)")
+    parser.add_argument("--maps", default="all", help="Comma-separated map keys or 'all'")
+    parser.add_argument("--difficulty", choices=("easy", "normal", "hard"), default="normal")
+    parser.add_argument("--workers", type=int, default=2, help="Parallel worker count (default: 2)")
+    parser.add_argument("--out-dir", type=Path, default=None, help="Output root (default: build/headless-fixture/runs/<general>)")
+    parser.add_argument("--kits", default="all", help="'all', 'smoke', or comma-separated kit IDs")
+    parser.add_argument("--horizon", type=int, default=None, help="Override macro kit frame horizon")
+    parser.add_argument("--timeout", type=float, default=240.0, help="Per-run wall-clock timeout in seconds")
+    parser.add_argument("--include-breach-probes", dest="breach_probes", action="store_true", default=None)
+    parser.add_argument("--no-breach-probes", dest="breach_probes", action="store_false")
+    parser.add_argument("--skip-stage", action="store_true")
+    args = parser.parse_args(argv)
+
+    gen_prof = _resolve_general(args.general)
+    if args.maps.strip().lower() == "all":
+        map_keys = list(ALL_MAP_KEYS)
+    else:
+        map_keys = [m.strip().lower() for m in args.maps.split(",") if m.strip()]
+        for mk in map_keys:
+            if mk not in MAP_PROFILES:
+                raise ValueError(f"Unknown map key {mk!r}; expected one of {list(MAP_PROFILES)}")
+
+    out_dir = args.out_dir.resolve() if args.out_dir else (REPO_ROOT / "build" / "headless-fixture" / "runs" / gen_prof["key"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if not args.skip_stage:
+        fixture.stage_runtime()
+
+    all_kits = _kit_defs(gen_prof, horizon_override=args.horizon)
+    kits_arg = args.kits.strip().lower()
+    if kits_arg == "smoke":
+        wanted = {"00_default_catalog_smoke", "05_hold_combined", "08b_breach_probe"}
+        selected_kits = [k for k in all_kits if k["id"] in wanted]
+    elif kits_arg == "all":
+        selected_kits = list(all_kits)
+    else:
+        wanted = {x.strip() for x in args.kits.split(",") if x.strip()}
+        selected_kits = [k for k in all_kits if k["id"] in wanted]
+        if not selected_kits:
+            raise ValueError(f"No matching kits for {args.kits!r}")
+
+    overall_ok = True
+    map_summaries: list[dict[str, Any]] = []
+    workers = max(1, int(args.workers))
+
+    for mk in map_keys:
+        map_prof = MAP_PROFILES[mk]
+        map_out = out_dir / mk
+        map_out.mkdir(parents=True, exist_ok=True)
+
+        # Apply breach probe filtering per map when --include/--no-breach-probes not explicitly set
+        map_kits = []
+        for k in selected_kits:
+            if k["kind"] == "probe" and kits_arg == "all":
+                if args.breach_probes is False:
+                    continue
+                if args.breach_probes is None and not map_prof.get("waterBarrier"):
+                    continue
+            map_kits.append(k)
+
+        print(f"[SWEEP] {gen_prof['key']} vs {mk} ({map_prof['mapName']}): {len(map_kits)} kit(s), workers={workers}", flush=True)
+
+        def _exec_kit(kit: dict[str, Any]) -> dict[str, Any]:
+            if kit["kind"] == "smoke":
+                sp, od = _stage_smoke_run(gen_prof, mk, map_prof, map_out)
+                return fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=min(args.timeout, 90.0))
+            if kit["kind"] == "probe":
+                sp, od = _stage_breach_probe(gen_prof, mk, map_prof, kit, args.difficulty, map_out)
+                return fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=args.timeout)
+            return _run_macro_kit(gen_prof, mk, map_prof, kit, args.difficulty, map_out, args.timeout)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, max(1, len(map_kits)))) as pool:
+            futs = {pool.submit(_exec_kit, k): k for k in map_kits}
+            for fut in concurrent.futures.as_completed(futs):
+                k = futs[fut]
+                rec = fut.result()
+                s = rec.get("summary") or {}
+                tel = s.get("telemetry") or {}
+                sc = tel.get("spawnedChecks") or {}
+                print(
+                    f"  -> {mk}:{k['id']:30s} pass={str(rec['passed']):5s} exit={rec['exitCode']} "
+                    f"win={rec['observedTopLevelWindows']} f={s.get('finalFrame','?')} t={rec['wallClockSeconds']}s "
+                    f"alive={sc.get('alive','?')}/{sc.get('total','?')} kills={((tel.get('counters') or {}).get('checkKills',0))} "
+                    f"reason={s.get('failureReason') or s.get('completionReason') or ''}",
+                    flush=True,
+                )
+                if not rec["passed"]:
+                    overall_ok = False
+
+        ms = _write_map_report(gen_prof, mk, map_prof, args.difficulty, map_kits, map_out)
+        map_summaries.append(ms)
+
+    rollup = _write_general_rollup(gen_prof, args.difficulty, map_summaries, out_dir)
+    print(
+        f"[SWEEP] Rollup written to {out_dir / 'REPORT.md'} "
+        f"({rollup['passedRuns']}/{rollup['totalRuns']} passed, maxWindows={rollup['maxObservedTopLevelWindows']})",
+        flush=True,
+    )
+    return 0 if overall_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
