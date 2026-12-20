@@ -76,9 +76,27 @@ def _cluster(
     }
 
 
-def _main_map_clusters(map_slot: int) -> list[ClusterDef]:
+MAP_CLUSTER_CENTERS: dict[str, tuple[tuple[float, float, float], ...]] = {
+    # Terrain-audited dry-land, cliff-free centers on GC_SuperWeaponsGeneral (2490x2990, waterBarrierY=1340).
+    "superweapon": (
+        (1600.0, 1200.0, 150.0),
+        (2100.0, 820.0, 150.0),
+        (1080.0, 1485.0, 160.0),
+    ),
+}
+
+
+def _main_map_clusters(map_key: str, map_slot: int) -> list[ClusterDef]:
     x_offset = float(map_slot * 90)
     y_offset = float(map_slot * 55)
+    centers = MAP_CLUSTER_CENTERS.get(
+        map_key,
+        (
+            (900.0 + x_offset, 1200.0 + y_offset, 150.0),
+            (1400.0 + x_offset, 1600.0 + y_offset, 175.0),
+            (1900.0 + x_offset, 2100.0 + y_offset, 210.0),
+        ),
+    )
     return [
         _cluster(
             0,
@@ -88,9 +106,9 @@ def _main_map_clusters(map_slot: int) -> list[ClusterDef]:
             ("anti_infantry",),
             "frontline_units",
             "none",
-            900.0 + x_offset,
-            1200.0 + y_offset,
-            150.0,
+            centers[0][0],
+            centers[0][1],
+            centers[0][2],
             (
                 _unit(1, "GLAInfantryAngryMobNexus", "Angry Mob"),
                 _unit(2, "GLAInfantryWorker", "Worker"),
@@ -104,9 +122,9 @@ def _main_map_clusters(map_slot: int) -> list[ClusterDef]:
             ("anti_vehicle",),
             "frontline_units",
             "hold",
-            1400.0 + x_offset,
-            1600.0 + y_offset,
-            175.0,
+            centers[1][0],
+            centers[1][1],
+            centers[1][2],
             (
                 _unit(1, "GLATankScorpion", "Scorpion"),
                 _unit(2, "GLAVehicleQuadCannon", "Quad Cannon"),
@@ -120,9 +138,9 @@ def _main_map_clusters(map_slot: int) -> list[ClusterDef]:
             ("anti_vehicle", "siege_units"),
             None,
             "win",
-            1900.0 + x_offset,
-            2100.0 + y_offset,
-            210.0,
+            centers[2][0],
+            centers[2][1],
+            centers[2][2],
             (
                 _unit(1, "ChinaTankOverlord", "Overlord"),
                 _unit(2, "AmericaVehicleTomahawk", "Tomahawk"),
@@ -155,7 +173,7 @@ def _boss_clusters() -> list[ClusterDef]:
 def all_testing_clusters() -> dict[str, list[ClusterDef]]:
     catalog: dict[str, list[ClusterDef]] = {}
     for map_key, map_slot in MAP_SLOTS.items():
-        catalog[map_key] = _boss_clusters() if map_key == "boss" else _main_map_clusters(map_slot)
+        catalog[map_key] = _boss_clusters() if map_key == "boss" else _main_map_clusters(map_key, map_slot)
     return catalog
 
 

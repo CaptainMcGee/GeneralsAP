@@ -22,6 +22,7 @@
 
 #include "GameLogic/APTestFixture.h"
 
+#include "Common/ActionManager.h"
 #include "Common/BuildAssistant.h"
 #include "Common/DisabledTypes.h"
 #include "Common/FileSystem.h"
@@ -1750,7 +1751,8 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		{
 			JsonValue sel = makeJson(JsonValue::JSON_OBJECT);
 			sel.objectValue["template"] = *action.get("targetTemplate");
-			return findObjectForSelector(sel, "enemy");
+			const std::string targetOwner = optString(action, "targetOwner", verb == "enter" ? "local" : "enemy");
+			return findObjectForSelector(sel, targetOwner.c_str());
 		}
 		return nullptr;
 	};
@@ -2226,6 +2228,12 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 			return false;
 		}
 		detail = verb + " issued to " + std::to_string(dispatched) + " unit(s)";
+		if (verb == "attack_move" && !actors.empty() && actors[0] != nullptr && actors[0]->getPosition() != nullptr)
+		{
+			const Coord3D* p = actors[0]->getPosition();
+			detail += " (firstPos=" + std::to_string(static_cast<int>(std::lround(p->x)))
+				+ "," + std::to_string(static_cast<int>(std::lround(p->y))) + ")";
+		}
 		return true;
 	}
 
@@ -2309,6 +2317,75 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 			actors[i]->setWeaponLock(slot, LOCKED_PERMANENTLY);
 
 		detail = "switched weapon slot to " + slotStr;
+		return true;
+	}
+
+	if (verb == "enter")
+	{
+		if (!hasExplicitTargetSelector)
+		{
+			detail = "command 'enter' requires an explicit target selector (targetTag, targetObjectId, targetTemplate)";
+			return false;
+		}
+		Object* targetObj = resolveTargetObject();
+		if (targetObj == nullptr || targetObj->isEffectivelyDead())
+		{
+			detail = "target selector did not match any alive object for 'enter'";
+			return false;
+		}
+		size_t dispatched = 0;
+		size_t canEnterCount = 0;
+		for (size_t i = 0; i < actors.size(); ++i)
+		{
+			if (TheActionManager && TheActionManager->canEnterObject(actors[i], targetObj, CMD_FROM_PLAYER, CHECK_CAPACITY))
+				++canEnterCount;
+			if (AIUpdateInterface* ai = actors[i]->getAIUpdateInterface())
+			{
+				ai->aiEnter(targetObj, CMD_FROM_PLAYER);
+				++dispatched;
+			}
+		}
+		if (dispatched == 0)
+		{
+			detail = "selected object(s) lack AIUpdateInterface for command 'enter'";
+			return false;
+		}
+		const UnsignedInt targetContain = targetObj->getContain() ? targetObj->getContain()->getContainCount() : 0;
+		const Coord3D* tp = targetObj->getPosition();
+		detail = "enter issued to " + std::to_string(dispatched) + " unit(s)"
+			+ " (canEnter=" + std::to_string(canEnterCount)
+			+ ", targetContain=" + std::to_string(targetContain)
+			+ ", targetPos=" + (tp ? (std::to_string(static_cast<int>(std::lround(tp->x))) + "," + std::to_string(static_cast<int>(std::lround(tp->y)))) : "none")
+			+ ")";
+		return true;
+	}
+
+	if (verb == "evacuate")
+	{
+		const bool instantly = optBool(action, "instantly", false);
+		size_t dispatched = 0;
+		UnsignedInt totalPassengers = 0;
+		const Coord3D* firstPos = nullptr;
+		for (size_t i = 0; i < actors.size(); ++i)
+		{
+			if (ContainModuleInterface* contain = actors[i]->getContain())
+			{
+				if (firstPos == nullptr)
+					firstPos = actors[i]->getPosition();
+				totalPassengers += contain->getContainCount();
+				contain->orderAllPassengersToExit(CMD_FROM_PLAYER, instantly ? TRUE : FALSE);
+				++dispatched;
+			}
+		}
+		if (dispatched == 0)
+		{
+			detail = "selected object(s) lack ContainModuleInterface for command 'evacuate'";
+			return false;
+		}
+		detail = "evacuate issued to " + std::to_string(dispatched) + " container(s)"
+			+ " (passengers=" + std::to_string(totalPassengers)
+			+ ", pos=" + (firstPos ? (std::to_string(static_cast<int>(std::lround(firstPos->x))) + "," + std::to_string(static_cast<int>(std::lround(firstPos->y)))) : "none")
+			+ ")";
 		return true;
 	}
 

@@ -50,6 +50,8 @@
     "SuperweaponGeneral": {
       "map_name": "GC_SuperweaponGeneral",
       "threat_units": [
+        "AmericaVehicleComanche",
+        "AmericaJetAurora",
         "AmericaVehicleTomahawk",
         "AmericaPatriotBattery",
         "AmericaInfantryColonelBurton",
