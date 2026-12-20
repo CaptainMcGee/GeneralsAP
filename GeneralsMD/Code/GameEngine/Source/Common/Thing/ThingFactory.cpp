@@ -47,6 +47,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/Drawable.h"
 #include "Common/INI.h"
+#include "GameLogic/APCampSetup.h"
 
 
 enum { TEMPLATE_HASH_SIZE = 12288 };
@@ -311,6 +312,9 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 {
 	if (tmplate == nullptr)
 		throw ERROR_BAD_ARG;
+	if (TheAPCampSetup->ready() && team && ThePlayerList
+		&& team->getControllingPlayer() == ThePlayerList->getLocalPlayer())
+		tmplate = TheAPCampSetup->correctedTemplate(tmplate);
 
 	const std::vector<AsciiString>& asv = tmplate->getBuildVariations();
 	if (!asv.empty())

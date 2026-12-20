@@ -1,0 +1,18 @@
+int main(){try{
+    int checks=0;auto check=[&](bool y,const char*m){if(!y)throw std::runtime_error(m);checks++;};
+    UpgradeCenter upgrades;for(const auto&r:APFreeUpgradeRegistry::Entries)upgrades.entries[r.upgrade]={AsciiString(r.upgrade),r.objectUpgrade?1:0};
+    upgrades.entries["Upgrade_AmericaHellfireDrone"]={"Upgrade_AmericaHellfireDrone",1};
+    PlayerList players;GameLogic logic;ControlBar bar;CombatBehavior camps;ArchipelagoState state;
+    ThePlayerList=&players;TheGameLogic=&logic;TheControlBar=&bar;TheUpgradeCenter=&upgrades;TheAPCombatBehavior=&camps;TheArchipelagoState=&state;
+    Player usa;usa.side.name="FactionAmericaLaserGeneral";players.local=&usa;
+    Object o;o.owner=&usa;o.type.name="Lazr_AmericaVehicleHumvee";o.commands="humvee";logic.first=&o;
+    auto*scout=&upgrades.entries["Upgrade_AmericaScoutDrone"];auto*battle=&upgrades.entries["Upgrade_AmericaBattleDrone"];
+    bar.sets[o.commands].buttons={{scout,{}},{battle,{}}};state.m_receivedUpgrades={"scout_drones","battle_drones"};
+    o.setAPFreeAddonChoice(usa.index,2);o.complete.insert("Upgrade_AmericaHellfireDrone");state.reconcileFreeUpgrades();
+    check(o.getAPFreeAddonChoice()==0&&o.complete.count("Upgrade_AmericaHellfireDrone")&&o.grants==0,"Hellfire changed or stale AP selection retained");
+    o.complete.clear();state.reconcileFreeUpgrades();check(o.grants==0,"old Scout resurrected after unmanaged Hellfire with several free choices");
+    scout->kind=0;check(!state.isFreeUpgradeChoiceAvailable(&o,scout)&&!state.applyFreeUpgradeChoice(&o,scout)&&o.grants==0,"wrong native upgrade type admitted");
+    scout->kind=1;check(state.applyFreeUpgradeChoice(&o,scout)&&o.getAPFreeAddonChoice()==2,"valid manual choice not restored");
+    o.complete.erase(scout->name);state.reconcileFreeUpgrades();check(o.hasUpgrade(scout)&&o.grants==2,"approved Scout replacement changed");
+    std::cout<<"PASS "<<checks<<" changed-edge addon checks; engine calls stubbed; no game\n";return 0;
+}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}

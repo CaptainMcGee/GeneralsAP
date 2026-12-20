@@ -34,6 +34,7 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/EjectPilotDie.h"
 #include "GameLogic/ExperienceTracker.h"
@@ -85,6 +86,8 @@ EjectPilotDie::~EjectPilotDie()
 {
 	if (!ocl || !dyingObject)
 		return;	// it's OK for damageDealer to be null
+	if ( TheAPCombatBehavior && TheAPCombatBehavior->shouldSuppressPilotEjectionForObject( dyingObject ) )
+		return;
 
 	ObjectCreationList::create(ocl, dyingObject, damageDealer);
 
@@ -104,6 +107,8 @@ EjectPilotDie::~EjectPilotDie()
 void EjectPilotDie::onDie( const DamageInfo * damageInfo )
 {
 	if (!isDieApplicable(damageInfo))
+		return;
+	if ( TheAPCombatBehavior && TheAPCombatBehavior->shouldSuppressPilotEjectionForObject( getObject() ) )
 		return;
 	Object* damageDealer = TheGameLogic->findObjectByID( damageInfo->in.m_sourceID );
 	const EjectPilotDieModuleData* d = getEjectPilotDieModuleData();

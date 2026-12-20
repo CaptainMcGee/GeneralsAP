@@ -1,0 +1,63 @@
+int main(int argc, char** argv)
+{
+    try
+    {
+        check(argc == 2, "Explicit synthetic UserData required");
+        GlobalData global; global.user = AsciiString(argv[1]); TheGlobalData = &global;
+        const char* names[] = { "EditHost", "EditPort", "EditSlot", "EditPassword" };
+        for (auto name : names) fields[std::string("APConnect.wnd:") + name] = GameWindow();
+        initializePrivateEntries();
+        requestPrivateConnection();
+        check(reads == 0 && s_privateWorker.phase() == APPrivateBridge::Worker::Idle, "Disabled gate bypass");
+        fixtureActions = true; initializePrivateEntries();
+        for (auto& field : fields) check(field.second.enabled, "Fixture entries disabled");
+        fields["APConnect.wnd:EditHost"].text = UnicodeString(L"127.0.0.1");
+        fields["APConnect.wnd:EditPort"].text = UnicodeString(L"1");
+        fields["APConnect.wnd:EditSlot"].text = UnicodeString(L"Synthetic");
+        fields["APConnect.wnd:EditPassword"].text = UnicodeString(L"SYNTHETIC-ONLY");
+        requestPrivateConnection();
+        check(fields["APConnect.wnd:EditPassword"].text.text.empty(), "Password widget retained");
+        for (int i = 0; i < 600 && s_privateWorker.phase() == APPrivateBridge::Worker::Starting; ++i) Sleep(10);
+        check(s_privateWorker.phase() == APPrivateBridge::Worker::Ready, "Managed child not admitted");
+        std::wstring user(argv[1], argv[1] + strlen(argv[1]));
+        std::wstring profile = user + L"Archipelago";
+        std::string bytes;
+        for (int i = 0; i < 200 && !APPrivateBridgeMenu::read(profile + L"\\Bridge-Status.json", bytes); ++i) Sleep(10);
+        check(!bytes.empty() && bytes.find("SYNTHETIC-ONLY") == std::string::npos, "Missing/leaking child status");
+        APBridgeStatus::Identity identity; identity.bridgeInstance = s_privateInstance;
+        check(APBridgeStatus::parse(bytes, identity, static_cast<double>(time(NULL))).state == "connecting", "Wrong instance/status projection");
+        HANDLE lock = CreateFileW((profile + L"\\Bridge-Owner.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+            0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        check(lock == INVALID_HANDLE_VALUE, "Managed child lost exclusive profile lease");
+        std::string original = s_privateInstance;
+        fields["APConnect.wnd:EditPassword"].text = UnicodeString(L"SYNTHETIC-ONLY");
+        requestPrivateConnection();
+        check(s_privateInstance == original && s_privateWorker.phase() == APPrivateBridge::Worker::Ready, "Duplicate replaced owned child");
+        fields["APConnect.wnd:EditPassword"].text = UnicodeString(L"SYNTHETIC-ONLY");
+        requestPrivateDisconnect();
+        check(fields["APConnect.wnd:EditPassword"].text.text.empty(), "Disconnect retained password");
+        for (int i = 0; i < 500 && s_privateWorker.phase() != APPrivateBridge::Worker::Exited; ++i) Sleep(10);
+        check(s_privateWorker.phase() == APPrivateBridge::Worker::Exited, "Owned managed child did not settle");
+        Sleep(20);
+        lock = CreateFileW((profile + L"\\Bridge-Owner.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+            0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        check(lock != INVALID_HANDLE_VALUE, "Stopped child retained profile lease"); CloseHandle(lock);
+        // Corrupt only this NEW synthetic package's assembly. Startup must fail
+        // before creating another child, and release the dependency handles.
+        std::wstring dll = user + L"..\\Bridge\\GeneralsAPBridge.dll";
+        HANDLE mutation = CreateFileW(dll.c_str(), FILE_APPEND_DATA, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        check(mutation != INVALID_HANDLE_VALUE, "Stopped worker retained dependency pin");
+        DWORD written = 0; BYTE extra = 0;
+        check(WriteFile(mutation, &extra, 1, &written, NULL) && written == 1, "Synthetic corruption failed"); CloseHandle(mutation);
+        fields["APConnect.wnd:EditPassword"].text = UnicodeString(L"SYNTHETIC-ONLY");
+        requestPrivateConnection();
+        for (int i = 0; i < 600 && s_privateWorker.phase() == APPrivateBridge::Worker::Starting; ++i) Sleep(10);
+        check(s_privateWorker.phase() == APPrivateBridge::Worker::Failed, "Changed assembly admitted");
+        check(fields["APConnect.wnd:EditPassword"].text.text.empty(), "Failed startup retained password");
+        identity.bridgeInstance = s_privateInstance;
+        check(APBridgeStatus::parse(bytes, identity, static_cast<double>(time(NULL))).state == "error", "Old status satisfied failed replacement");
+        std::cout << "Combined actual callbacks -> real worker -> managed inert child: admission, status, password clearing, duplicate refusal, owned stop, pin/lease release and changed-assembly failure passed\n";
+        return 0;
+    }
+    catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

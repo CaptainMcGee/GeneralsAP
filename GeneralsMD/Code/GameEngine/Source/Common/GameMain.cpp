@@ -31,6 +31,7 @@
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
 #include "Common/ReplaySimulation.h"
+#include "GameLogic/ArchipelagoState.h"
 
 
 /**
@@ -53,6 +54,7 @@ Int GameMain()
 	{
 		// run it
 		TheGameEngine->execute();
+		if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(1);
 	}
 
 	// since execute() returned, we are exiting the game

@@ -1,0 +1,60 @@
+#include "GameLogic/APRewardFunds.h"
+#include <cassert>
+#include <iostream>
+#undef assert
+#define assert(condition) do { if (!(condition)) { std::cerr << "Failed check at " << __LINE__ << '\n'; return 1; } } while (false)
+using Int = int;
+using ProductionID = int;
+constexpr bool TRUE = true, FALSE = false;
+struct Money {
+    int cash = 0;
+    void deposit(int value, bool, bool) { cash += value; }
+};
+struct Player { Money money; Money* getMoney() { return &money; } };
+struct Object { Player player; Player* getControllingPlayer() { return &player; } };
+struct ThingTemplate { int currentPrice = 1000; int calcCostToBuild(Player*) const { return currentPrice; } };
+struct ProductionEntry {
+    int m_productionID = 0, m_paidUnitCost = -1;
+    const ThingTemplate* m_objectToProduce = nullptr;
+    ProductionEntry* m_next = nullptr;
+};
+template<class T> void deleteInstance(T* value) { delete value; }
+struct ProductionUpdate {
+    Object object;
+    ProductionEntry* m_productionQueue = nullptr;
+    Object* getObject() { return &object; }
+    void removeFromProductionQueue(ProductionEntry* value) {
+        ProductionEntry** at = &m_productionQueue;
+        while (*at && *at != value) at = &(*at)->m_next;
+        if (*at) *at = value->m_next;
+    }
+    void cancelUnitCreate(ProductionID productionID);
+};
+/* CANCEL */
+int run() {
+    ProductionUpdate production;
+    ThingTemplate unit;
+    auto add = [&](int id, int paid) {
+        auto* entry = new ProductionEntry;
+        entry->m_productionID = id; entry->m_paidUnitCost = paid;
+        entry->m_objectToProduce = &unit; entry->m_next = production.m_productionQueue;
+        production.m_productionQueue = entry;
+    };
+    add(1, 1000); unit.currentPrice = 900;
+    production.cancelUnitCreate(999);
+    assert(production.object.player.money.cash == 0 && production.m_productionQueue);
+    production.cancelUnitCreate(1);
+    assert(production.object.player.money.cash == 1000 && !production.m_productionQueue);
+    production.cancelUnitCreate(1);
+    assert(production.object.player.money.cash == 1000);
+    add(2, 900); unit.currentPrice = 1000;
+    production.cancelUnitCreate(2);
+    assert(production.object.player.money.cash == 1900);
+    add(3, 0); production.cancelUnitCreate(3);
+    assert(production.object.player.money.cash == 1900);
+    add(4, -1); production.cancelUnitCreate(4);
+    assert(production.object.player.money.cash == 2900);
+    std::cout << "Actual cancelUnitCreate refunds paid prices and retains legacy fallback.\n";
+    return 0;
+}
+int main() { try { return run(); } catch (...) { std::cerr << "Unhandled fixture exception\n"; return 2; } }

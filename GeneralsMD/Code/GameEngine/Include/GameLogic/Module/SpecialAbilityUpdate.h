@@ -235,7 +235,7 @@ protected:
 	Bool isPreparationComplete() const { return !m_prepFrames; }
 	void endPreparation();
 	Bool isPersistentAbility() const { return getSpecialAbilityUpdateModuleData()->m_persistentPrepFrames > 0; }
-	void resetPreparation() { m_prepFrames = getSpecialAbilityUpdateModuleData()->m_persistentPrepFrames; }
+	void resetPreparation() { m_prepFrames = getSpecialAbilityUpdateModuleData()->m_persistentPrepFrames; m_apCapturePreparationFrames=0; m_apCapturePlayerIndex=-1; }
 
 	Bool isFacing();
 	Bool needToFace() const;
@@ -255,6 +255,8 @@ protected:
 	}
 
 private:
+	UnsignedInt m_apCapturePreparationFrames;
+	Int m_apCapturePlayerIndex;
 
 	enum PackingState
 	{

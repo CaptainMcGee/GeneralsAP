@@ -1,0 +1,190 @@
+// Actual admission/reconciliation methods; engine services are inert recording stubs.
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include "GameLogic/TankPathfinderObservation.h"
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+using Bool = bool;
+using Int = int;
+using ScienceType = int;
+#define DEBUG_CRASH(...) ((void)0)
+struct AsciiString : std::string {
+    using std::string::string;
+    const char* str() const { return c_str(); }
+    bool isNotEmpty() const { return !empty(); }
+};
+struct Template { AsciiString name; const AsciiString& getName() const { return name; } };
+struct Store {
+    bool grantable = true;
+    bool isValidScience(int s) const { return s > 0 && s <= (int)APPromotionRegistry::Count; }
+    bool isScienceGrantable(int) const { return grantable; }
+    AsciiString getInternalNameForScience(int s) const { return isValidScience(s) ? APPromotionRegistry::Entries[s-1].science : "SCIENCE_Unknown"; }
+    int getScienceFromInternalName(const AsciiString& name) const {
+        for (size_t i=0; i<APPromotionRegistry::Count; ++i)
+            if (name == APPromotionRegistry::Entries[i].science) return (int)i+1;
+        return 0;
+    }
+} store, *TheScienceStore = &store;
+enum { GAME_SINGLE_PLAYER, GAME_SHELL, GAME_REPLAY };
+struct Logic {
+    int mode = GAME_SINGLE_PLAYER;
+    bool loadingMap = false, loadingSave = false;
+    int getGameMode() const { return mode; }
+    bool isLoadingMap() const { return loadingMap; }
+    bool isLoadingSave() const { return loadingSave; }
+} logic, *TheGameLogic = &logic;
+class Player;
+class ArchipelagoState {
+public:
+    AsciiString m_promotionMode = "shuffled_optional", m_progressSeedId = "seed", m_progressSlotName = "Tester";
+    bool m_persistenceBlocked = false, m_persistenceDirty = false, m_slotDataLoadFailed = false;
+    std::set<int> m_startingGenerals;
+    const std::set<int>& getRewardGenerals()const{return m_startingGenerals;}
+    std::set<AsciiString> m_receivedPromotions;
+    struct Slot {
+        int general = 0;
+        bool selected = true;
+        AsciiString seed = "seed", slot = "Tester";
+        bool hasShuffledPromotions() const { return true; }
+        bool isSelectedStarterGeneral(int g) const { return selected && general == g; }
+        const AsciiString& getSeedId() const { return seed; }
+        const AsciiString& getSlotName() const { return slot; }
+    } m_slotData;
+    Bool usesShuffledPromotionsForPlayer(const Player*) const;
+    Bool isScienceAvailableForPlayer(const Player*, Int) const;
+    Bool mayPurchaseScience(const Player*, Int) const;
+    void reconcilePromotions();
+} state, *TheArchipelagoState = &state;
+class Player {
+public:
+    Template tmpl;
+    std::vector<int> m_sciences;
+    int notifications = 0, points = 5, xp = 0, rank = 1;
+    bool hidden = false, disabled = false;
+    const Template* getPlayerTemplate() const { return &tmpl; }
+    bool isScienceHidden(int) const { return hidden; }
+    bool isScienceDisabled(int) const { return disabled; }
+    bool hasScience(int) const;
+    bool addScience(int);
+    bool grantScience(int);
+} player, ordinary;
+struct Players { Player* getLocalPlayer() { return &player; } } players, *ThePlayerList = &players;
+/* METHODS */
+/* PLAYER_HAS */
+/* PLAYER_GRANT */
+/* PLAYER_ADD_ADMISSION */
+int checks = 0;
+void check(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); ++checks; }
+std::string bytes(const std::string& path) { std::ifstream f(path, std::ios::binary); std::ostringstream s; s << f.rdbuf(); return s.str(); }
+bool denyWrite(HANDLE, const std::string&) { return false; }
+bool denyReplace(const char*, const char*) { return false; }
+
+int main(int argc, char** argv)
+{
+    try {
+        check(argc == 4, "Expected actual inbound, writer input and new output directory");
+        const std::string out = argv[3];
+        for (const auto& row : APPromotionRegistry::Entries) {
+            check(APPromotionPolicy::accepts("shuffled_optional", &row), "Optional catalog omitted a native science");
+            check(APPromotionPolicy::accepts("shuffled", &row) == !row.optionalOnly, "Legacy mode acquired new powers");
+            player.tmpl.name = row.playerTemplate; state.m_slotData.general = row.general;
+            state.m_startingGenerals = {row.general}; state.m_receivedPromotions.clear(); player.m_sciences.clear();
+            player.notifications = 0;
+            int science = store.getScienceFromInternalName(row.science);
+            check(!player.grantScience(science) && player.m_sciences.empty(), "Unreceived script science bypassed permission");
+            check(!state.mayPurchaseScience(&player, science), "Point purchase bypassed AP item");
+            const auto* current = &row;
+            while (current) {
+                state.m_receivedPromotions.insert(current->key);
+                current = current->previousKey[0] ? APPromotionRegistry::find(current->previousKey) : nullptr;
+            }
+            state.m_persistenceDirty = true; state.reconcilePromotions();
+            check(player.m_sciences.empty(), "Uncommitted item changed player");
+            state.m_persistenceDirty = false;
+            player.hidden = true; state.reconcilePromotions(); check(player.m_sciences.empty(), "Mission-hidden power granted");
+            player.hidden = false; player.disabled = true; state.reconcilePromotions(); check(player.m_sciences.empty(), "Disabled power granted");
+            player.disabled = false;
+            for (int pass=0; pass<4; ++pass) state.reconcilePromotions();
+            check(player.hasScience(science), "Exact entitled power did not reconcile");
+            const auto raw = player.m_sciences; int notifications = player.notifications;
+            state.reconcilePromotions();
+            check(player.m_sciences == raw && player.notifications == notifications, "Replay fired science callbacks again");
+            check(player.points == 5 && player.rank == 1 && player.xp == 0, "Free grant changed rank, XP or points");
+            state.m_slotData.selected = false; player.m_sciences.clear(); state.reconcilePromotions();
+            check(player.m_sciences.empty(), "Wrong admitted general got a power"); state.m_slotData.selected = true;
+            logic.loadingSave = true; state.reconcilePromotions(); check(player.m_sciences.empty(), "Grant during save load"); logic.loadingSave = false;
+            logic.mode = GAME_REPLAY; state.reconcilePromotions(); check(player.m_sciences.empty(), "Replay mode grant"); logic.mode = GAME_SINGLE_PLAYER;
+            ordinary.tmpl.name = row.playerTemplate; ordinary.m_sciences.clear();
+            check(ordinary.grantScience(science), "Ordinary player/enemy science restricted");
+            state.m_promotionMode = "shuffled";
+            if (row.optionalOnly) check(state.mayPurchaseScience(&player, science), "Legacy native power purchase changed");
+            state.m_promotionMode = "shuffled_optional";
+        }
+        ArchipelagoJson::JsonValue doc;
+        std::string error, mode;
+        check(ArchipelagoJson::JsonParser(R"({"promotionPolicy":{"schemaVersion":2,"mode":"shuffled_optional"}})").parse(doc,error)
+            && APPromotionPolicy::readMode(doc,mode,error) && mode == "shuffled_optional", "New policy rejected");
+        check(ArchipelagoJson::JsonParser(R"({"promotionPolicy":{"schemaVersion":1,"mode":"shuffled_optional"}})").parse(doc,error)
+            && !APPromotionPolicy::readMode(doc,mode,error), "Legacy policy admitted expanded semantics");
+        std::vector<ArchipelagoProgress::Receipt> receipts;
+        check(ArchipelagoProgress::parseInbound(bytes(argv[1]),doc,receipts,error), error.c_str());
+        ArchipelagoJson::JsonValue slot;
+        check(ArchipelagoProgress::stringField(doc,"slotDataPath")=="Seed-Slot-Data.json","Unexpected native slot filename");
+        std::string slotPath = (std::filesystem::path(argv[1]).parent_path()/"Seed-Slot-Data.json").string();
+        check(ArchipelagoJson::JsonParser(bytes(slotPath)).parse(slot,error) && FoundrySlotValidation::validate(slot,error), error.c_str());
+        int cursor=-1, grants=0;
+        std::set<std::string> owned;
+        auto group=[&](const std::string&){++grants;return true;};
+        auto promote=[&](const std::string& key){owned.insert(key);return true;};
+        check(ArchipelagoProgress::applyReceipts(receipts,cursor,group,promote,error), "Actual bridge grants rejected");
+        int before=grants; auto ownedBefore=owned;
+        check(ArchipelagoProgress::applyReceipts(receipts,cursor,group,promote,error) && grants==before && owned==ownedBefore, "Actual bridge replay duplicated grants");
+        std::string forged=bytes(argv[1]);
+        auto first=std::find_if(receipts.begin(),receipts.end(),[](const auto& r){return r.kind=="grant_promotion";});
+        check(first!=receipts.end(),"Expected an actual optional receipt");
+        std::string idToken="\"apItemId\": "+std::to_string(APPromotionRegistry::find(first->groupId)->itemId);
+        auto position=forged.find(idToken);check(position!=std::string::npos,"Receipt ID token absent");
+        forged.replace(position,idToken.size(),"\"apItemId\": 1");
+        const auto receiptCount=receipts.size();
+        check(!ArchipelagoProgress::parseInbound(forged,doc,receipts,error) && receipts.size()==receiptCount,"Wrong optional ID admitted or changed staged receipts");
+        auto missingMode=doc;missingMode.objectValue.erase("promotionMode");
+        check(!ArchipelagoProgress::parseInbound(ArchipelagoProgress::jsonText(missingMode),doc,receipts,error),"Promotion without explicit mode admitted");
+        auto& legacyItems=missingMode.objectValue["receivedItems"].arrayValue;
+        legacyItems.erase(std::remove_if(legacyItems.begin(),legacyItems.end(),[](const auto& item){return ArchipelagoProgress::stringField(item,"kind")=="grant_promotion";}),legacyItems.end());
+        ArchipelagoJson::JsonValue legacyParsed;std::vector<ArchipelagoProgress::Receipt> legacyReceipts;
+        check(ArchipelagoProgress::parseInbound(ArchipelagoProgress::jsonText(missingMode),legacyParsed,legacyReceipts,error),"Legacy inbound without promotion mode stopped working");
+        // Direct saved-permission closure check, independent of receipt transport.
+        std::set<std::string> restored;
+        ArchipelagoJson::JsonValue save;
+        check(ArchipelagoJson::JsonParser(R"({"promotionMode":"shuffled_optional","receivedPromotions":["air_force:AirF_SCIENCE_A10ThunderboltMissileStrike2"]})").parse(save,error)
+            && !APPromotionPolicy::readSaved(save,restored,mode,error), "Skipped power level loaded");
+        std::string destination=out+"/atomic.json";
+        check(ArchipelagoProgress::atomicWrite(destination,"preserved",error), "Actual save writer failed");
+        ArchipelagoProgress::WriteHooks hooks; hooks.write=denyWrite;
+        check(!ArchipelagoProgress::atomicWrite(destination,"replacement",error,hooks) && bytes(destination)=="preserved", "Failed write destroyed progress");
+        hooks=ArchipelagoProgress::WriteHooks(); hooks.replace=denyReplace;
+        check(!ArchipelagoProgress::atomicWrite(destination,"replacement",error,hooks) && bytes(destination)=="preserved", "Failed replace destroyed progress");
+        const std::string config=R"({"schemaVersion":1,"enabled":true,"caseId":"tank-pathfinder-evidence-v1","runId":"387d63e1e39244949dcdbf8075f72053"})";
+        auto directory=[&](const char* name){const std::string d=out+"/"+name+"/";std::filesystem::create_directory(d);std::ofstream(d+"TankPathfinderObservation.json")<<config;return d;};
+        const auto recordDir=directory("writer"); TankPathfinderObservation writer; writer.begin(recordDir);
+        check(writer.active(), "Actual native recorder did not open");
+        std::istringstream lines(bytes(argv[2])); std::string line; unsigned count=0;
+        while(std::getline(lines,line)){writer.write(line);++count;}
+        writer.seal(); writer.boundary("game_data_clear_begin"); writer.boundary("engine_execute_returned"); writer.close();
+        check(writer.sealed() && !writer.active() && writer.sequence()==count+2, "Writer seal/close/sequence failed");
+        const auto original=bytes(recordDir+"TankPathfinderObservation.ndjson");
+        TankPathfinderObservation duplicate; duplicate.begin(recordDir);
+        check(!duplicate.active() && bytes(recordDir+"TankPathfinderObservation.ndjson")==original, "Existing recording overwritten");
+        const auto capped=directory("limit"); TankPathfinderObservation limit; limit.begin(capped);
+        for(int i=0;i<512;++i) limit.write("{}");
+        check(limit.active() && limit.sequence()==512,"Recorder limit applied early");
+        limit.write("{}");check(!limit.active() && limit.sequence()==512,"Recorder limit silently lost history");limit.close();
+        const auto bad=directory("badline");TankPathfinderObservation badline;badline.begin(bad);badline.write("{}\n{}");
+        check(!badline.active() && badline.sequence()==0,"Multiline record accepted");badline.close();
+        const auto oversized=directory("oversized");TankPathfinderObservation oversize;oversize.begin(oversized);oversize.write(std::string(2048,'x'));
+        check(!oversize.active() && oversize.sequence()==0,"Oversized record accepted");oversize.close();
+        TankPathfinderObservation missing;missing.begin(out+"/does-not-exist/");check(!missing.active(),"Missing config unexpectedly started recording");
+        std::cout<<"PASS "<<checks<<" production policy, reconcile, receipt, persistence and native writer assertions\n";
+    } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

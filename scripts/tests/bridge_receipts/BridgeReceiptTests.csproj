@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseAppHost>false</UseAppHost>
+    <StartupObject>GeneralsAP.Bridge.ReceiptTestEntry</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/MissionEntryDelivery.cs" Link="MissionEntryDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/ReinforcementCatalog.g.cs" Link="ReinforcementCatalog.g.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/ReinforcementDelivery.cs" Link="ReinforcementDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/RosterCatalog.g.cs" Link="RosterCatalog.g.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/RosterDelivery.cs" Link="RosterDelivery.cs" />
+    <Compile Remove="bin/**/*.cs;obj/**/*.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/Program.cs" Link="BridgeProgram.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/ApNetworkBridge.cs" Link="ApNetworkBridge.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/BridgeStatus.cs" Link="BridgeStatus.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/BridgeLifecycle.cs" Link="BridgeLifecycle.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PrivateConnectionFrame.cs" Link="PrivateConnectionFrame.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PrivateConnectionChannel.cs" Link="PrivateConnectionChannel.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PrivateProfileLease.cs" Link="PrivateProfileLease.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PrivateStartup.cs" Link="PrivateStartup.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PrivateChild.cs" Link="PrivateChild.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/FoundrySlotData.cs" Link="FoundrySlotData.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/FoundryProfile.g.cs" Link="FoundryProfile.g.cs" Condition="'$(FoundryProfileSource)' == ''" />
+    <Compile Include="$(FoundryProfileSource)" Link="FoundryProfile.g.cs" Condition="'$(FoundryProfileSource)' != ''" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PromotionRegistry.g.cs" Link="PromotionRegistry.g.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/FreeUpgradeRegistry.g.cs" Link="FreeUpgradeRegistry.g.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/FreeUpgradeDelivery.cs" Link="FreeUpgradeDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/IndividualDelivery.cs" Link="IndividualDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/WorkRewardDelivery.cs" Link="WorkRewardDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/SupplyEconomyDelivery.cs" Link="SupplyEconomyDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/UnitSupportDelivery.cs" Link="UnitSupportDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/SequentialTraps.cs" Link="SequentialTraps.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/IndividualCatalog.g.cs" Link="IndividualCatalog.g.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/SharedCatalog.g.cs" Link="SharedCatalog.g.cs" />
+  </ItemGroup>
+</Project>

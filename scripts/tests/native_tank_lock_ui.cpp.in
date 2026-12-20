@@ -1,0 +1,95 @@
+#include <cstdio>
+#include <vector>
+using Bool=bool;using Int=int;using Color=unsigned;
+constexpr bool TRUE=true,FALSE=false;
+#define NEW new
+constexpr int NO_CLOCK=0,SCIENCE_INVALID=-1,WIN_STATUS_ALWAYS_COLOR=1,SCRIPT_ONLY=2;
+constexpr int MAX_PURCHASE_SCIENCE_RANK_1=1,MAX_PURCHASE_SCIENCE_RANK_3=1,MAX_PURCHASE_SCIENCE_RANK_8=1;
+using ScienceType=int;using ScienceVec=std::vector<int>;
+bool BitIsSet(int bits,int flag){return (bits&flag)!=0;}
+struct PushButtonData {void* userData;bool drawBorder;int drawClock;const void* overlayImage;bool archipelagoLocked;};
+struct GameWindow {
+    bool hidden=false,enabled=true,colored=false;void* data=nullptr;
+    void winHide(bool value){hidden=value;}void winEnable(bool value){enabled=value;}
+    void winSetStatus(int){colored=true;}void winClearStatus(int){colored=false;}
+    void* winGetUserData(){return data;}void winSetUserData(void* value){data=value;}
+};
+/* NEW_BUTTON */
+/* SET_LOCK */
+struct CommandButton {int options=0;ScienceVec sciences{1};int getOptions()const{return options;}const ScienceVec& getScienceVec()const{return sciences;}} command;
+struct CommandSet {const CommandButton* getCommandButton(int)const{return &command;}} commandSet;
+struct Player {
+    bool disabled=false,hidden=false,owned=false;int points=1;
+    bool isScienceDisabled(int){return disabled;}bool isScienceHidden(int){return hidden;}
+    bool hasScience(int){return owned;}int getSciencePurchasePoints(){return points;}
+} player;
+struct ScienceStore {
+    bool prereqs=true,root=true;bool playerHasPrereqsForScience(Player*,int){return prereqs;}
+    bool playerHasRootPrereqsForScience(Player*,int){return root;}int getSciencePurchaseCost(int){return 1;}
+} sciences;
+ScienceStore* TheScienceStore=&sciences;
+struct APState {bool managed=false,received=false;bool mayPurchaseScience(Player*,int){return !managed;}bool isScienceAvailableForPlayer(Player*,int){return received;}} ap;
+APState* TheArchipelagoState=&ap;
+struct ControlBar {
+    GameWindow windows[3];
+    GameWindow* m_sciencePurchaseWindowsRank1[1]{&windows[0]};
+    GameWindow* m_sciencePurchaseWindowsRank3[1]{&windows[1]};
+    GameWindow* m_sciencePurchaseWindowsRank8[1]{&windows[2]};
+    void setControlCommand(GameWindow*,const CommandButton*){}
+    void populate(Player* player){
+        int i;const CommandButton* commandButton;
+        const CommandSet *commandSet1=&commandSet,*commandSet3=&commandSet,*commandSet8=&commandSet;
+        /* LOOPS */
+    }
+};
+struct Primitive {int x,y,w,h;};
+struct Display {
+    std::vector<Primitive> primitives;
+    void drawFillRect(int x,int y,int w,int h,unsigned){primitives.push_back({x,y,w,h});}
+    void drawLine(int x,int y,int xx,int yy,int,unsigned){primitives.push_back({x<xx?x:xx,y<yy?y:yy,(x<xx?xx-x:x-xx),(y<yy?yy-y:y-yy)});}
+} display;
+Display* TheDisplay=&display;
+unsigned GameMakeColor(int r,int g,int b,int a){return (unsigned(a)<<24)|(r<<16)|(g<<8)|b;}
+/* DRAW_LOCK */
+int main(){
+    int checks=0;
+    auto need=[&](bool ok,const char* label){++checks;if(!ok)std::printf("FAIL %s\n",label);return ok;};
+    ControlBar bar;
+    for(bool managed:{false,true})for(bool received:{false,true})for(bool owned:{false,true}) {
+        player=Player{};player.owned=owned;ap=APState{};ap.managed=managed;ap.received=received;
+        sciences=ScienceStore{};command=CommandButton{};
+        for(auto& win:bar.windows){win.hidden=false;win.enabled=true;win.colored=true;}
+        bar.populate(&player);
+        for(auto& win:bar.windows){auto* data=(PushButtonData*)win.data;
+            if(!need(data&&data->archipelagoLocked==(managed&&!received),"rank lock follows AP receipt"))return 1;
+            if(!need(win.enabled==(!managed&&!owned),"managed promotion cannot spend points"))return 1;
+            if(!need(win.colored==owned,"receipt alone never pretends science was granted"))return 1;
+        }
+    }
+    for(int blocked=0;blocked<4;++blocked){
+        player=Player{};ap=APState{};sciences=ScienceStore{};
+        player.disabled=blocked==0;player.hidden=blocked==1;player.points=blocked==2?0:1;sciences.prereqs=blocked!=3;
+        bar.populate(&player);
+        for(auto& win:bar.windows)if(!need(!win.enabled,"native script/points/prerequisite restrictions retained"))return 1;
+    }
+    player=Player{};ap=APState{};ap.managed=true;ap.received=true;sciences=ScienceStore{};sciences.root=false;
+    bar.populate(&player);
+    for(auto& win:bar.windows)if(!need(win.hidden,"root-hidden science stays hidden even when received"))return 1;
+    GameWindow standalone;int rankImage=1;
+    GadgetButtonSetArchipelagoLocked(&standalone,true);
+    auto* data=(PushButtonData*)standalone.data;data->overlayImage=&rankImage;
+    GadgetButtonSetArchipelagoLocked(&standalone,false);
+    if(!need(!data->archipelagoLocked&&data->overlayImage==&rankImage,"lock reset preserves veterancy overlay"))return 1;
+    GadgetButtonSetArchipelagoLocked(nullptr,true);
+    for(int width:{8,27,32,48,64,128})for(int height:{8,27,48,64}){
+        display.primitives.clear();drawArchipelagoLock(100,200,width,height);
+        const bool tiny=(width<height?width:height)/3<9;
+        if(!need(display.primitives.empty()==tiny,"small controls safely omit badge"))return 1;
+        for(const auto& primitive:display.primitives)
+            if(!need(primitive.w>=0&&primitive.h>=0&&primitive.x>=100&&primitive.y>=200&&
+                primitive.x+primitive.w<=100+width&&primitive.y+primitive.h<=200+height,"badge stays within cameo"))return 1;
+    }
+    for(auto& win:bar.windows)delete (PushButtonData*)win.data;
+    delete data;
+    std::printf("PASS %d lock UI assertions; no renderer or window initialized\n",checks);
+}

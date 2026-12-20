@@ -100,12 +100,16 @@ def load_presets(config_dir: Path) -> dict:
 
 
 def load_always_unlocked(config_dir: Path) -> dict:
-    """Load always_unlocked.json. Returns {units: [...], buildings: [...]} or empty dict."""
+    """Load always_unlocked.json. Returns {units: [...], buildings: [...], upgrades: [...]} or empty dict."""
     path = config_dir / "always_unlocked.json"
     if not path.exists():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))
-    return {"units": data.get("units", []), "buildings": data.get("buildings", [])}
+    return {
+        "units": data.get("units", []),
+        "buildings": data.get("buildings", []),
+        "upgrades": data.get("upgrades", []),
+    }
 
 
 
@@ -318,7 +322,10 @@ def decompose_group(
 
     unit_overrides = family_overrides.get("unit_families", {})
 
+    VALID_GRANULARITIES = {GRANULARITY_CATEGORIZED, GRANULARITY_INDIVIDUAL, GRANULARITY_PER_GENERAL}
     for type_key, (templates, gran) in type_granularity.items():
+        if gran not in VALID_GRANULARITIES:
+            raise ValueError(f"Unsupported granularity {gran!r} for {orig_name}/{type_key}")
         if not templates:
             continue
 
@@ -334,6 +341,13 @@ def decompose_group(
                 residual_commands.extend(templates)
             continue
 
+        def _assign_expanded(target_group: dict, bucket_type: str, values: set[str]) -> None:
+            target_group["expanded_units"] = []
+            target_group["expanded_buildings"] = []
+            target_group["expanded_upgrades"] = []
+            target_group["expanded_commands"] = []
+            target_group[f"expanded_{bucket_type}"] = sorted(values)
+
         if gran == GRANULARITY_INDIVIDUAL:
             overrides_for_type = unit_overrides if type_key == "units" else {}
             families = infer_families(templates, overrides_for_type)
@@ -344,7 +358,6 @@ def decompose_group(
                     expanded |= expand_template_with_general_variants(t)
                 ensure_no_denied_templates(expanded, denylist, f"Individual {orig_name}/{family_root}")
 
-                is_building = type_key == "buildings"
                 grp = {
                     "name": f"Ind_{orig_name}_{family_root}",
                     "faction": faction,
@@ -352,14 +365,7 @@ def decompose_group(
                     "item_pool": item_pool,
                     "expand_generals": True,
                 }
-                if is_building:
-                    grp["expanded_units"] = []
-                    grp["expanded_buildings"] = sorted(expanded)
-                else:
-                    grp["expanded_units"] = sorted(expanded)
-                    grp["expanded_buildings"] = []
-                grp["expanded_upgrades"] = []
-                grp["expanded_commands"] = []
+                _assign_expanded(grp, type_key, expanded)
                 result_groups.append(grp)
 
         elif gran == GRANULARITY_PER_GENERAL:
@@ -375,55 +381,42 @@ def decompose_group(
                 # Group: base (unprefixed) templates
                 base_expanded = set()
                 for t in family_members:
-                    base_expanded.add(t)
-                ensure_no_denied_templates(base_expanded, denylist, f"PerGen Base {family_root}")
+                    t_core, _ = strip_known_general_prefix(t)
+                    base_expanded.add(t_core)
+                ensure_no_denied_templates(base_expanded, denylist, f"PerGen Base {orig_name}/{family_root}")
 
-                is_building = type_key == "buildings"
                 if base_expanded:
                     gen_display = f"Base {base_display}"
                     grp = {
-                        "name": f"Gen_Base_{family_root}",
+                        "name": f"Gen_Base_{orig_name}_{family_root}",
                         "faction": faction,
                         "display_name": gen_display,
                         "item_pool": item_pool,
                         "expand_generals": False,
                     }
-                    if is_building:
-                        grp["expanded_units"] = []
-                        grp["expanded_buildings"] = sorted(base_expanded)
-                    else:
-                        grp["expanded_units"] = sorted(base_expanded)
-                        grp["expanded_buildings"] = []
-                    grp["expanded_upgrades"] = []
-                    grp["expanded_commands"] = []
+                    _assign_expanded(grp, type_key, base_expanded)
                     result_groups.append(grp)
 
-                # Group per general prefix
+                # Group per general prefix (strip existing prefix first to avoid AirF_AirF_...)
                 for pfx in prefixes_for_faction:
                     pfx_expanded = set()
                     for t in family_members:
-                        pfx_expanded.add(pfx + t)
-                    ensure_no_denied_templates(pfx_expanded, denylist, f"PerGen {pfx}{family_root}")
+                        t_core, _ = strip_known_general_prefix(t)
+                        pfx_expanded.add(pfx + t_core)
+                    ensure_no_denied_templates(pfx_expanded, denylist, f"PerGen {pfx}{orig_name}/{family_root}")
 
                     pfx_lower = pfx.lower()
                     gen_name = _general_display_prefix(pfx_lower.rstrip("_"))
                     gen_display = f"{gen_name} {base_display}"
                     pfx_tag = pfx.rstrip("_")
                     grp = {
-                        "name": f"Gen_{pfx_tag}_{family_root}",
+                        "name": f"Gen_{pfx_tag}_{orig_name}_{family_root}",
                         "faction": faction,
                         "display_name": gen_display,
                         "item_pool": item_pool,
                         "expand_generals": False,
                     }
-                    if is_building:
-                        grp["expanded_units"] = []
-                        grp["expanded_buildings"] = sorted(pfx_expanded)
-                    else:
-                        grp["expanded_units"] = sorted(pfx_expanded)
-                        grp["expanded_buildings"] = []
-                    grp["expanded_upgrades"] = []
-                    grp["expanded_commands"] = []
+                    _assign_expanded(grp, type_key, pfx_expanded)
                     result_groups.append(grp)
 
     # If there are residual categorized templates, keep a residual group
@@ -486,45 +479,61 @@ def resolve_group_templates(
     display_to_templates: dict[str, list[str]],
     seen: set | None = None,
     building_names: set[str] | None = None,
+    memo: dict[str, tuple[list[str], list[str], list[str], list[str]]] | None = None,
 ) -> tuple[list[str], list[str], list[str], list[str]]:
     """
-    Resolve a group's units and buildings.
-    Supports: units, buildings, include, by_display_name (in-game names).
-    Templates sharing a display name are always tied together.
+    Resolve a group's units, buildings, upgrades, and commands.
+    Supports: units, buildings, upgrades, commands, include, by_display_name.
+    Tracks active recursion (`visiting`) separately from memoized DAG results so
+    diamond `include` graphs expand deterministically and cycles never crash (CRIT-08).
     """
-    seen = seen or set()
-    if gname in seen:
-        return [], []
-    seen.add(gname)
-    g = groups_def.get(gname, {})
-    raw_units = list(g.get("units") or [])
-    buildings = list(g.get("buildings") or [])
-    upgrades = list(g.get("upgrades") or [])
-    commands = list(g.get("commands") or [])
-    units, inferred_upgrades, inferred_commands = split_non_building_members(raw_units)
-    upgrades.extend(inferred_upgrades)
-    commands.extend(inferred_commands)
+    visiting = seen if seen is not None else set()
+    cache = memo if memo is not None else {}
+    if gname in cache:
+        c_u, c_b, c_up, c_cmd = cache[gname]
+        return list(c_u), list(c_b), list(c_up), list(c_cmd)
+    if gname in visiting:
+        return [], [], [], []
+    visiting.add(gname)
+    try:
+        g = groups_def.get(gname, {})
+        raw_units = list(g.get("units") or [])
+        buildings = list(g.get("buildings") or [])
+        upgrades = list(g.get("upgrades") or [])
+        commands = list(g.get("commands") or [])
+        units, inferred_upgrades, inferred_commands = split_non_building_members(raw_units)
+        upgrades.extend(inferred_upgrades)
+        commands.extend(inferred_commands)
 
-    for dn in g.get("by_display_name", []) or []:
-        dn_units, dn_buildings = resolve_display_names(
-            [dn], display_to_templates, building_names
+        for dn in g.get("by_display_name", []) or []:
+            dn_units, dn_buildings = resolve_display_names(
+                [dn], display_to_templates, building_names
+            )
+            typed_units, typed_upgrades, typed_commands = split_non_building_members(dn_units)
+            units.extend(typed_units)
+            upgrades.extend(typed_upgrades)
+            commands.extend(typed_commands)
+            buildings.extend(dn_buildings)
+
+        for inc in g.get("include", []) or []:
+            inc_units, inc_buildings, inc_upgrades, inc_commands = resolve_group_templates(
+                groups_def, inc, display_to_templates, visiting, building_names, cache
+            )
+            units.extend(inc_units)
+            buildings.extend(inc_buildings)
+            upgrades.extend(inc_upgrades)
+            commands.extend(inc_commands)
+
+        resolved = (
+            list(dict.fromkeys(units)),
+            list(dict.fromkeys(buildings)),
+            list(dict.fromkeys(upgrades)),
+            list(dict.fromkeys(commands)),
         )
-        typed_units, typed_upgrades, typed_commands = split_non_building_members(dn_units)
-        units.extend(typed_units)
-        upgrades.extend(typed_upgrades)
-        commands.extend(typed_commands)
-        buildings.extend(dn_buildings)
-
-    for inc in g.get("include", []) or []:
-        inc_units, inc_buildings, inc_upgrades, inc_commands = resolve_group_templates(
-            groups_def, inc, display_to_templates, seen, building_names
-        )
-        units.extend(inc_units)
-        buildings.extend(inc_buildings)
-        upgrades.extend(inc_upgrades)
-        commands.extend(inc_commands)
-
-    return units, buildings, upgrades, commands
+        cache[gname] = resolved
+        return list(resolved[0]), list(resolved[1]), list(resolved[2]), list(resolved[3])
+    finally:
+        visiting.discard(gname)
 
 
 
@@ -648,15 +657,21 @@ def write_archipelago_ini(
         lines.append(f"; {header_comment}")
         lines.append("")
 
-    if always_unlocked and (always_unlocked.get("units") or always_unlocked.get("buildings")):
+    if always_unlocked and (always_unlocked.get("units") or always_unlocked.get("buildings") or always_unlocked.get("upgrades")):
         lines.append("; Templates unlocked from the start (no Archipelago item required)")
         lines.append("AlwaysUnlocked")
-        if always_unlocked.get("units"):
-            units = expand_templates(always_unlocked["units"])
-            lines.append("    Units = " + " ".join(sorted(units)))
-        if always_unlocked.get("buildings"):
-            buildings = expand_templates(always_unlocked["buildings"])
-            lines.append("    Buildings = " + " ".join(sorted(buildings)))
+        au_units = expand_templates(always_unlocked.get("units", []))
+        au_buildings = expand_templates(always_unlocked.get("buildings", []))
+        au_upgrades = expand_templates(always_unlocked.get("upgrades", []))
+        if runtime_schema == "legacy-safe" and au_upgrades:
+            au_units = au_units | au_upgrades
+            au_upgrades = set()
+        if au_units:
+            lines.append("    Units = " + " ".join(sorted(au_units)))
+        if au_buildings:
+            lines.append("    Buildings = " + " ".join(sorted(au_buildings)))
+        if au_upgrades:
+            lines.append("    Upgrades = " + " ".join(sorted(au_upgrades)))
         lines.append("End")
         lines.append("")
 
@@ -808,16 +823,25 @@ def main():
     if not settings:
         settings = {"StartingGeneralUSA": "RANDOM", "StartingGeneralChina": "RANDOM", "StartingGeneralGLA": "RANDOM"}
 
-    if args.options and args.options.exists():
+    opts_data: dict = {}
+    if args.options:
+        if not args.options.exists():
+            print(f"Error: options file not found: {args.options}", file=sys.stderr)
+            sys.exit(1)
         try:
             import yaml
-            opts = yaml.safe_load(args.options.read_text(encoding="utf-8")) or {}
-            settings = apply_options_overrides(settings, opts)
-        except ImportError:
-            pass
+        except ImportError as exc:
+            print(f"Error: --options requires PyYAML to parse {args.options}: {exc}", file=sys.stderr)
+            sys.exit(1)
+        opts_data = yaml.safe_load(args.options.read_text(encoding="utf-8")) or {}
+        settings = apply_options_overrides(settings, opts_data)
 
-    ensure_no_denied_templates(always_unlocked.get("units", []), denylist, "AlwaysUnlocked units")
-    ensure_no_denied_templates(always_unlocked.get("buildings", []), denylist, "AlwaysUnlocked buildings")
+    always_unlocked_units_expanded = expand_templates(always_unlocked.get("units", []))
+    always_unlocked_buildings_expanded = expand_templates(always_unlocked.get("buildings", []))
+    always_unlocked_upgrades_expanded = expand_templates(always_unlocked.get("upgrades", []))
+    ensure_no_denied_templates(always_unlocked_units_expanded, denylist, "AlwaysUnlocked units")
+    ensure_no_denied_templates(always_unlocked_buildings_expanded, denylist, "AlwaysUnlocked buildings")
+    ensure_no_denied_templates(always_unlocked_upgrades_expanded, denylist, "AlwaysUnlocked upgrades")
     validated_group_names = set()
     if args.runtime_schema == "legacy-safe":
         validated_group_names = load_validated_group_names(validated_reference_ini)
@@ -832,18 +856,13 @@ def main():
     upgrade_gran = args.upgrade_granularity
 
     # Apply granularity from YAML options if present
-    if args.options and args.options.exists():
-        try:
-            import yaml
-            opts_data = yaml.safe_load(args.options.read_text(encoding="utf-8")) or {}
-            if "unit_granularity" in opts_data:
-                unit_gran = opts_data["unit_granularity"]
-            if "building_granularity" in opts_data:
-                building_gran = opts_data["building_granularity"]
-            if "upgrade_granularity" in opts_data:
-                upgrade_gran = opts_data["upgrade_granularity"]
-        except ImportError:
-            pass
+    if opts_data:
+        if "unit_granularity" in opts_data:
+            unit_gran = opts_data["unit_granularity"]
+        if "building_granularity" in opts_data:
+            building_gran = opts_data["building_granularity"]
+        if "upgrade_granularity" in opts_data:
+            upgrade_gran = opts_data["upgrade_granularity"]
 
     groups = build_ini_groups(
         groups_def,
@@ -857,7 +876,7 @@ def main():
         family_overrides=family_overrides,
         ingame_names=ingame_names,
     )
-    always_unlocked_expanded = expand_templates(always_unlocked.get("units", [])) | expand_templates(always_unlocked.get("buildings", []))
+    always_unlocked_expanded = always_unlocked_units_expanded | always_unlocked_buildings_expanded | always_unlocked_upgrades_expanded
     any_granular = (
         unit_gran != GRANULARITY_CATEGORIZED
         or building_gran != GRANULARITY_CATEGORIZED

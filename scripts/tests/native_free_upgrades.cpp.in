@@ -1,0 +1,110 @@
+// Actual production reconciliation methods with explicit engine-side stubs.
+// This proves admission/idempotence decisions, not rendered native effects.
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <stdexcept>
+typedef int Bool;
+typedef int Int;
+static const int GAME_SINGLE_PLAYER=1, UPGRADE_TYPE_PLAYER=0, UPGRADE_TYPE_OBJECT=1, UPGRADE_STATUS_COMPLETE=2;
+struct AsciiString:std::string { using std::string::string; using std::string::operator=; const char* str() const{return c_str();} bool isNotEmpty()const{return !empty();} };
+struct UpgradeTemplate { AsciiString name; int kind; const AsciiString& getUpgradeName()const{return name;} int getUpgradeType()const{return kind;} };
+struct UpgradeCenter { std::map<std::string,UpgradeTemplate> entries; const UpgradeTemplate* findUpgrade(const AsciiString& name){auto i=entries.find(name);return i==entries.end()?NULL:&i->second;} };
+struct PlayerTemplate { AsciiString name; const AsciiString& getName()const{return name;} };
+struct Player { PlayerTemplate side; std::set<std::string> complete; int grants=0; PlayerTemplate* getPlayerTemplate()const{return const_cast<PlayerTemplate*>(&side);} bool hasUpgradeComplete(const UpgradeTemplate* u)const{return complete.count(u->name)!=0;} void addUpgrade(const UpgradeTemplate* u,int){complete.insert(u->name);grants++;} };
+struct ObjectTemplate { AsciiString name; const AsciiString& getName()const{return name;} };
+struct Object { Player* owner=NULL; Object* next=NULL; ObjectTemplate type; std::set<std::string> complete; int grants=0; bool dead=false,camp=false,affected=true;
+    Object* getNextObject(){return next;} Player* getControllingPlayer(){return owner;} bool isEffectivelyDead(){return dead;}
+    ObjectTemplate* getTemplate(){return &type;} bool hasUpgrade(const UpgradeTemplate* u)const{return complete.count(u->name)!=0;}
+    bool affectedByUpgrade(const UpgradeTemplate*)const{return affected;} void giveUpgrade(const UpgradeTemplate* u){complete.insert(u->name);grants++;} };
+struct PlayerList { Player* local=NULL; Player* getLocalPlayer(){return local;} };
+struct GameLogic { bool loadingMap=false,loadingSave=false; int mode=GAME_SINGLE_PLAYER; Object* first=NULL;
+    int getGameMode(){return mode;} bool isLoadingMap(){return loadingMap;} bool isLoadingSave(){return loadingSave;} Object* getFirstObject(){return first;} };
+struct CombatBehavior { bool isCampUnit(Object* o){return o->camp;} };
+struct SlotData { bool free=true; AsciiString seed="s",slot="p"; std::set<int> selected={1,3,6};
+    bool hasFreeUpgrades(){return free;} bool isSelectedStarterGeneral(int g){return selected.count(g)!=0;}
+    const AsciiString& getSeedId(){return seed;} const AsciiString& getSlotName(){return slot;} };
+static PlayerList* ThePlayerList=NULL;
+static GameLogic* TheGameLogic=NULL;
+static UpgradeCenter* TheUpgradeCenter=NULL;
+static CombatBehavior* TheAPCombatBehavior=NULL;
+static void* TheControlBar=NULL;
+struct ArchipelagoState {
+    AsciiString m_upgradeMode="free",m_progressSeedId="s",m_progressSlotName="p";
+    std::set<AsciiString> m_receivedUpgrades;
+    std::set<int> m_startingGenerals={1,3,6};
+    const std::set<int>& getRewardGenerals()const{return m_startingGenerals;}
+    bool m_persistenceBlocked=false,m_persistenceDirty=false,m_slotDataLoadFailed=false;
+    SlotData m_slotData;
+    Bool isFreeUpgradePurchaseBlocked(const Player*,const UpgradeTemplate*)const;
+    void reconcileFreeUpgrades();
+};
+@@METHODS@@
+static int checks=0;
+static void check(bool yes,const char* text){if(!yes)throw std::runtime_error(text);checks++;}
+static std::string read(const char* p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("fixture missing");return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};}
+int main(int argc,char** argv)
+{
+    try {
+        check(argc==3,"explicit bridge inbound and slot fixtures required");
+        ArchipelagoJson::JsonValue inbound,slot; std::vector<ArchipelagoProgress::Receipt> receipts;std::string error;
+        check(ArchipelagoProgress::parseInbound(read(argv[1]),inbound,receipts,error),"actual bridge inbound rejected");
+        check(ArchipelagoJson::JsonParser(read(argv[2])).parse(slot,error) && FoundrySlotValidation::validate(slot,error),"actual seed contract rejected");
+        check(receipts.size()==4,"missing upgrade receipts");
+        ArchipelagoState state;int watermark=-1,groups=0,promotions=0;
+        check(ArchipelagoProgress::applyReceipts(receipts,watermark,[&](const std::string&){groups++;return true;},
+            [&](const std::string&){promotions++;return true;},[&](const std::string& k){state.m_receivedUpgrades.insert(AsciiString(k.c_str()));return true;},error),"receipt acquisition failed");
+        check(groups==0 && promotions==0 && watermark==3 && state.m_receivedUpgrades.size()==4,"upgrade acquired collateral effects");
+        check(ArchipelagoProgress::applyReceipts(receipts,watermark,[&](const std::string&){groups++;return true;},
+            [&](const std::string&){promotions++;return true;},[&](const std::string&){throw std::runtime_error("duplicate receipt callback");return false;},error),"replay failed");
+        UpgradeCenter upgrades;
+        for(const auto& r:APFreeUpgradeRegistry::Entries)upgrades.entries[r.upgrade]={AsciiString(r.upgrade),r.objectUpgrade?UPGRADE_TYPE_OBJECT:UPGRADE_TYPE_PLAYER};
+        upgrades.entries["Upgrade_AmericaScoutDrone"]={"Upgrade_AmericaScoutDrone",UPGRADE_TYPE_OBJECT};
+        upgrades.entries["Upgrade_AmericaHellfireDrone"]={"Upgrade_AmericaHellfireDrone",UPGRADE_TYPE_OBJECT};
+        PlayerList players;GameLogic logic;CombatBehavior behavior;
+        ThePlayerList=&players;TheGameLogic=&logic;TheUpgradeCenter=&upgrades;TheControlBar=&players;TheAPCombatBehavior=&behavior;
+        state.reconcileFreeUpgrades();check(state.m_receivedUpgrades.size()==4,"no-player delivery lost entitlements");
+        Player tank;tank.side.name="FactionChinaTankGeneral";players.local=&tank;
+        state.m_persistenceDirty=true;state.reconcileFreeUpgrades();check(tank.grants==0,"effect preceded durable save");
+        state.m_persistenceDirty=false;logic.loadingSave=true;state.reconcileFreeUpgrades();check(tank.grants==0,"effect during player load");
+        logic.loadingSave=false;state.reconcileFreeUpgrades();check(tank.grants==1 && tank.complete.count("Tank_Upgrade_ChinaTankAutoLoader"),"free autoloader not complete without Propaganda Center/cash");
+        state.reconcileFreeUpgrades();check(tank.grants==1,"reconcile duplicated player effect");
+        tank.complete.clear();state.reconcileFreeUpgrades();check(tank.grants==2,"native save reload lost received upgrade");
+        check(state.isFreeUpgradePurchaseBlocked(&tank,&upgrades.entries["Tank_Upgrade_ChinaTankAutoLoader"]),"paid managed upgrade not blocked");
+        Player enemy;enemy.side.name="FactionChinaTankGeneral";
+        check(!state.isFreeUpgradePurchaseBlocked(&enemy,&upgrades.entries["Tank_Upgrade_ChinaTankAutoLoader"]),"enemy purchase changed");
+        Player gla;gla.side.name="FactionGLAToxinGeneral";players.local=&gla;state.reconcileFreeUpgrades();
+        check(gla.grants==1 && gla.complete.count("Upgrade_GLABuggyAmmo"),"Buggy Ammo required Black Market/money or borrowed USA effect");
+        Player usa;usa.side.name="FactionAmericaLaserGeneral";players.local=&usa;
+        Object a,b,other,dead,camp,conflict,unrelated;
+        for(Object* obj:{&a,&b,&other,&dead,&camp,&conflict}){obj->owner=&usa;obj->type.name="Lazr_AmericaTankCrusader";}
+        a.next=&b;b.next=&other;other.next=&dead;dead.next=&camp;camp.next=&conflict;conflict.next=&unrelated;
+        b.type.name="Lazr_AmericaVehicleHumvee";other.owner=&enemy;dead.dead=true;camp.camp=true;
+        conflict.complete.insert("Upgrade_AmericaScoutDrone");unrelated.owner=&usa;unrelated.type.name="Chem_GLAVehicleRocketBuggy";
+        logic.first=&a;state.reconcileFreeUpgrades();
+        check(usa.grants==1 && usa.complete.count("Upgrade_AmericaCountermeasures"),"Countermeasures not granted without Airfield/research fee");
+        check(a.grants==1 && b.grants==1,"native object addons not applied to exact owned vehicles");
+        check(other.grants==0 && dead.grants==0 && camp.grants==0 && conflict.grants==0 && unrelated.grants==0,"object grant changed enemy/dead/camp/conflicting/foreign chassis");
+        state.reconcileFreeUpgrades();check(a.grants==1 && b.grants==1 && usa.grants==1,"duplicate drone completion");
+        Object later;later.owner=&usa;later.type.name="Lazr_AmericaTankCrusader";unrelated.next=&later;
+        state.reconcileFreeUpgrades();check(later.grants==1,"vehicle built after receipt did not get upgrade");
+        later.complete.clear();state.reconcileFreeUpgrades();check(later.grants==2,"object reloaded before its entitlement not reconciled");
+        auto key=state.m_receivedUpgrades;std::string mode;
+        ArchipelagoJson::JsonValue saved;
+        check(ArchipelagoJson::JsonParser("{\"upgradeMode\":\"free\",\"receivedUpgrades\":[\"buggy_ammo\",\"battle_drones\"]}").parse(saved,error)
+            && APFreeUpgradePolicy::readSaved(saved,key,mode,error) && key.size()==2 && mode=="free","saved entitlements failed");
+        auto original=key;
+        saved.objectValue["receivedUpgrades"].arrayValue.push_back(saved.objectValue["receivedUpgrades"].arrayValue[0]);
+        check(!APFreeUpgradePolicy::readSaved(saved,key,mode,error) && key==original,"duplicate saved entitlement mutated state");
+        auto corrupt=inbound;corrupt.objectValue["receivedItems"].arrayValue[0].objectValue["apItemId"].numberValue=270100303;
+        check(!ArchipelagoProgress::parseInbound(ArchipelagoProgress::jsonText(corrupt),slot,receipts,error),"wrong upgrade item ID accepted");
+        corrupt=inbound;corrupt.objectValue.erase("upgradeMode");
+        check(!ArchipelagoProgress::parseInbound(ArchipelagoProgress::jsonText(corrupt),slot,receipts,error),"legacy inbound accepted free grants");
+        logic.mode=0;int prior=usa.grants;state.reconcileFreeUpgrades();check(usa.grants==prior,"menu/multiplayer grant");
+        std::cout<<"PASS "<<checks<<" native free-upgrade policy/reconciliation checks; engine effects stubbed; no game\n";
+        return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
+}

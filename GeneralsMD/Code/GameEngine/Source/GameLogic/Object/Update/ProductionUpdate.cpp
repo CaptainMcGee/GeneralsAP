@@ -39,6 +39,8 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/APRewardFunds.h"
 #include "Common/Xfer.h"
 #include "Common/XferCRC.h"
 
@@ -149,6 +151,7 @@ ProductionUpdateModuleData::ProductionUpdateModuleData()
 //-------------------------------------------------------------------------------------------------
 ProductionEntry::ProductionEntry()
 {
+	m_paidUnitCost = -1;
 
 	m_type = PRODUCTION_INVALID;
 	m_objectToProduce = nullptr;
@@ -221,6 +224,15 @@ ProductionUpdate::~ProductionUpdate()
 //-------------------------------------------------------------------------------------------------
 CanMakeType ProductionUpdate::canQueueUpgrade( const UpgradeTemplate *upgrade ) const
 {
+	if (upgrade != nullptr && TheArchipelagoState != nullptr && getObject() != nullptr)
+	{
+		Player *player = getObject()->getControllingPlayer();
+		const Bool freeChoice = TheArchipelagoState->isFreeUpgradeChoiceAvailable(const_cast<Object*>(getObject()), upgrade);
+		const Bool freeDrone = TheArchipelagoState->isFreeDroneReplacementAllowed(getObject(), upgrade);
+		if (!freeChoice && !freeDrone && TheArchipelagoState->isUpgradeBuildBlockedForPlayer(player, upgrade))
+			return CANMAKE_NO_PREREQ;
+	}
+
 	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
 		return CANMAKE_QUEUE_FULL;
 
@@ -231,6 +243,12 @@ CanMakeType ProductionUpdate::canQueueUpgrade( const UpgradeTemplate *upgrade ) 
 //-------------------------------------------------------------------------------------------------
 CanMakeType ProductionUpdate::canQueueCreateUnit( const ThingTemplate *unitType ) const
 {
+	if (unitType != nullptr && TheArchipelagoState != nullptr && getObject() != nullptr)
+	{
+		if (TheArchipelagoState->isTemplateBuildBlockedForPlayer(getObject()->getControllingPlayer(), unitType))
+			return CANMAKE_NO_PREREQ;
+	}
+
 	/// @todo srj -- this is horrible, but the "right" way to do it is to move
 	// ProductionUpdate to be part of ParkingPlaceBehavior, which I don't currently
 	// have time for...
@@ -263,6 +281,12 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
 
 	// get the player
 	Player *player = getObject()->getControllingPlayer();
+	if (TheArchipelagoState && TheArchipelagoState->isFreeUpgradePurchaseBlocked(player, upgrade)
+		&& !TheArchipelagoState->isFreeDroneReplacementAllowed(getObject(), upgrade))
+		return TheArchipelagoState->applyFreeUpgradeChoice(getObject(), upgrade);
+	if (TheArchipelagoState && !TheArchipelagoState->isFreeDroneReplacementAllowed(getObject(), upgrade)
+		&& TheArchipelagoState->isUpgradeBuildBlockedForPlayer(player, upgrade))
+		return FALSE;
 
 	// sanity check to make sure we can build this upgrade
 	if( upgrade->getUpgradeType() == UPGRADE_TYPE_PLAYER &&
@@ -380,6 +404,9 @@ void ProductionUpdate::cancelUpgrade( const UpgradeTemplate *upgrade )
 //-------------------------------------------------------------------------------------------------
 Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, ProductionID productionID )
 {
+	if (TheArchipelagoState && (TheArchipelagoState->isIndividualUnitPurchaseBlocked(getObject()->getControllingPlayer(), unitType)
+		|| TheArchipelagoState->isTemplateBuildBlockedForPlayer(getObject()->getControllingPlayer(), unitType)))
+		return FALSE; // Reject before reserving an exit, queuing work or withdrawing money.
 	const ProductionUpdateModuleData *data = getProductionUpdateModuleData();
 
 	// if we can't create the unit do nothing
@@ -421,7 +448,8 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 	// take the cost for the build away from the player
 	Player *player = getObject()->getControllingPlayer();
 	Money *money = player->getMoney();
-	money->withdraw( unitType->calcCostToBuild( player ) );
+	const Int paidUnitCost = unitType->calcPurchaseCostToBuild( player );
+	money->withdraw( paidUnitCost );
 
 	// allocate a new production entry
 	ProductionEntry *production = newInstance(ProductionEntry);
@@ -445,12 +473,16 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 	// assign production entry data
 	production->m_type = PRODUCTION_UNIT;
 	production->m_objectToProduce = unitType;
+	production->m_paidUnitCost = paidUnitCost;
 	production->m_productionID = productionID;
 	production->m_exitDoor = exitDoor;
 
 	// tie to the end of the production queue
 	addToProductionQueue( production );
 
+	if (TheArchipelagoState)
+		TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_QUEUE, getObject(), getObject(), unitType,
+			static_cast<UnsignedInt>(productionID), paidUnitCost);
 	return TRUE;  // unit queued
 
 }
@@ -473,7 +505,8 @@ void ProductionUpdate::cancelUnitCreate( ProductionID productionID )
 			// give the player the cost of the object back
 			Player *player = getObject()->getControllingPlayer();
 			Money *money = player->getMoney();
-			money->deposit( production->m_objectToProduce->calcCostToBuild( player ), TRUE, FALSE );
+			money->deposit( APRewardFunds::refund(production->m_paidUnitCost,
+				production->m_objectToProduce->calcCostToBuild( player )), TRUE, FALSE );
 
 			// remove from queue list
 			removeFromProductionQueue( production );
@@ -702,7 +735,8 @@ UpdateSleepTime ProductionUpdate::update()
 	}
 
 	// increase the frames we've been under production for
-	production->m_framesUnderConstruction++;
+	if(!TheArchipelagoState||TheArchipelagoState->shouldAdvanceProduction(player))
+		production->m_framesUnderConstruction++;
 
 	// how many total logic frames does it take to produce this unit
 	Int totalProductionFrames;
@@ -851,6 +885,9 @@ UpdateSleepTime ProductionUpdate::update()
 							}
 
 							creationBuilding->getControllingPlayer()->getAcademyStats()->recordProduction( newObj, creationBuilding );
+							if (TheArchipelagoState)
+								TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_COMPLETION, creationBuilding, newObj,
+									production->m_objectToProduce, static_cast<UnsignedInt>(production->m_productionID), production->m_paidUnitCost);
 
 							//We created one guy, but we may want to do more so we should stay in this node of production.
 							// This is last so the voice check can easily check for "first" guy
@@ -1222,7 +1259,8 @@ void ProductionUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	// Version 2 records the paid unit price; version 1 retains its legacy fallback.
+	XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1272,6 +1310,7 @@ void ProductionUpdate::xfer( Xfer *xfer )
 
 			// exit door
 			xfer->xferInt( (Int*)&production->m_exitDoor );
+			xfer->xferInt( &production->m_paidUnitCost );
 
 		}
 
@@ -1361,6 +1400,11 @@ void ProductionUpdate::xfer( Xfer *xfer )
 
 			// exit door
 			xfer->xferInt( (Int*)&production->m_exitDoor );
+			if (version >= 2)
+			{
+				xfer->xferInt( &production->m_paidUnitCost );
+				if (production->m_paidUnitCost < -1) throw SC_INVALID_DATA;
+			}
 
 		}
 

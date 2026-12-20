@@ -28,13 +28,18 @@
 #include "Common/DisabledTypes.h"
 #include "Common/GameCommon.h"
 #include "Common/GameType.h"
+#include "Common/Snapshot.h"
+#include "Common/Team.h"
 #include "Common/Geometry.h"
 #include "GameLogic/Damage.h"
 
 class File;
 class Object;
+class Pathfinder;
 class Team;
+class LocomotorSet;
 class SimpleObjectIterator;
+struct ArchipelagoSlotMap;
 
 /**
  * UnlockableCheckSpawner - Demo / foundation for unlockable kill checks.
@@ -45,26 +50,41 @@ class SimpleObjectIterator;
  * - Check completion will hook into scoreTheKill
  * - Config can be extended with rewards, prerequisites, etc.
  */
-class UnlockableCheckSpawner
+class UnlockableCheckSpawner : public Snapshot
 {
 public:
 	UnlockableCheckSpawner();
 	~UnlockableCheckSpawner();
+
+	virtual void crc( Xfer *xfer );
+	virtual void xfer( Xfer *xfer );
+	virtual void loadPostProcess( void );
 
 	/** Initialize and load config. Call once at game startup. */
 	void init();
 
 	/** Run after map objects are loaded. Spawns units, tags buildings. Call from GameLogic::startNewGame. */
 	void runAfterMapLoad( const AsciiString& mapName, Bool loadingSaveGame );
+	/** Reconnect tracking only after saved objects and their teams are restored. */
+	void finishSaveGameLoad();
 
 	/** Whether the demo spawner is enabled (config exists and was loaded). */
 	Bool isEnabled() const { return m_enabled; }
 
 	/** Damage output scalar for spawned units (1.0 = normal). Called from weapon damage path. */
 	Real getDamageOutputScalar( const Object* source ) const;
+	Real applyCampDamageTypeScalar( const DamageInfo* info, Real amount ) const;
 
 	/** True if object is a spawned unit (should ignore script/mission commands). */
 	Bool isSpawnedUnit( const Object* obj ) const;
+	/** Read-only live camp alive/HP summary for the in-game AP Logic Map overlay. */
+	Bool getCampAliveStats( const AsciiString& clusterKey, Int* outAlive, Int* outTotal, Int* outAvgHpPct ) const;
+	void forgetCampObject(const Object* obj);
+	/** Clear tracked spawned-unit pointers/state without calling destroyObject (used during GameLogic::reset). */
+	void clearTrackingWithoutDestroy();
+	Bool isSpawnedArtilleryUnit( const Object* obj ) const;
+	Bool isArchivedRangedGuardBehaviorEnabled() const;
+	AsciiString getCampTier( const Object* obj ) const;
 
 	/** Guard position for spawned unit, or nullptr if not a spawned unit. Used to reject move commands that would take unit far from spawn. */
 	const Coord3D* getGuardPositionForUnit( const Object* obj ) const;
@@ -120,6 +140,10 @@ public:
 
 	/** Mark a spawned unit as provoked so temporary anti-kite vision can be applied. */
 	void markSpawnedUnitProvoked( const Object* obj, UnsignedInt durationFrames = 0u );
+
+	/** Record/query recent local-player damage on a spawned check unit (HIGH-04 attribution). */
+	void recordLocalPlayerDamageOnSpawnedUnit( const Object* obj );
+	Bool wasRecentlyDamagedByLocalPlayer( const Object* obj, UnsignedInt windowFrames = 450u ) const;
 
 	/** Baseline (vanilla) max HP cached at spawn for a spawned unit, or 0 if not found. */
 	Real getBaselineMaxHPForUnit( const Object* obj ) const;
@@ -182,9 +206,10 @@ private:
 		ProtectionEffectKind effectKind;
 		Real damageMultiplier;
 
+		// VC6 rejects nested struct initializers that reference the private enum labels.
 		ProtectionRule()
-			: matchKind( PROTECTION_MATCH_OBJECT )
-			, effectKind( PROTECTION_EFFECT_DAMAGE_MULTIPLIER )
+			: matchKind( ProtectionMatchKind( 2 ) )
+			, effectKind( ProtectionEffectKind( 0 ) )
 			, damageMultiplier( 1.0f )
 		{
 		}
@@ -274,6 +299,8 @@ private:
 		std::vector<Real> clusterRadii;
 		std::vector<Real> clusterSpreads;
 		std::vector<Real> clusterCenterReservedRadii;
+		std::vector<Coord3D> clusterCenters;
+		std::vector<Bool> clusterHasAbsoluteCenters;
 		std::vector<AsciiString> easyUnitTemplates;
 		std::vector<AsciiString> mediumUnitTemplates;
 		std::vector<AsciiString> hardUnitTemplates;
@@ -292,6 +319,7 @@ private:
 		Real maxChaseRadius;  ///< World units - always pull back when outside this radius, even when attacking (0 = no limit)
 		AsciiString unitMarkerFX;  ///< Optional FXList name for visual distinction (plays periodically if set)
 		Bool repeatLocalRewardsForCompletedChecks;  ///< Demo-only: duplicate completed checks still replay local reward/cash without resending AP completion.
+		Bool usesSlotData;  ///< TRUE when map config came from verified Seed-Slot-Data.json.
 
 		MapConfig() :
 			configSeed( 0u ),
@@ -301,13 +329,36 @@ private:
 			damageOutputScalar( 1.0f ),
 			defendRadius( 0.0f ),
 			maxChaseRadius( 0.0f ),
-			repeatLocalRewardsForCompletedChecks( FALSE )
+			repeatLocalRewardsForCompletedChecks( FALSE ),
+			usesSlotData( FALSE )
+		{
+		}
+	};
+
+	struct PlannedClusterSpawn
+	{
+		Object* object;
+		Team* team;
+		AsciiString clusterId;
+		AsciiString clusterTier;
+		AsciiString waypointName;
+		AsciiString templateName;
+		AsciiString upgradeName;
+		AsciiString checkId;
+		AsciiString rewardLabel;
+		Coord3D resolvedPos;
+		Coord3D clusterCenter;
+
+		PlannedClusterSpawn()
+			: object( NULL )
+			, team( NULL )
 		{
 		}
 	};
 
 	void loadConfig();
 	Bool loadConfigFromContent( const std::string& content );
+	Bool buildSlotDataConfigForMap( const AsciiString& mapLeafName, MapConfig& outConfig ) const;
 	UnsignedInt hashIndex( UnsignedInt seedVal, UnsignedInt index ) const;
 	void spawnUnitsForMap( const AsciiString& mapName, const MapConfig& config );
 	void tagBuildingsForMap( const AsciiString& mapName, const MapConfig& config );
@@ -317,9 +368,12 @@ private:
 	void remapCurrentMapRewardGroupsForUnlockedState();
 	Bool areTrackedTemplatesUnlocked() const;
 	void rebuildRuntimeStateFromLoadedObjects( const MapConfig& config );
+	void prepareCampTeams( const MapConfig& config, Bool loadingSaveGame = FALSE );
 	AsciiString getAssignedRewardGroupIdForCheck( const AsciiString &checkId ) const;
 	void loadProtectionConfig();
 	Bool loadProtectionConfigFromContent( const std::string& content );
+	Bool loadFoundryProtection();
+	void flushProtectionRule( ProtectionRule& currentRule, Bool& inRule, const std::string& currentSection, Bool& parseFailed );
 	Bool resolveProtectionRule( const ProtectionRule& rule, std::vector<AsciiString>& unresolved ) const;
 	Bool resolveProtectionInternalLabel( ProtectionMatchKind matchKind, const AsciiString& label ) const;
 	void resetProtectionRegistry();
@@ -360,6 +414,44 @@ private:
 	void trimProtectionEvents();
 	AsciiString pickWeightedClusterTemplate( const MapConfig& config, const AsciiString& clusterTier, UnsignedInt hashVal ) const;
 	Int findConfiguredClusterIndex( const MapConfig& config, const AsciiString& clusterId ) const;
+	struct SpawnedUnitRuntimeEntry
+	{
+		ObjectID objectId;
+		Coord3D lastRevealPos;
+		Coord3D guardPos;
+		AsciiString clusterId;
+		Bool hasRevealed;
+		Real baseVisionRange;
+		Real baselineMaxHP;
+		UnsignedInt lastObservedDamageFrame;
+		UnsignedInt alertUntilFrame;
+		Bool retreatActive;
+		UnsignedInt retreatCooldownUntil;
+		UnsignedInt lastAggroCommandFrame;
+		ObjectID lastAggroTargetId;
+		ObjectID retaliationTargetId;
+		UnsignedInt lastLocalPlayerDamageFrame;
+
+		SpawnedUnitRuntimeEntry()
+			: objectId( INVALID_ID )
+			, hasRevealed( FALSE )
+			, baseVisionRange( 0.0f )
+			, baselineMaxHP( 0.0f )
+			, lastObservedDamageFrame( 0u )
+			, alertUntilFrame( 0u )
+			, retreatActive( FALSE )
+			, retreatCooldownUntil( 0u )
+			, lastAggroCommandFrame( 0u )
+			, lastAggroTargetId( INVALID_ID )
+			, retaliationTargetId( INVALID_ID )
+			, lastLocalPlayerDamageFrame( 0u )
+		{
+			lastRevealPos.zero();
+			guardPos.zero();
+		}
+	};
+
+	Object* resolveSpawnedUnitObject( size_t index ) const;
 	Int findSpawnedUnitIndex( const Object* obj ) const;
 	Bool isSpawnedUnitTemporarilyAlerted( const Object* obj ) const;
 	Bool isClusterTemporarilyAlerted( const AsciiString& clusterId ) const;
@@ -378,6 +470,22 @@ private:
 	Bool isSupportAttackTemplate( const AsciiString& canonicalTemplateName ) const;
 	Bool isArtillerySupportTemplate( const AsciiString& canonicalTemplateName ) const;
 	Team* getOrCreateClusterTeam( const AsciiString& clusterId, Team* fallbackTeam );
+	Bool isSpawnCandidateSeparated( const Coord3D& candidate, Real minSeparationSq, const std::vector<Coord3D>* additionalOccupiedPositions ) const;
+	Bool isSpawnCandidateClearOfObjects( const Coord3D& candidate, const Object* obj ) const;
+	Bool isSpawnCandidateTerrainStable( Coord3D candidate, Real footprintSampleRadius, Pathfinder* pathfinder, Bool isCrusher, const LocomotorSet& locomotorSet ) const;
+	void finalizeSpawnCandidate( const Coord3D& candidate, Real footprintRadius, Coord3D* out ) const;
+	Bool isSpawnCandidateTrackable( Coord3D candidate,
+		const Coord3D& anchorPos,
+		const Coord3D& groundedAnchor,
+		Real minAnchorDistanceSq,
+		Real maxAnchorDistanceSq,
+		Real minSeparationSq,
+		Real footprintSampleRadius,
+		Pathfinder* pathfinder,
+		Bool isCrusher,
+		const LocomotorSet& locomotorSet,
+		const Object* obj,
+		const std::vector<Coord3D>* additionalOccupiedPositions ) const;
 	Bool resolveTrackableSpawnPosition( Object* obj,
 		const Coord3D& anchorPos,
 		const Coord3D& desiredPos,
@@ -386,6 +494,26 @@ private:
 		Real maxAnchorDistance,
 		Coord3D* resolvedPos,
 		const std::vector<Coord3D>* additionalOccupiedPositions = NULL ) const;
+	void destroyPlannedObjects( std::vector<PlannedClusterSpawn>& planned ) const;
+	Bool tryPlanClusterAtCenter( const MapConfig& config,
+		const std::vector<AsciiString>& clusterChecks,
+		const std::map<AsciiString, Int>& configuredIndexByCheckId,
+		Int configuredClusterIndex,
+		const AsciiString& clusterTier,
+		const AsciiString& clusterId,
+		const AsciiString& waypointName,
+		const std::vector<AsciiString>& templatesToAssign,
+		Team* clusterTeam,
+		const Coord3D& candidateCenter,
+		Real clusterOuterRadius,
+		Real clusterMinRadius,
+		Real minSeparation,
+		std::vector<PlannedClusterSpawn>& plannedOut ) const;
+	Bool isClusterCenterTerrainUsable( Coord3D candidateCenter, Real clusterOuterRadius ) const;
+	Bool shouldIssueAggroCommand( size_t index, const Object* target, UnsignedInt frame, UnsignedInt throttleFrames ) const;
+	void markAggroCommandIssued( size_t index, const Object* target, UnsignedInt frame );
+	const char* getProtectionMatchKindLabel( ProtectionMatchKind kind ) const;
+	const char* getProtectionEffectKindLabel( ProtectionEffectKind kind ) const;
 	void clearSpawnedUnitsOnly( void );
 
 	Bool m_enabled;
@@ -401,25 +529,14 @@ private:
 	SpawnedDamageTraceEvent m_pendingTraceEvent;  ///< Staging area populated by Object::attemptDamage, finalized by ActiveBody.
 	Bool m_pendingTraceActive;  ///< TRUE between beginSpawnedDamageTrace and finalize/cancel.
 	Bool m_spawnerCommandInProgress;  ///< TRUE while the spawner is issuing its own CMD_FROM_SCRIPT commands.
-	std::vector<Object*> m_spawnedUnits;
-	std::vector<Coord3D> m_spawnedUnitLastRevealPos;
-	std::vector<Coord3D> m_spawnedUnitGuardPos;  ///< Spawn position for re-issuing guard (keeps units defending area)
-	std::vector<AsciiString> m_spawnedUnitClusterIds;  ///< Cluster assignment for designer-facing grouping/debug.
-	std::vector<Bool> m_spawnedUnitHasRevealed;  ///< True after first reveal (needed so we don't undo before we've revealed)
-	std::vector<Real> m_spawnedUnitBaseVisionRanges;  ///< Original unit vision range before temporary anti-kite adjustments.
-	std::vector<Real> m_spawnedUnitBaselineMaxHP;  ///< Vanilla baseline max HP cached at spawn finalization for trace reporting.
-	std::vector<UnsignedInt> m_spawnedUnitLastObservedDamageFrames;  ///< Last observed body-damage timestamp so alerts only react to new hits.
-	std::vector<UnsignedInt> m_spawnedUnitAlertUntilFrames;  ///< Absolute frame until temporary anti-kite alert remains active for this unit.
-	std::vector<Bool> m_spawnedUnitRetreatActive;  ///< True while unit is in forced retreat back to guard position.
-	std::vector<UnsignedInt> m_spawnedUnitRetreatCooldownUntil;  ///< Absolute frame until post-retreat cooldown expires (blocks cluster target propagation).
-	std::vector<UnsignedInt> m_spawnedUnitLastAggroCommandFrames;  ///< Last frame a scripted aggro command was issued for this spawned unit.
-	std::vector<ObjectID> m_spawnedUnitLastAggroTargetIds;  ///< Last target object ID used for scripted aggro command throttling.
-	std::vector<ObjectID> m_spawnedUnitRetaliationTargetIds;  ///< Per-unit retaliation target (INVALID_ID = not retaliating).
+	std::vector<SpawnedUnitRuntimeEntry> m_spawnedUnits;
+	std::map<ObjectID, SpawnedUnitRuntimeEntry> m_pendingLoadedUnitStates;  ///< Snapshot-restored per-ObjectID entries awaiting finishSaveGameLoad().
 	Real m_currentMapDamageOutputScalar;  ///< Damage output scalar for current map's spawned units
 	Real m_currentMapDefendRadius;  ///< Defend radius for current map (0 = no pull-back when idle)
 	Real m_currentMapMaxChaseRadius;  ///< Max chase radius - always pull back when outside (0 = no limit)
 	AsciiString m_currentMapUnitMarkerFX;
 	Bool m_repeatLocalRewardsForCompletedChecks;
+	Bool m_currentMapUsesSlotData;
 	std::vector<AsciiString> m_currentMapUnitTemplates;  ///< All tracked templates configured for current map (units + tagged buildings).
 	std::set<AsciiString> m_unlockedCheckIds;  ///< Check IDs unlocked this session (by killing spawned units)
 	std::vector<AsciiString> m_currentMapAllCheckIds;  ///< All check IDs for current map (unit + building checks; used for completion bonus)

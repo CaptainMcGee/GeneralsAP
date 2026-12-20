@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://generalsap.local/schema/release_manifest_schema.json",
+  "title": "GeneralsAP Release Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "packageVersion",
+    "releaseChannel",
+    "generalsApCommit",
+    "superHackersRef",
+    "archipelagoVersion",
+    "apworldName",
+    "apworldVersion",
+    "bridgeVersion",
+    "bridgeBundled",
+    "bridgeKind",
+    "slotDataVersion",
+    "logicModel",
+    "requiresExternalBasePatcher",
+    "requiredBaseGame",
+    "retailAssetsIncluded",
+    "userDataDirRequired",
+    "launchArgs",
+    "payload"
+  ],
+  "properties": {
+    "packageVersion": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$"
+    },
+    "releaseChannel": {
+      "type": "string",
+      "enum": ["alpha", "beta", "release"]
+    },
+    "generalsApCommit": {
+      "type": "string",
+      "minLength": 1
+    },
+    "superHackersRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "archipelagoVersion": {
+      "type": "string",
+      "pattern": "^0\\.6\\.7$"
+    },
+    "apworldName": {
+      "type": "string",
+      "pattern": "^generalszh\\.apworld$"
+    },
+    "apworldVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "bridgeVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "bridgeBundled": {
+      "type": "boolean"
+    },
+    "bridgeKind": {
+      "type": "string",
+      "enum": ["none", "staging_stub", "file_bridge", "real"]
+    },
+    "slotDataVersion": {
+      "type": "integer",
+      "enum": [2, 3]
+    },
+    "logicModel": {
+      "type": "string",
+      "enum": ["generalszh-alpha-grouped-v1", "generalszh-foundry-v1"]
+    },
+    "contentBoundInspection": {
+      "type": "boolean",
+      "const": true,
+      "description": "Slot v3 Foundry inspection with the exact reviewed payload binding in payload/Docs/Foundry-Input-Binding.json."
+    },
+    "playerSetup": {
+      "type": "boolean",
+      "const": true,
+      "description": "First-party menu setup and a bound native Release build receipt for a player-owned clone."
+    },
+    "requiresExternalBasePatcher": {
+      "type": "boolean",
+      "const": false
+    },
+    "requiredBaseGame": {
+      "type": "string",
+      "const": "Command & Conquer Generals Zero Hour 1.04-compatible healthy install"
+    },
+    "retailAssetsIncluded": {
+      "type": "boolean",
+      "const": false
+    },
+    "userDataDirRequired": {
+      "type": "boolean",
+      "const": true
+    },
+    "launchArgs": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "string",
+          "const": "-win"
+        },
+        {
+          "type": "string",
+          "const": "-userDataDir"
+        },
+        {
+          "type": "string",
+          "const": ".\\UserData\\"
+        }
+      ],
+      "items": false,
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gameOverlayFiles",
+        "forbiddenRetailExtensions",
+        "bridgePath",
+        "apworldPayload"
+      ],
+      "properties": {
+        "gameOverlayFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "forbiddenRetailExtensions": {
+          "type": "array",
+          "contains": {
+            "type": "string",
+            "const": ".big"
+          },
+          "items": {
+            "type": "string",
+            "pattern": "^\\."
+          }
+        },
+        "bridgePath": {
+          "type": ["string", "null"]
+        },
+        "apworldPayload": {
+          "type": "string",
+          "enum": ["folder", "apworld"]
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["contentBoundInspection"]},
+      "then": {
+        "properties": {
+          "slotDataVersion": {"const": 3},
+          "logicModel": {"const": "generalszh-foundry-v1"},
+          "bridgeBundled": {"const": true},
+          "bridgeKind": {"const": "real"},
+          "payload": {"properties": {"apworldPayload": {"const": "apworld"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "slotDataVersion": {"const": 2},
+          "logicModel": {"const": "generalszh-alpha-grouped-v1"}
+        }
+      }
+    }
+  ]
+}

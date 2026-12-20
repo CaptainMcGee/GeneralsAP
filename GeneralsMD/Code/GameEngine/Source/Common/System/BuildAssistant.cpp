@@ -45,6 +45,7 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/AIPathfind.h"
@@ -1292,6 +1293,9 @@ Bool BuildAssistant::isPossibleToMakeUnit( Object *builder, const ThingTemplate 
 
 	// make sure that the player can actually make this unit by checking prereqs and such
 	Player *player = builder->getControllingPlayer();
+	if( TheArchipelagoState && (TheArchipelagoState->isIndividualUnitPurchaseBlocked( player, foundCommand->getThingTemplate() )
+		|| TheArchipelagoState->isTemplateBuildBlockedForPlayer( player, foundCommand->getThingTemplate() )) )
+		return FALSE;
 	if( player->canBuild( foundCommand->getThingTemplate() ) == FALSE )
 		return FALSE;
 
@@ -1345,7 +1349,7 @@ CanMakeType BuildAssistant::canMakeUnit( Object *builder, const ThingTemplate *w
 
 	// make sure we have enough money to build this
 	Money *money = player->getMoney();
-	if( whatToBuild->calcCostToBuild( player ) > money->countMoney() )
+	if( whatToBuild->calcPurchaseCostToBuild( player ) > money->countMoney() )
 		return CANMAKE_NO_MONEY;
 
 	// get the command set for the producer object

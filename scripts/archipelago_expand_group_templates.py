@@ -21,7 +21,14 @@ Output: Archipelago.ini with expanded templates (or build/archipelago/archipelag
 
 import argparse
 import re
+import sys
 from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from archipelago_data_helpers import load_non_spawnable_templates
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_INI = REPO_ROOT / "Data" / "INI"
@@ -63,6 +70,17 @@ LEGACY_TO_CANONICAL = {
 # e.g. Slth_GLAInfantrySaboteur exists in game; GLAInfantrySaboteur is alternate for GLAInfantryHijacker
 CANONICAL_TO_LEGACY_BASE = {
     "GLAInfantryHijacker": ["GLAInfantrySaboteur"],
+}
+
+# Zero Hour does not define a Tank_ChinaTankOverlord chassis. Tank General's
+# real Overlord replacement is Tank_ChinaTankEmperor, with the propaganda tower
+# behavior built in and no battle bunker variant.
+GENERAL_VARIANT_REPLACEMENTS = {
+    "Tank_ChinaTankOverlord": "Tank_ChinaTankEmperor",
+    "Tank_ChinaTankOverlordPropagandaTower": "Tank_ChinaTankEmperor",
+}
+GENERAL_VARIANT_EXCLUSIONS = {
+    "Tank_ChinaTankOverlordBattleBunker",
 }
 
 
@@ -111,7 +129,12 @@ def expand_template_with_general_variants(name: str, include_legacy_bases: bool 
         for prefix in FACTION_PREFIXES[faction]:
             result.add(prefix + base)
 
-    return result
+    normalized = {
+        GENERAL_VARIANT_REPLACEMENTS.get(template, template)
+        for template in result
+        if template not in GENERAL_VARIANT_EXCLUSIONS
+    }
+    return normalized
 
 
 def parse_archipelago_ini(filepath: Path) -> list[dict]:
@@ -205,6 +228,7 @@ def build_spawnable_allowed_set(groups: list[dict]) -> set[str]:
 
 def expand_groups(groups: list[dict], dump_file: Path | None, output_filtered_dump: Path | None = None) -> list[dict]:
     """Expand each group with explicit general-prefixed names."""
+    denylist = load_non_spawnable_templates()
     group_to_bases = build_group_to_templates(groups)
     dump_assignments = {}  # gname -> {name: is_building}
 
@@ -261,8 +285,8 @@ def expand_groups(groups: list[dict], dump_file: Path | None, output_filtered_du
                 units |= expand_template_with_general_variants(base)
             for base in orig_buildings:
                 buildings |= expand_template_with_general_variants(base)
-            g["expanded_units"] = sorted(units)
-            g["expanded_buildings"] = sorted(buildings)
+            g["expanded_units"] = sorted(t for t in units if t not in denylist)
+            g["expanded_buildings"] = sorted(t for t in buildings if t not in denylist)
         else:
             # Synthesize: expand each base; type comes from which list it was in
             units = set()
@@ -271,8 +295,8 @@ def expand_groups(groups: list[dict], dump_file: Path | None, output_filtered_du
                 units |= expand_template_with_general_variants(base)
             for base in orig_buildings:
                 buildings |= expand_template_with_general_variants(base)
-            g["expanded_units"] = sorted(units)
-            g["expanded_buildings"] = sorted(buildings)
+            g["expanded_units"] = sorted(t for t in units if t not in denylist)
+            g["expanded_buildings"] = sorted(t for t in buildings if t not in denylist)
 
     return groups
 

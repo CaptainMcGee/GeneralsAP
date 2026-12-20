@@ -4104,10 +4104,12 @@ void ScriptActions::doSetMoney(const AsciiString& playerName, Int money)
 
 	UnsignedInt desiredMoney = money >= 0 ? (UnsignedInt)money : 0u;
 	if (TheArchipelagoState != NULL)
-		desiredMoney = TheArchipelagoState->adjustMissionStartMoneyForPlayer(player, desiredMoney);
+		desiredMoney = TheArchipelagoState->adjustMissionStartMoneyForPlayer(player, desiredMoney, TRUE);
 
 	m->withdraw(m->countMoney());
 	m->deposit((Int)desiredMoney, FALSE, FALSE);
+	if (TheArchipelagoState) TheArchipelagoState->recordTankOpening("opening_money", player, (Int)desiredMoney,
+		TheScriptEngine ? TheScriptEngine->getCurrentScriptName().str() : "");
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -6765,12 +6767,15 @@ void ScriptActions::executeAction( ScriptAction *pAction )
 			return;
 		case ScriptAction::QUICKVICTORY:
 			doQuickVictory();
+			if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(NULL, 7, -1, -1);
 			return;
 		case ScriptAction::VICTORY:
 			doVictory();
+			if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(NULL, 5, -1, -1);
 			return;
 		case ScriptAction::DEFEAT:
 			doDefeat();
+			if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(NULL, 6, -1, -1);
 			return;
 		case ScriptAction::LOCALDEFEAT:
 			doLocalDefeat();

@@ -1,0 +1,59 @@
+#include <cstdio>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <cctype>
+using Bool = bool;
+constexpr bool TRUE=true, FALSE=false;
+struct AsciiString {
+    std::string s;
+    bool isEmpty() const { return s.empty(); }
+    void toLower() { std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return std::tolower(c);}); }
+    bool endsWithNoCase(const char* suffix) const { return s.ends_with(suffix); }
+};
+struct Globals {
+    AsciiString m_initialFile, m_pendingFile;
+    std::vector<int> m_simulateReplays;
+    bool m_playIntro=true, m_afterIntro=true, m_breakTheMovie=true, m_shellMapOn=true;
+} globals;
+Globals* TheGlobalData=&globals;
+Globals* TheWritableGlobalData=&globals;
+struct Shell { int hides=0; void hideShell(){++hides;} } shell;
+Shell* TheShell=&shell;
+struct GameMessage { enum {MSG_NEW_GAME}; std::vector<int> args; void appendIntegerArgument(int n){args.push_back(n);} } message;
+struct Stream { int count=0; GameMessage* appendMessage(int){++count;return &message;} } stream;
+Stream* TheMessageStream=&stream;
+struct Campaign { int getGameDifficulty(){return 7;} int getRankPoints(){return 11;} } campaign;
+Campaign* TheCampaignManager=&campaign;
+constexpr int GAME_SINGLE_PLAYER=1, DIFFICULTY_NORMAL=2;
+bool challenge=false;
+Bool setupArchipelagoSmokeChallengeLaunch(AsciiString&){return challenge;}
+void InitRandom(int){}
+void direct(){ /* DIRECT */ }
+void guard0(){ /* GUARD0 */ }
+void guard1(){ /* GUARD1 */ }
+int main(){
+    int checks=0;
+    auto require=[&](bool ok,const char* label){++checks;if(!ok){std::printf("FAIL: %s\n",label);return false;}return true;};
+    for(bool smoke:{false,true}) for(bool hasShell:{false,true}) {
+        globals=Globals{};shell=Shell{};stream=Stream{};message=GameMessage{};
+        globals.m_initialFile.s="Maps/GC_TankGeneral/GC_TankGeneral.MAP";
+        TheShell=hasShell?&shell:nullptr;challenge=smoke;
+        direct();guard0();guard1();
+        if(!require(!globals.m_playIntro&&!globals.m_afterIntro&&!globals.m_breakTheMovie&&!globals.m_shellMapOn,"direct map is drawable, not in movie/shell transition"))return 1;
+        if(!require(shell.hides==(hasShell?1:0),"shell hidden safely"))return 1;
+        if(!require(stream.count==1&&message.args.size()==3,"one native single-player request"))return 1;
+        if(!require(message.args[0]==GAME_SINGLE_PLAYER&&message.args[1]==(smoke?7:DIFFICULTY_NORMAL)&&message.args[2]==(smoke?11:0),"Challenge difficulty and rank unchanged"))return 1;
+    }
+    for(auto guard:{guard0,guard1}) {
+        globals=Globals{};globals.m_playIntro=false;globals.m_afterIntro=false;
+        guard();if(!require(globals.m_afterIntro,"ordinary quickstart still opens shell"))return 1;
+        globals.m_afterIntro=false;globals.m_simulateReplays.push_back(1);
+        guard();if(!require(!globals.m_afterIntro,"replay does not enter shell"))return 1;
+        globals=Globals{};globals.m_afterIntro=false;
+        guard();if(!require(!globals.m_afterIntro,"ordinary intro unchanged"))return 1;
+    }
+    globals=Globals{};globals.m_initialFile.s="not-a-map.txt";stream=Stream{};direct();
+    if(!require(stream.count==0&&globals.m_playIntro,"non-map initial files unchanged"))return 1;
+    std::printf("%d native startup assertions passed; no renderer, window or audio initialized.\n",checks);
+}

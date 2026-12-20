@@ -5,11 +5,13 @@ AmericaTankAvenger
 AmericaTankAvengerLaserTurret
 AmericaTankMicrowave
 AmericaVehicleSentryDrone
+AFG_AmericaVehicleChinook
 ChinaHelixBattleBunker
 ChinaHelixGattlingCannon
 ChinaHelixPropagandaTower
 ChinaInternetCenter
 ChinaTankECM
+Tank_ChinaTankEmperor
 ChinaVehicleHelix
 ChinaVehicleListeningOutpost
 GLAVehicleBattleBus

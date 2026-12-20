@@ -1,3 +1,7 @@
+if(FETCHCONTENT_FULLY_DISCONNECTED)
+    message(FATAL_ERROR "Offline ZLIB requires the existing installed ZLIB package; download fallback is disabled")
+endif()
+
 set(ZLIB_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/zlib-1.1.4-src/ZLib)
 
 FetchContent_Populate(zlib DOWNLOAD_EXTRACT_TIMESTAMP

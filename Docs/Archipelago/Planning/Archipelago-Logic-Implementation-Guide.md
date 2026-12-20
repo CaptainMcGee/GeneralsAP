@@ -4,14 +4,32 @@
 
 **Canonical status**: This document supersedes the older numeric-strength-first planning language for alpha logic.
 
+**October 23 integration status:** The current six camp weaknesses and tested
+counter policy are described in [Foundry-Offline-Integration.md](Foundry-Offline-Integration.md).
+Older class tables below are historical examples, not replacement rules. The
+exact per-map Hold/Win table remains deliberately unauthored. Descriptive mission
+stubs and low/medium/high floor names are not executable requirements. Paladin,
+Marauder and SCUD Launcher promotions remain separate from the unit unlock, as
+approved on October 15; there is no approved automatic promotion-ownership rule.
+Supported defender upgrades may use their exact three-trial evidence, but base,
+salvaged and upgraded defenders must never borrow one another's results.
+
+**October 23 mission proposal:** See
+[Mission Requirements Proposal](Mission-Requirements-Proposal-2026-10-23.md) for
+the separate, unapproved 16-row Hold/Win draft, money/production considerations,
+placement-tool connection and proposed earned/shuffled promotion YAML choices.
+This is not an enabled mission table. Seven existing native unlock groups now
+have additive AP/bridge bindings (IDs 270100012..270100018); this adds no new item
+granularity mode, grants no research/science, and does not qualify missing combat
+evidence. Original IDs, settings and authored source remain unchanged.
+
 **Historical note**: The following files still exist in the repo, but they are no longer the design authority for alpha logic:
 
 - `Data/Archipelago/enemy_general_profiles.json`
 - `scripts/archipelago_logic_prerequisites.py`
-- `Data/Archipelago/Slot-Data-Format.md`
 - `Data/Archipelago/options_schema.yaml`
 
-They should be treated as implementation scaffolding or historical drafts until they are rewritten to match this guide.
+They should be treated as implementation scaffolding or historical drafts until they are rewritten to match this guide. By contrast, `Data/Archipelago/Slot-Data-Format.md` (`slotDataVersion: 2`) is now the active canonical seed payload specification.
 
 **External AP patterns this guide follows**:
 
@@ -43,9 +61,21 @@ The alpha Archipelago contract is now locked around ten decisions:
 ### Approved decision
 
 - The world completion condition is:
-  - beat the seven main challenge maps
+  - collect the seven shuffled main challenge victory medals
   - then beat the boss map
-- The boss map is logically locked behind the seven non-boss mission victories.
+- Each main challenge general has one progression medal item shuffled into the AP item pool:
+  - `Air Force General Medal`
+  - `Laser General Medal`
+  - `Superweapons General Medal`
+  - `Tank General Medal`
+  - `Nuke General Medal`
+  - `Stealth General Medal`
+  - `Toxin General Medal`
+- These medals denote that the corresponding general has been defeated for world-goal progression.
+- The boss map is logically locked behind all seven medal items, not behind free event items or mere mission-region access.
+- The China Boss general has its own clusters and future `Hold` / `Win` conditions.
+- Defeating the boss map is total victory.
+- `Mission Victory - Boss General` carries the locked final `Victory` item as an AP event location. It is not a shuffled item location and is not submitted through normal `LocationChecks`.
 - Mission replayability is a core design assumption for Archipelago logic.
 - Medium and hard clusters assume replay access.
 - Alpha uses **`full` accessibility**, not `minimal`.
@@ -59,7 +89,8 @@ The alpha Archipelago contract is now locked around ten decisions:
 
 ### Downstream impacts
 
-- The AP world should define completion as seven main victories plus boss victory.
+- The AP world should define boss access as all seven main victory medals, then completion as boss victory.
+- The future mission `Win` implementation must control when the runtime completes `mission.boss.victory`; medal collection only unlocks access to the boss map.
 - Mission select / replay support is not optional UI polish; it is part of the logic model.
 - Time-limited, one-shot, or missable location families must stay out of the alpha item/location pool.
 - Optional future location families must be repeatable or stay disabled by default.
@@ -93,6 +124,8 @@ The alpha Archipelago contract is now locked around ten decisions:
 | `Production` | `production` | Build-speed / rebuild-speed floor | missions only |
 
 `Starting Money` and `Production` are progression dimensions, not combat weakness tags. They may be required by cluster difficulty floors and mission `Hold` / `Win`, but they should not act as an alternative route around a missing required cluster weakness.
+
+Logic Foundry should use cleaner canonical authoring tags for future exports: `anti_infantry`, `anti_vehicle`, `siege`, `frontline`, `anti_air`, `detection`, with `area_control` as review-only and `general_power` as mission-only. While current AP-world alpha fixtures still use temporary keys like `siege_units`, `frontline_units`, and `detectors`, `Data/Archipelago/logic_contracts/requirement_aliases.json` records the temporary handoff. Do not let both vocabularies become permanent.
 
 ### Capability satisfaction semantics
 
@@ -323,7 +356,7 @@ The future bridge payload must be per-seed and per-unit, not slot-count based. A
 
 - `completedChecks` should stay the game's local source of truth for cluster-unit kills.
 - The bridge should map completed cluster runtime keys to AP numeric IDs before server submission.
-- `Slot-Data-Format.md` must eventually be rewritten around this per-unit payload model.
+- `Data/Archipelago/Slot-Data-Format.md` (`slotDataVersion: 2`) defines this active canonical per-unit seed payload model.
 
 ---
 
@@ -350,7 +383,8 @@ The future bridge payload must be per-seed and per-unit, not slot-count based. A
 | Core logic groups | `Shared_MachineGunVehicles`, `Shared_RocketInfantry`, `Shared_Tanks`, `Shared_Artillery`, `Upgrade_Radar` | `progression` | all are referenced by cluster or mission logic |
 | Mission buff items | `Progressive Starting Money`, `Progressive Production` | `progression` | logic-relevant mission gates |
 | Mixed combat support | `Shared_InfantryVehicles`, `Shared_MiscVehicles`, `Shared_MiscInfantry` | `useful` | support-only in alpha |
-| Mission support / late tech | `Shared_BaseDefenses`, `Shared_WarFactoriesArmsDealers`, `Shared_AirFields`, `Shared_ComanchesHelixes`, `Shared_PlaneTypeAircraft`, `Shared_MiscUnits`, `Shared_AltMoneyBuildings`, `Shared_StrategyBuildings`, `Shared_Superweapons` | `useful` | never required by alpha core logic |
+| Required production / tech | `Shared_WarFactoriesArmsDealers`, `Shared_StrategyBuildings`, `Shared_BaseDefenses` | `progression` | vehicle factories plus route-specific artillery tech; ChinaPropagandaCenter belongs to BaseDefenses, not StrategyBuildings; facilities do not satisfy weaknesses alone |
+| Mission support / late tech | `Shared_AirFields`, `Shared_ComanchesHelixes`, `Shared_PlaneTypeAircraft`, `Shared_MiscUnits`, `Shared_AltMoneyBuildings`, `Shared_Superweapons` | `useful` | not currently required by alpha core logic |
 | Ignored-by-logic helper items | `Shared_Drones` | `useful` | real item, but never counted by alpha logic |
 | Non-logic upgrades | `Upgrade_Weapons`, `Upgrade_Infantry`, `Upgrade_Vehicles`, `Upgrade_Aircraft`, `Upgrade_Mines` | `useful` | strong power, not logic proofs |
 | Conditional future logic item | `Upgrade_CaptureBuilding` | `useful` by default, `progression` only if capture-building locations are enabled later | conditional promotion only |
@@ -371,6 +405,9 @@ Use four named floors for tracker and design purposes:
 
 Alpha AP-item model:
 
+- Seven main challenge victory medals are real progression items and must appear exactly once each.
+- Boss access requires all seven medal items.
+- Boss mission victory remains the locked final `Victory` event item, not an eighth shuffled medal item.
 - The named floors above are the current tracker and logic vocabulary.
 - Pool sizing is configuration-driven and intentionally not locked yet.
 - Do not hardcode a global copy count for either progressive buff item in the canonical docs.
@@ -419,8 +456,8 @@ Bridge transport rule:
 | `Shared_InfantryVehicles` | support only; no standalone green |
 | `Shared_MiscVehicles` | support only; no standalone green |
 | `Shared_MiscInfantry` | support only; no standalone green |
-| `Shared_BaseDefenses` | mission-only support; no off-base cluster credit |
-| `Shared_WarFactoriesArmsDealers` | useful throughput support only |
+| `Shared_BaseDefenses` | no off-base weakness credit; progression prerequisite for China artillery because it contains ChinaPropagandaCenter |
+| `Shared_WarFactoriesArmsDealers` | no standalone weakness credit; progression prerequisite for vehicle unit items |
 | `Shared_AirFields` | useful route support only |
 | `Shared_ComanchesHelixes` | useful mission support only |
 | `Shared_PlaneTypeAircraft` | useful mission support only |
@@ -471,6 +508,15 @@ Alpha-facing options and presets are narrowed to match the grouped, replayable, 
 | `starting_generals_china` | supported | valid seed-facing option |
 | `starting_generals_gla` | supported | valid seed-facing option |
 
+The three starting-general choices each select exactly one general from their
+faction, defaulting to `random`, as specified in `Data/Archipelago/options_schema.yaml`.
+The AP world resolves random choices once with its per-world seeded RNG. Explicit
+choices are preserved. An unsupported combination fails with missing-route diagnostics;
+it is not rerolled and does not grant extra generals. Canonical values are
+`air_force/laser/superweapon`, `tank/infantry/nuke`, and `toxin/demolition/stealth`.
+Verified retail prefix aliases are also accepted (`Chem_` means Toxin, runtime ID 6;
+the old duplicate `Toxin_` prefix is not a separate supported choice).
+
 ### Experimental / deferred options
 
 | Option | Status | Why |
@@ -507,17 +553,17 @@ Implementation priority:
 | `P1` | align docs and static data contracts with this guide |
 | `P2` | implement AP world static IDs, item table, per-unit selected location payload, and preset semantics |
 | `P3` | implement bridge translation and game-side seed payload ingestion |
-| `P4` | implement discrete evaluator and tracker query APIs in the game runtime |
+| `P4` | consume validated Logic Foundry handoff data, implement discrete evaluator, and expose tracker query APIs in the game runtime |
 | `P5` | build UI, mission select, connect flow, and later optional location families / future trap content / compositions |
 
 ### Research-backed implementation lanes
 
 | Lane | Owner | Depends on | Main outputs |
 |------|-------|------------|--------------|
-| `L1` Contract + seed schema | data/contract engineer | none | `Seed-Slot-Data.json` contract, stable runtime keys, numeric ID contract |
+| `L1` Contract + seed schema | data/contract engineer | none | `Seed-Slot-Data.json` contract, stable runtime keys, numeric ID contract, Logic Foundry handoff contracts |
 | `L2` AP world skeleton | AP-world engineer | `L1` | `worlds/generalszh` scaffold, item table, location table, `fill_slot_data` output |
 | `L3` Bridge sidecar | bridge engineer | `L1`, partial `L2` | AP session bridge, slot-data materialization, ID translation, duplicate protection |
-| `L4` Runtime ingestion + evaluator | C++ gameplay engineer | `L1`, `L3` | slot-data loader, selected-check registry, tracker query API, discrete evaluator |
+| `L4` Runtime ingestion + evaluator | C++ gameplay engineer | `L1`, `L3` | slot-data loader, selected-check registry, validated handoff consumption, tracker query API, discrete evaluator |
 | `L5` UI / tracker / mission select | UI engineer | `L1` mock payload, `L4` query surface | menu shell, tracker screens, fixture-driven UI flow |
 | `L6` Packaging + fixtures + playtest | release/test engineer | none | package layout, manifest, fixture matrix, profile-isolation validation |
 

@@ -1,0 +1,35 @@
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <fstream>
+#include <iostream>
+typedef bool Bool;
+typedef int Int;
+typedef short Short;
+typedef unsigned short UnsignedShort;
+const bool TRUE = true;
+struct DisplayString;
+struct GameWindow;
+struct WinInstanceData {};
+/* ACTUAL_ENTRY_DATA */
+/* ACTUAL_PARSERS */
+int main(int argc, char** argv)
+{
+    if (argc != 2) return 1;
+    std::ifstream input(argv[1]); std::string line;
+    int seen = 0;
+    while (std::getline(input, line))
+    {
+        size_t split = line.find('|'); if (split == std::string::npos) return 2;
+        std::string name = line.substr(0, split), payload = line.substr(split + 1);
+        EntryData parsed = {}; WinInstanceData instance;
+        if (!parseTextEntryData("TEXTENTRYDATA", &instance, &payload[0], &parsed)) return 3;
+        bool password = name == "EditPassword", port = name == "EditPort";
+        if (parsed.maxTextLen != (port ? 5 : 256) || parsed.secretText != password
+            || parsed.numericalOnly != port || parsed.aSCIIOnly != port || parsed.alphaNumericalOnly) return 4;
+        seen++;
+    }
+    if (seen != 4) return 5;
+    std::cout << "Actual engine TEXTENTRYDATA parser: four real layout entries, limits, password secret flag and numeric port passed\n";
+    return 0;
+}

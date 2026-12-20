@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GameLogic/APCombatBehavior.h"
 
 #define DEFINE_DEATH_NAMES
 #define DEFINE_WEAPONBONUSCONDITION_NAMES
@@ -68,6 +69,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Weapon.h"
 
@@ -958,7 +960,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 
 	Coord3D projectileDestination = *victimPos; //Need to copy this, as we have a pointer to their actual position
 	Real scatterRadius = 0.0f;
-	if( m_scatterRadius > 0.0f || (m_infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY )) )
+	Real infantryInaccuracyDist = m_infantryInaccuracyDist;
+	if (TheAPCombatBehavior->shouldUseGuidedTomahawkForObject(sourceObj)
+		&& m_name.compareNoCase("TomahawkMissileWeapon") == 0)
+		infantryInaccuracyDist = 0.0f;
+	if( m_scatterRadius > 0.0f || (infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY )) )
 	{
 		// This weapon scatters, so clear the victimObj, as we are no longer shooting it directly,
 		// and find a random point within the radius to shoot at as victimPos
@@ -972,11 +978,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			{
 				victimObj->getGeometryInfo().getCenterPosition(*victimObj->getPosition(), projectileDestination);
 			}
-			if( m_infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
+			if( infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
 			{
 				//If we are firing a weapon that is considered inaccurate against infantry, then add it to
 				//the scatter radius!
-				scatterRadius += m_infantryInaccuracyDist;
+				scatterRadius += infantryInaccuracyDist;
 			}
 			targetLayer = victimObj->getLayer();
 		}
@@ -1549,6 +1555,7 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 					}
 				}
 				damageInfo.in.m_amount *= TheUnlockableCheckSpawner->getDamageOutputScalar(effectiveSource);
+				damageInfo.in.m_sourceIsCampUnit = TheAPCampSetup && (TheAPCampSetup->owns(effectiveSource) || TheAPCampSetup->owns(source));
 			}
 
 			if( killSelf )
@@ -1757,9 +1764,9 @@ void WeaponStore::reset()
 		WeaponTemplate *wt = m_weaponTemplateVector[i];
 		if (wt->isOverride())
 		{
-			WeaponTemplate *override = wt;
+			WeaponTemplate *templateOverride = wt;
 			wt = wt->friend_clearNextTemplate();
-			deleteInstance(override);
+			deleteInstance(templateOverride);
 		}
 	}
 

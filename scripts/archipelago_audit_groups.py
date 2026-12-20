@@ -64,7 +64,7 @@ LEGACY_TO_CANONICAL = {
     "ChinaGatlingTank": "ChinaTankGattling",
     "ChinaInfernoCannon": "ChinaVehicleInfernoCannon",
     "ChinaOverlord": "ChinaTankOverlord",
-    "ChinaEmperorOverlord": "ChinaTankOverlord",
+    "ChinaEmperorOverlord": "Tank_ChinaTankEmperor",
     "ChinaTroopCrawler": "ChinaVehicleTroopCrawler",
     "ChinaNukeCannon": "ChinaVehicleNukeLauncher",
     "GLARebel": "GLAInfantryRebel",
@@ -83,6 +83,17 @@ LEGACY_TO_CANONICAL = {
     "GLABombTruck": "GLAVehicleBombTruck",
     "GLAScudLauncher": "GLAVehicleScudLauncher",
     "GLABattleBus": "GLAVehicleTechnical",
+}
+
+# Tank General's real Overlord replacement is Tank_ChinaTankEmperor. The
+# generated AP labels should not include a fake Tank_ChinaTankOverlord chassis
+# or a Tank battle-bunker variant.
+GENERAL_VARIANT_REPLACEMENTS = {
+    "Tank_ChinaTankOverlord": "Tank_ChinaTankEmperor",
+    "Tank_ChinaTankOverlordPropagandaTower": "Tank_ChinaTankEmperor",
+}
+GENERAL_VARIANT_EXCLUSIONS = {
+    "Tank_ChinaTankOverlordBattleBunker",
 }
 
 
@@ -127,7 +138,12 @@ def expand_template_with_general_variants(name: str) -> set[str]:
     result = {canonical}
     for prefix in FACTION_PREFIXES[faction]:
         result.add(prefix + core_name)
-    return result
+    normalized = {
+        GENERAL_VARIANT_REPLACEMENTS.get(template, template)
+        for template in result
+        if template not in GENERAL_VARIANT_EXCLUSIONS
+    }
+    return normalized
 
 
 

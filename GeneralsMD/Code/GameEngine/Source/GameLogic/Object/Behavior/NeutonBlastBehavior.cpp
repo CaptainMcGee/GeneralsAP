@@ -33,9 +33,11 @@
 
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/ThingTemplate.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -128,9 +130,16 @@ void NeutronBlastBehavior::neutronBlastToObject( Object *obj )
 		return;
 	}
 
+	Object *blastSource = getObject();
+	const Bool localNeutronBlast = blastSource != nullptr
+		&& ThePlayerList != nullptr
+		&& blastSource->getControllingPlayer() == ThePlayerList->getLocalPlayer();
+
 	// Kill if object is infantry
 	if (obj->isKindOf(KINDOF_INFANTRY))
 	{
+		if (localNeutronBlast && obj->getArchipelagoCheckId().isNotEmpty())
+			blastSource->scoreTheKill(obj);
 		obj->kill();
 	}
 
@@ -147,6 +156,8 @@ void NeutronBlastBehavior::neutronBlastToObject( Object *obj )
 		// If the vehicle is a combat bike, kill the whole thing
 		if ( obj->isKindOf( KINDOF_CLIFF_JUMPER ) )
 		{
+			if (localNeutronBlast && obj->getArchipelagoCheckId().isNotEmpty())
+				blastSource->scoreTheKill(obj);
 			obj->kill();
 		}
 		// Just kill the pilot of the vehicle
@@ -154,6 +165,17 @@ void NeutronBlastBehavior::neutronBlastToObject( Object *obj )
 		{
 			// Make it unmanned, so units can easily check the ability to "take control of it"
 			obj->setDisabled( DISABLED_UNMANNED );
+
+			if (localNeutronBlast && TheArchipelagoState && obj->getArchipelagoCheckId().isNotEmpty())
+			{
+				const Bool isSpawned = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(obj);
+				const Bool isNewCheck = TheArchipelagoState->grantCheckForKill(
+					obj->getArchipelagoCheckId(), obj->getTemplate()->getName(), isSpawned);
+				if (isSpawned && isNewCheck)
+					TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, blastSource, obj);
+				if (TheUnlockableCheckSpawner)
+					TheUnlockableCheckSpawner->onArchipelagoCheckKilled(obj, isNewCheck);
+			}
 
       if ( obj->getAI() )
         obj->getAI()->aiIdle( CMD_FROM_AI );

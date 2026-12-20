@@ -1,0 +1,148 @@
+// Production promotion methods; player/engine objects below are isolated stubs.
+#include "GameLogic/ArchipelagoProgress.h"
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+using Bool = bool;
+using Int = int;
+using ScienceType = int;
+const int SCIENCE_INVALID = 0;
+#define DEBUG_CRASH(...) ((void)0)
+struct AsciiString : std::string {
+    using std::string::string;
+    const char* str() const { return c_str(); }
+    bool isNotEmpty() const { return !empty(); }
+};
+struct Template { AsciiString name = "FactionChinaInfantryGeneral"; const AsciiString& getName() const { return name; } };
+struct Store {
+    bool grantable = true;
+    bool isValidScience(int science) { return science != 0; }
+    bool isScienceGrantable(int) { return grantable; }
+    AsciiString getInternalNameForScience(int science) { return science == 1 ? "SCIENCE_NukeLauncher" : "SCIENCE_Other"; }
+    int getScienceFromInternalName(const AsciiString& name) { return name == "SCIENCE_NukeLauncher" ? 1 : 0; }
+} store, *TheScienceStore = &store;
+enum { GAME_SINGLE_PLAYER, GAME_SHELL, GAME_REPLAY };
+struct Logic {
+    int mode = GAME_SINGLE_PLAYER;
+    bool loadingMap = false, loadingSave = false;
+    int getGameMode() { return mode; }
+    bool isLoadingMap() { return loadingMap; }
+    bool isLoadingSave() { return loadingSave; }
+} logic, *TheGameLogic = &logic;
+class Player;
+class ArchipelagoState {
+public:
+    AsciiString m_promotionMode = "shuffled", m_progressSeedId = "seed", m_progressSlotName = "Tester";
+    bool m_persistenceBlocked = false, m_persistenceDirty = false, m_slotDataLoadFailed = false;
+    std::set<int> m_startingGenerals{4};
+    const std::set<int>& getRewardGenerals()const{return m_startingGenerals;}
+    std::set<AsciiString> m_receivedPromotions;
+    struct Slot {
+        bool shuffled = true, selected = true;
+        AsciiString seed = "seed", slot = "Tester";
+        bool hasShuffledPromotions() const { return shuffled; }
+        bool isSelectedStarterGeneral(int general) const { return selected && general == 4; }
+        const AsciiString& getSeedId() const { return seed; }
+        const AsciiString& getSlotName() const { return slot; }
+    } m_slotData;
+    Bool usesShuffledPromotionsForPlayer(const Player*) const;
+    Bool isScienceAvailableForPlayer(const Player*, Int) const;
+    Bool mayPurchaseScience(const Player*, Int) const;
+    void reconcilePromotions();
+} state, *TheArchipelagoState = &state;
+class Player {
+public:
+    Template tmpl;
+    std::vector<int> m_sciences;
+    int notifications = 0, points = 5, xp = 0, rank = 1;
+    bool hidden = false, disabled = false;
+    const Template* getPlayerTemplate() const { return &tmpl; }
+    bool isScienceHidden(int) { return hidden; }
+    bool isScienceDisabled(int) { return disabled; }
+    bool hasScience(int) const;
+    bool addScience(int);
+    bool grantScience(int);
+} player, ordinary;
+struct Players { Player* local = &player; Player* getLocalPlayer() { return local; } } players, *ThePlayerList = &players;
+
+/* METHODS */
+/* PLAYER_HAS */
+/* PLAYER_GRANT */
+/* PLAYER_ADD_ADMISSION */
+
+int checks = 0;
+void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); ++checks; }
+int main(int argc, char** argv)
+{
+    try {
+        check(!player.hasScience(1), "unowned promotion acquired");
+        check(!player.grantScience(1) && player.m_sciences.empty() && player.notifications == 0, "script grant bypassed AP permission or notified scripts");
+        check(!state.mayPurchaseScience(&player, 1), "point purchase bypassed separate permission");
+        state.m_receivedPromotions.insert("infantry:SCIENCE_NukeLauncher");
+        state.m_persistenceDirty = true;
+        state.reconcilePromotions();
+        check(player.m_sciences.empty(), "uncommitted entitlement changed player");
+        state.m_persistenceDirty = false;
+        state.reconcilePromotions();
+        check(player.hasScience(1) && player.notifications == 1, "durable entitled science not granted exactly once");
+        check(player.points == 5 && player.xp == 0 && player.rank == 1, "promotion modified points, XP or rank");
+        state.reconcilePromotions();
+        check(player.m_sciences.size() == 1 && player.notifications == 1, "reconciliation duplicated science/event");
+        player.m_sciences.clear(); // A new map/older native snapshot, no new AP receipt.
+        state.reconcilePromotions();
+        check(player.hasScience(1) && player.notifications == 2, "consumed receipt could not restore missing science after load");
+        state.m_receivedPromotions.clear();
+        check(!player.hasScience(1), "stale native science bypassed AP permission");
+        check(!player.grantScience(1) && player.m_sciences.size() == 1 && player.notifications == 2, "repeated script grants created duplicate raw sciences/events");
+        state.m_receivedPromotions.insert("infantry:SCIENCE_NukeLauncher");
+        check(!player.grantScience(1) && player.m_sciences.size() == 1, "internal raw dedup ignored existing native science");
+        player.m_sciences.clear(); logic.loadingSave = true;
+        state.reconcilePromotions(); check(player.m_sciences.empty(), "science granted during snapshot load");
+        logic.loadingSave = false; logic.loadingMap = true;
+        state.reconcilePromotions(); check(player.m_sciences.empty(), "science granted during map load");
+        logic.loadingMap = false; logic.mode = GAME_REPLAY;
+        state.reconcilePromotions(); check(player.m_sciences.empty(), "replay mutated");
+        logic.mode = GAME_SHELL; state.reconcilePromotions(); check(player.m_sciences.empty(), "menu mutated");
+        logic.mode = GAME_SINGLE_PLAYER;
+        state.m_slotData.selected = false; state.reconcilePromotions();
+        check(player.m_sciences.empty() && !state.isScienceAvailableForPlayer(&player, 1), "saved starting set overrode admitted seed selection");
+        state.m_slotData.selected = true;
+        player.hidden = true; state.reconcilePromotions(); check(player.m_sciences.empty(), "hidden science override bypassed");
+        player.hidden = false; player.disabled = true; state.reconcilePromotions(); check(player.m_sciences.empty(), "disabled science override bypassed");
+        player.disabled = false; store.grantable = false; state.reconcilePromotions(); check(player.m_sciences.empty(), "non-grantable native override bypassed");
+        store.grantable = true; state.m_slotDataLoadFailed = true;
+        state.reconcilePromotions(); check(player.m_sciences.empty(), "failed slot admission allowed a grant");
+        state.m_slotDataLoadFailed = false; state.reconcilePromotions(); check(player.hasScience(1), "corrected admission did not recover");
+        check(ordinary.grantScience(1) && ordinary.hasScience(1), "ordinary enemy/player was restricted");
+        state.m_promotionMode = "earned"; player.m_sciences.clear();
+        check(player.grantScience(1) && state.mayPurchaseScience(&player, 1), "earned native behavior changed");
+        std::string error, mode; ArchipelagoJson::JsonValue doc;
+        check(ArchipelagoJson::JsonParser(R"({"promotionPolicy":{"schemaVersion":1,"mode":"shuffled"}})").parse(doc, error)
+            && APPromotionPolicy::readMode(doc, mode, error) && mode == "shuffled", "versioned policy rejected");
+        for (const char* bad : {R"({"promotionPolicy":true})", R"({"promotionPolicy":{"schemaVersion":true,"mode":"shuffled"}})",
+                               R"({"promotionPolicy":{"schemaVersion":1,"mode":"free"}})"}) {
+            check(ArchipelagoJson::JsonParser(bad).parse(doc, error) && !APPromotionPolicy::readMode(doc, mode, error), "invalid policy admitted");
+        }
+        check(ArchipelagoJson::JsonParser(R"({"promotionMode":"shuffled","receivedPromotions":["infantry:SCIENCE_NukeLauncher"]})").parse(doc, error), "save fixture parse failed");
+        std::set<std::string> permissions;
+        check(APPromotionPolicy::readSaved(doc, permissions, mode, error) && permissions.count("infantry:SCIENCE_NukeLauncher"), "saved permission lost");
+        doc.objectValue["promotionMode"].stringValue = "earned";
+        const auto before = permissions;
+        check(!APPromotionPolicy::readSaved(doc, permissions, mode, error) && permissions == before, "invalid earned save mutated permission state");
+        std::vector<ArchipelagoProgress::Receipt> receipts{{0, "unlock_group", "Shared_Artillery"}, {3, "grant_promotion", "infantry:SCIENCE_NukeLauncher"}};
+        int cursor = -1, grants = 0, sciences = 0;
+        auto group = [&](const std::string&) { ++grants; return true; };
+        auto promotion = [&](const std::string&) { ++sciences; return true; };
+        check(ArchipelagoProgress::applyReceipts(receipts, cursor, group, promotion, error) && cursor == 3 && grants == 1 && sciences == 1, "typed sparse receipt application failed");
+        check(ArchipelagoProgress::applyReceipts(receipts, cursor, group, promotion, error) && grants == 1 && sciences == 1, "replay reapplied permissions");
+        receipts.push_back({4, "grant_promotion", "infantry:SCIENCE_Unknown"});
+        check(!ArchipelagoProgress::applyReceipts(receipts, cursor, group, promotion, error) && cursor == 3, "unknown receipt advanced watermark");
+        if (argc == 2) {
+            std::ifstream file(argv[1]); std::ostringstream bytes; bytes << file.rdbuf();
+            std::vector<ArchipelagoProgress::Receipt> actual; ArchipelagoJson::JsonValue inbound;
+            check(ArchipelagoProgress::parseInbound(bytes.str(), inbound, actual, error), "actual bridge inbound rejected");
+            check(std::any_of(actual.begin(), actual.end(), [](const ArchipelagoProgress::Receipt& r) { return r.kind == "grant_promotion" && r.groupId == "infantry:SCIENCE_NukeLauncher"; }), "bridge dropped exact science identity");
+        }
+        std::cout << "PASS " << checks << " production promotion policy/receipt/lifecycle checks\n";
+    } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+}

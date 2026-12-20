@@ -1,0 +1,95 @@
+#include "GameLogic/APRewardFunds.h"
+#include <cstring>
+#include <iostream>
+#include <vector>
+using Bool = bool;
+enum { SC_INVALID_DATA = 73 };
+struct AsciiString {
+    std::string value;
+    AsciiString(const char* s) : value(s) {}
+    const char* str() const { return value.c_str(); }
+};
+struct Xfer {
+    bool loading;
+    std::vector<unsigned char> bytes;
+    size_t at = 0;
+    void data(void* p, size_t count) {
+        if (loading) {
+            if (count > bytes.size() - at) throw SC_INVALID_DATA;
+            std::memcpy(p, bytes.data() + at, count); at += count;
+        } else {
+            auto* start = static_cast<unsigned char*>(p);
+            bytes.insert(bytes.end(), start, start + count);
+        }
+    }
+    void xferInt(int* value) { data(value, sizeof(*value)); }
+    void xferBool(bool* value) { data(value, sizeof(*value)); }
+    void xferAsciiString(AsciiString* value) {
+        int count = static_cast<int>(value->value.size()); xferInt(&count);
+        if (count < 0 || count > 512) throw SC_INVALID_DATA;
+        if (loading) value->value.resize(count);
+        if (count) data(value->value.data(), count);
+    }
+};
+struct TestMoney {
+    unsigned amount=0;
+    unsigned countMoney()const{return amount;}
+    void deposit(unsigned n,bool,bool){amount+=n;}
+    void withdraw(unsigned n){amount-=n;}
+    void setStartingCash(unsigned n){amount=n;}
+};
+struct Player {
+    APRewardFunds::WalletState m_apRewardWallet;
+    TestMoney money;
+    APRewardFunds::WalletState& getAPRewardWallet(){return m_apRewardWallet;}
+    TestMoney* getMoney(){return &money;}
+    void xferAPRewardWallet(Xfer*);
+};
+/* WALLET_XFER */
+#define CHECK(value) do { if (!(value)) { std::cerr << "Failed line " << __LINE__ << '\n'; return 1; } } while(false)
+int run() {
+    Player original;
+    int cash = 0;
+    CHECK(APRewardFunds::freshOpening(original.m_apRewardWallet, cash, "seed", "slot", "policy", 10000, -1, 500));
+    Xfer saved{false}; original.xferAPRewardWallet(&saved);
+    Player restored;
+    Xfer reader{true, saved.bytes}; restored.xferAPRewardWallet(&reader);
+    CHECK(reader.at == reader.bytes.size());
+    CHECK(APRewardFunds::identity(restored.m_apRewardWallet, "seed", "slot", "policy"));
+    CHECK(restored.m_apRewardWallet.creditedBonus == 500);
+    cash = 17;
+    CHECK(APRewardFunds::reconcile(restored.m_apRewardWallet, cash, "seed", "slot", "policy", 1000, true));
+    CHECK(cash == 517);
+    int commits = 0;
+    CHECK(!APRewardFunds::commitAndReconcile(restored.m_apRewardWallet, cash,
+        "seed", "slot", "policy", 1500, [&]() { ++commits; return false; }));
+    CHECK(commits == 1 && cash == 517 && restored.m_apRewardWallet.creditedBonus == 1000);
+    CHECK(APRewardFunds::commitAndReconcile(restored.m_apRewardWallet, cash,
+        "seed", "slot", "policy", 1500, [&]() { ++commits; return true; }));
+    CHECK(commits == 2 && cash == 1017 && restored.m_apRewardWallet.creditedBonus == 1500);
+    CHECK(!APRewardFunds::commitAndReconcile(restored.m_apRewardWallet, cash,
+        "other", "slot", "policy", 2000, [&]() { ++commits; return true; }));
+    CHECK(commits == 2 && cash == 1017); // Invalid identity cannot even call the writer.
+    CHECK(APRewardFunds::reconcile(restored.m_apRewardWallet, cash, "seed", "slot", "policy", 1500, true));
+    CHECK(cash == 1017);
+    Xfer afterCommit{false}; restored.xferAPRewardWallet(&afterCommit);
+    Player reloaded; Xfer committedReader{true, afterCommit.bytes}; reloaded.xferAPRewardWallet(&committedReader);
+    CHECK(reloaded.m_apRewardWallet.creditedBonus == 1500);
+    CHECK(APRewardFunds::reconcile(reloaded.m_apRewardWallet, cash, "seed", "slot", "policy", 1500, true));
+    CHECK(cash == 1017);
+    auto truncated = saved.bytes; truncated.pop_back();
+    Player untouched;
+    try { Xfer bad{true, truncated}; untouched.xferAPRewardWallet(&bad); return 1; }
+    catch (decltype(SC_INVALID_DATA)) {}
+    CHECK(!untouched.m_apRewardWallet.openingApplied && untouched.m_apRewardWallet.creditedBonus == 0);
+    original.m_apRewardWallet.creditedBonus = 6001;
+    try { Xfer bad{false}; original.xferAPRewardWallet(&bad); return 1; }
+    catch (decltype(SC_INVALID_DATA)) {}
+    Player unbound;
+    Xfer empty{false}; unbound.xferAPRewardWallet(&empty);
+    Player emptyRestore; Xfer emptyReader{true, empty.bytes}; emptyRestore.xferAPRewardWallet(&emptyReader);
+    CHECK(APRewardFunds::valid(emptyRestore.m_apRewardWallet));
+    std::cout << "Actual wallet writer/reader roundtrip and corrupt/partial rejection passed.\n";
+    return 0;
+}
+int main() { try { return run(); } catch (...) { std::cerr << "Unhandled fixture exception\n"; return 2; } }

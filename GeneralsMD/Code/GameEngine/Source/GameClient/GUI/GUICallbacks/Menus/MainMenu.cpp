@@ -34,6 +34,7 @@
 
 #include "Lib/BaseType.h"
 #include "Common/GameEngine.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
@@ -76,7 +77,7 @@
 
 #include "GameClient/InGameUI.h"
 
-#include <cctype>
+#include <ctype.h>
 #include <fstream>
 #include <string>
 
@@ -233,11 +234,11 @@ static AsciiString readAPShellReviewAutoOpenTarget()
 	std::getline(input, line);
 
 	size_t begin = 0;
-	while (begin < line.size() && std::isspace(static_cast<unsigned char>(line[begin])))
+	while (begin < line.size() && isspace(static_cast<unsigned char>(line[begin])))
 		++begin;
 
 	size_t end = line.size();
-	while (end > begin && std::isspace(static_cast<unsigned char>(line[end - 1])))
+	while (end > begin && isspace(static_cast<unsigned char>(line[end - 1])))
 		--end;
 
 	if (begin >= end)
@@ -319,6 +320,7 @@ static void showSelectiveButtons( Int show )
 
 static void quitCallback()
 {
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(2);
 	buttonPushed = TRUE;
 	TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_SELECTED]);
 	TheShell->pop();

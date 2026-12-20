@@ -1,0 +1,44 @@
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+using Int=int;using Real=float;
+using std::min;using std::max;
+constexpr int LOGICFRAMES_PER_SECOND=30,BC_APPEARS_AT_RALLY_POINT=1;
+struct ThingTemplate;
+struct Handicap{enum{BUILDTIME};float getHandicap(int,const ThingTemplate*)const{return 1;}} handicap;
+struct Energy{float ratio=1;float getEnergySupplyRatio()const{return ratio;}};
+struct Player{
+    Energy energy;float nativeTime=0;int factories=1;
+    const Handicap* getHandicap()const{return &handicap;}
+    float getProductionTimeChangePercent(int)const{return nativeTime;}
+    const Energy* getEnergy()const{return &energy;}
+    void countObjectsByThingTemplate(int,const ThingTemplate*const*,bool,int* n)const{*n=factories;}
+}local,enemy;
+struct Players{Player* getLocalPlayer(){return &local;}}players,*ThePlayerList=&players;
+struct State{float multiplier=1;bool free=false;float getProductionMultiplier(){return multiplier;}
+    template<class T>bool isFreeUpgradeOwnedByPlayer(Player*,T*)const{return free;}
+}state,*TheArchipelagoState=&state;
+struct Global{float m_LowEnergyPenaltyModifier=.5f,m_MinLowEnergyProductionSpeed=.1f,m_MaxLowEnergyProductionSpeed=.8f,m_MultipleFactory=.9f;}global,*TheGlobalData=&global;
+struct ThingTemplate{float time=20;int completion=0;
+    float getBuildTime()const{return time;}int getName()const{return 1;}
+    int getBuildCompletion()const{return completion;}const ThingTemplate* getBuildFacilityTemplate(const Player*)const{return this;}
+    Int calcTimeToBuild(const Player*)const;
+};
+struct UpgradeTemplate{float m_buildTime=20;Int calcTimeToBuild(Player*)const;};
+/* THING_TIME */
+/* UPGRADE_TIME */
+#define CHECK(v) do{if(!(v)){std::cerr<<"Failed timing line "<<__LINE__<<"\n";return 1;}}while(0)
+int main(){
+    ThingTemplate unit;UpgradeTemplate research;
+    CHECK(unit.calcTimeToBuild(&local)==600 && research.calcTimeToBuild(&local)==600);
+    state.multiplier=2;CHECK(unit.calcTimeToBuild(&local)==300 && research.calcTimeToBuild(&local)==300);
+    CHECK(unit.calcTimeToBuild(&enemy)==600 && research.calcTimeToBuild(&enemy)==600);
+    state.multiplier=1.5f;local.nativeTime=-.2f;CHECK(unit.calcTimeToBuild(&local)==320);
+    local.nativeTime=0;state.multiplier=2;local.energy.ratio=.5f;CHECK(unit.calcTimeToBuild(&local)==400);
+    local.factories=3;unit.completion=BC_APPEARS_AT_RALLY_POINT;CHECK(unit.calcTimeToBuild(&local)==324);
+    local.energy.ratio=1;local.factories=1;unit.time=.01f;CHECK(unit.calcTimeToBuild(&local)==1);
+    research.m_buildTime=.01f;CHECK(research.calcTimeToBuild(&local)==1);
+    state.free=true;CHECK(research.calcTimeToBuild(&local)==0);
+    std::cout<<"Actual unit/building/research timing preserved local scope, native time bonuses, low power, factories and free upgrades.\n";
+    return 0;
+}

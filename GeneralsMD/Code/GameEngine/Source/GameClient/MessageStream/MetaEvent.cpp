@@ -602,6 +602,15 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 			}
 #endif
 
+			if (disp != DESTROY_MESSAGE && newModState == NONE && key == MK_F9)
+			{
+				if (TheGameLogic != nullptr && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
+				{
+					ToggleAPLogicMapOverlay();
+					disp = DESTROY_MESSAGE;
+				}
+			}
+
 			if (disp != DESTROY_MESSAGE && newModState == NONE && key == MK_ENTER)
 			{
 				TheMessageStream->appendMessage(GameMessage::MSG_META_CHAT_EVERYONE);

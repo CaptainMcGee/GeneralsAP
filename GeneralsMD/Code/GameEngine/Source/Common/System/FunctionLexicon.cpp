@@ -65,6 +65,7 @@ static FunctionLexicon::TableEntry gameWinDrawTable[] =
 {
 	{ NAMEKEY_INVALID, "IMECandidateMainDraw",      (void*)IMECandidateMainDraw },
 	{ NAMEKEY_INVALID, "IMECandidateTextAreaDraw",  (void*)IMECandidateTextAreaDraw },
+	{ NAMEKEY_INVALID, "APLogicMapCanvasDraw",      (void*)APLogicMapCanvasDraw },
 	{ NAMEKEY_INVALID, nullptr,                     nullptr }
 };
 
@@ -98,6 +99,7 @@ static FunctionLexicon::TableEntry gameWinSystemTable[] =
 	{ NAMEKEY_INVALID, "ArchipelagoHubSystem",               (void*)ArchipelagoHubSystem },
 	{ NAMEKEY_INVALID, "APConnectSystem",                    (void*)APConnectSystem },
 	{ NAMEKEY_INVALID, "APMissionIntelSystem",               (void*)APMissionIntelSystem },
+	{ NAMEKEY_INVALID, "APLogicMapOverlaySystem",            (void*)APLogicMapOverlaySystem },
 	{ NAMEKEY_INVALID, "APCheckTrackerSystem",               (void*)APCheckTrackerSystem },
 	{ NAMEKEY_INVALID, "OptionsMenuSystem",                  (void*)OptionsMenuSystem },
 	{ NAMEKEY_INVALID, "SinglePlayerMenuSystem",             (void*)SinglePlayerMenuSystem },
@@ -179,6 +181,8 @@ static FunctionLexicon::TableEntry gameWinInputTable[] =
 	{ NAMEKEY_INVALID, "ArchipelagoHubInput",               (void*)ArchipelagoHubInput },
 	{ NAMEKEY_INVALID, "APConnectInput",                    (void*)APConnectInput },
 	{ NAMEKEY_INVALID, "APMissionIntelInput",               (void*)APMissionIntelInput },
+	{ NAMEKEY_INVALID, "APLogicMapOverlayInput",            (void*)APLogicMapOverlayInput },
+	{ NAMEKEY_INVALID, "APLogicMapCanvasInput",             (void*)APLogicMapCanvasInput },
 	{ NAMEKEY_INVALID, "APCheckTrackerInput",               (void*)APCheckTrackerInput },
 	{ NAMEKEY_INVALID, "MapSelectMenuInput",                (void*)MapSelectMenuInput },
 	{ NAMEKEY_INVALID, "OptionsMenuInput",                  (void*)OptionsMenuInput },
@@ -252,6 +256,7 @@ static FunctionLexicon::TableEntry winLayoutInitTable[] =
 	{ NAMEKEY_INVALID, "ArchipelagoHubInit",            (void*)ArchipelagoHubInit },
 	{ NAMEKEY_INVALID, "APConnectInit",                 (void*)APConnectInit },
 	{ NAMEKEY_INVALID, "APMissionIntelInit",            (void*)APMissionIntelInit },
+	{ NAMEKEY_INVALID, "APLogicMapOverlayInit",         (void*)APLogicMapOverlayInit },
 	{ NAMEKEY_INVALID, "APCheckTrackerInit",            (void*)APCheckTrackerInit },
 	{ NAMEKEY_INVALID, "OptionsMenuInit",               (void*)OptionsMenuInit },
 	{ NAMEKEY_INVALID, "SaveLoadMenuInit",              (void*)SaveLoadMenuInit },
@@ -308,6 +313,7 @@ static FunctionLexicon::TableEntry winLayoutUpdateTable[] =
 	{ NAMEKEY_INVALID, "ArchipelagoHubUpdate",            (void*)ArchipelagoHubUpdate },
 	{ NAMEKEY_INVALID, "APConnectUpdate",                 (void*)APConnectUpdate },
 	{ NAMEKEY_INVALID, "APMissionIntelUpdate",            (void*)APMissionIntelUpdate },
+	{ NAMEKEY_INVALID, "APLogicMapOverlayUpdate",         (void*)APLogicMapOverlayUpdate },
 	{ NAMEKEY_INVALID, "APCheckTrackerUpdate",            (void*)APCheckTrackerUpdate },
 	{ NAMEKEY_INVALID, "OptionsMenuUpdate",               (void*)OptionsMenuUpdate },
 	{ NAMEKEY_INVALID, "SinglePlayerMenuUpdate",          (void*)SinglePlayerMenuUpdate },
@@ -353,6 +359,7 @@ static FunctionLexicon::TableEntry winLayoutShutdownTable[] =
 	{ NAMEKEY_INVALID, "ArchipelagoHubShutdown",            (void*)ArchipelagoHubShutdown },
 	{ NAMEKEY_INVALID, "APConnectShutdown",                 (void*)APConnectShutdown },
 	{ NAMEKEY_INVALID, "APMissionIntelShutdown",            (void*)APMissionIntelShutdown },
+	{ NAMEKEY_INVALID, "APLogicMapOverlayShutdown",         (void*)APLogicMapOverlayShutdown },
 	{ NAMEKEY_INVALID, "APCheckTrackerShutdown",            (void*)APCheckTrackerShutdown },
 	{ NAMEKEY_INVALID, "OptionsMenuShutdown",               (void*)OptionsMenuShutdown },
 	{ NAMEKEY_INVALID, "SaveLoadMenuShutdown",              (void*)SaveLoadMenuShutdown },

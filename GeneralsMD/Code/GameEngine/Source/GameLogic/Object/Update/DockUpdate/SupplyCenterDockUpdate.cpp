@@ -31,6 +31,7 @@
 
 #include "Common/Player.h"
 #include "Common/Xfer.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/Module/SupplyCenterDockUpdate.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameClient/Color.h"
@@ -99,6 +100,9 @@ Bool SupplyCenterDockUpdate::action( Object* docker, Object *drone )
 	while( supplyTruckAI->loseOneBox() )
 		value += ownerPlayer->getSupplyBoxValue();
 
+	// AP scales base cargo only; native faction/upgrade boosts remain independent.
+    if(TheArchipelagoState)value+=TheArchipelagoState->supplyIncomeBonus(ownerPlayer,value);
+
 	// Add money boost from upgrades that give extra money
 	value += supplyTruckAI->getUpgradedSupplyBoost();
 
@@ -106,6 +110,11 @@ Bool SupplyCenterDockUpdate::action( Object* docker, Object *drone )
 	{
 		Money *ownerPlayerMoney = ownerPlayer->getMoney();
 		ownerPlayerMoney->deposit(value);
+		if (TheArchipelagoState)
+		{
+			TheArchipelagoState->recordTankOpening("supply_delivery", ownerPlayer, (Int)value);
+			TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_DEPOSIT, getObject(), docker, NULL, 0, value);
+		}
 		ownerPlayer->getScoreKeeper()->addMoneyEarned(value);
 
 

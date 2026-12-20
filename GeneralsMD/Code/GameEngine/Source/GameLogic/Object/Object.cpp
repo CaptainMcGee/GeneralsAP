@@ -58,9 +58,11 @@
 #include "GameClient/InGameUI.h"
 
 #include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/FiringTracker.h"
 #include "GameLogic/GameLogic.h"
@@ -180,6 +182,8 @@ AsciiString DebugDescribeObject(const Object *obj)
 Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatusMask, Team *team ) :
 	Thing(tt),
 	m_indicatorColor(0),
+	m_apCampOwner(-1),
+	m_apCampSetupApplied(FALSE),
 	m_archipelagoSpecialPowerContextExpireFrame(0),
 	m_archipelagoDamageTraceActive(FALSE),
 	m_ai(nullptr),
@@ -220,7 +224,9 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	m_scriptStatus(0),
 	m_enteredOrExitedFrame(0),
 	m_visionSpiedMask (PLAYERMASK_NONE),
-	m_numTriggerAreasActive(0)
+	m_numTriggerAreasActive(0),
+	m_apFreeAddonOwner(-1),
+	m_apFreeAddonChoice(0)
 {
 #if defined(RTS_DEBUG)
 	m_hasDiedAlready = false;
@@ -315,6 +321,7 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	// If no team is specified in the constructor, then assign the object
 	// to the neutral team.
 	setTeam(team ? team : ThePlayerList->getNeutralPlayer()->getDefaultTeam());
+	TheAPCampSetup->claimPreparedRoot(this);
 
 	// the helpers are done first -- even before Behaviors! -- in case a module needs
 	// to call something that uses them.
@@ -869,6 +876,12 @@ void Object::setOrRestoreTeam( Team* team, Bool restoring )
 		return;
 
 	Team* oldTeam = m_team;
+	if (oldTeam && (!team || oldTeam->getControllingPlayer() != team->getControllingPlayer()))
+	{
+		setAPFreeAddonChoice(-1, 0); // Never carry another owner's pending replacement choice.
+		TheAPCombatBehavior->forgetObject(this);
+		TheAPCampSetup->ownershipChanging(this);
+	}
 
 	// Before Switch //////////////////////////
 	if (m_team)
@@ -1130,6 +1143,8 @@ Bool Object::canCrushOrSquish(Object *otherObj, CrushSquishTestType testType ) c
 	}
 
 	UnsignedByte crusherLevel = getCrusherLevel();
+	if (!crusherLevel && TheAPCombatBehavior->shouldProvideInfantryCrushCapabilityForObject(this, otherObj))
+		crusherLevel = 1;
 
 	// order matters: we want to know if I consider it to be an ally, not vice versa
 	if( getRelationship( otherObj ) == ALLIES )
@@ -1660,6 +1675,7 @@ void Object::clearArchipelagoSpecialPowerContext()
 //=============================================================================
 void Object::setProducer(const Object* obj)
 {
+	TheAPCampSetup->inherit(obj, this);
 	m_producerID = obj ? obj->getID() : INVALID_ID;
 	if( obj )
 		m_archipelagoSpecialPowerContext = obj->getArchipelagoSpecialPowerContext();
@@ -1907,8 +1923,16 @@ ObjectShroudStatus Object::getShroudedStatus(Int playerIndex) const
 //-------------------------------------------------------------------------------------------------
 void Object::attemptDamage( DamageInfo *damageInfo )
 {
+	Object* apSource = TheGameLogic ? TheGameLogic->findObjectByID(damageInfo->in.m_sourceID) : NULL;
+	if (damageInfo->in.m_damageType != DAMAGE_HEALING && apSource && apSource != this
+		&& apSource->getControllingPlayer() == getControllingPlayer()
+		&& (TheAPCombatBehavior->isCampUnit(this)
+			|| (TheAPCombatBehavior->isPlayerUnit(this) && TheAPCombatBehavior->isPlayerUnit(apSource))))
+	{
+		damageInfo->out.m_noEffect = TRUE; return;
+	}
 	const Bool isSpawnedTarget = TheUnlockableCheckSpawner != nullptr
-		&& TheUnlockableCheckSpawner->isSpawnedUnit( this );
+		&& TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( this );
 
 	// --- Spawned damage trace: begin ---
 	if ( isSpawnedTarget )
@@ -2575,6 +2599,7 @@ void Object::updateUpgradeModules()
 	const UpgradeMaskType& playerMask = getControllingPlayer()->getCompletedUpgradeMask();
 	const UpgradeMaskType& objectMask = getObjectCompletedUpgradeMask();
 	UpgradeMaskType maskToCheck = playerMask;
+	if (TheAPCampSetup->owns(this) || TheAPCampSetup->isCampTeam(getTeam())) maskToCheck.clear();
 	maskToCheck.set( objectMask );
 	// We need to add in all of the already owned upgrades to handle "AND" requiring upgrades.
 	// We combine all the masks in case someone has a Object AND Player combination
@@ -3057,6 +3082,8 @@ void Object::scoreTheKill( const Object *victim )
 			Bool isNewCheck = FALSE;
 			if ( TheArchipelagoState && victim->getArchipelagoCheckId().isNotEmpty() )
 				isNewCheck = TheArchipelagoState->grantCheckForKill( victim->getArchipelagoCheckId(), victim->getTemplate()->getName(), TRUE );
+			if (isNewCheck)
+				TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, this, victim);
 			TheUnlockableCheckSpawner->onArchipelagoCheckKilled( victim, isNewCheck );
 		}
 	}
@@ -3090,7 +3117,9 @@ void Object::scoreTheKill( const Object *victim )
 	if (controller)
 	{
 		controller->getScoreKeeper()->addObjectDestroyed(victim);
+		if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(controller, 3, -1, -1, this, victim, isSpawnedArchipelagoUnit);
 		controller->addSkillPointsForKill(this, victim);
+		if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(controller, 4, -1, -1, this, victim, isSpawnedArchipelagoUnit);
 		controller->doBountyForKill(this, victim);
 	}
 
@@ -4194,7 +4223,7 @@ void Object::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 10;
+	const XferVersion currentVersion = 12;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -4261,6 +4290,13 @@ void Object::xfer( Xfer *xfer )
 	{
 		m_archipelagoCheckId.clear();
 	}
+	if (version >= 11)
+	{
+		xfer->xferAsciiString(&m_apCampRoot);
+		xfer->xferInt(&m_apCampOwner);
+		xfer->xferBool(&m_apCampSetupApplied);
+	}
+	else if (xfer->getXferMode() == XFER_LOAD) clearAPCampRoot();
 
 	// status
 	if( version >= 8 )
@@ -4607,6 +4643,16 @@ void Object::xfer( Xfer *xfer )
 	else
 		m_isReceivingDifficultyBonus = FALSE;
 
+	if (version >= 12)
+	{
+		xfer->xferInt(&m_apFreeAddonOwner);
+		xfer->xferInt(&m_apFreeAddonChoice);
+		if (m_apFreeAddonOwner < 0 || m_apFreeAddonOwner >= MAX_PLAYER_COUNT || m_apFreeAddonChoice < 0 || m_apFreeAddonChoice > 9)
+			setAPFreeAddonChoice(-1, 0);
+	}
+	else if (xfer->getXferMode() == XFER_LOAD)
+		setAPFreeAddonChoice(-1, 0);
+
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4770,6 +4816,32 @@ void Object::onDie( DamageInfo *damageInfo )
 #endif
 
 	Bool selfInflicted = (damageInfo->in.m_sourceID == getID());
+
+	// Fallback check credit when a tracked Archipelago unit dies to local-player damage
+	// whose source object no longer exists (dead launcher, in-flight missile, radiation/toxin
+	// field, suicide unit, etc.) OR dies to collateral/enemy splash shortly after taking direct
+	// combat damage from the local player (HIGH-04). Never credits unengaged enemy friendly fire
+	// or environmental/bridge deaths.
+	if (damageInfo && TheGameLogic && ThePlayerList && TheArchipelagoState
+		&& getArchipelagoCheckId().isNotEmpty())
+	{
+		Player *localPlayer = ThePlayerList->getLocalPlayer();
+		const Bool deadLocalSource = localPlayer != nullptr
+			&& TheGameLogic->findObjectByID(damageInfo->in.m_sourceID) == nullptr
+			&& BitIsSet(damageInfo->in.m_sourcePlayerMask, localPlayer->getPlayerMask());
+		const Bool recentlyEngagedByLocal = TheUnlockableCheckSpawner != nullptr
+			&& TheUnlockableCheckSpawner->wasRecentlyDamagedByLocalPlayer(this);
+		if (deadLocalSource || recentlyEngagedByLocal)
+		{
+			Bool isSpawnedArchipelagoUnit = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(this);
+			Bool isNewCheck = TheArchipelagoState->grantCheckForKill(
+				getArchipelagoCheckId(), getTemplate()->getName(), isSpawnedArchipelagoUnit);
+			if (isSpawnedArchipelagoUnit && isNewCheck)
+				TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, nullptr, this);
+			if (TheUnlockableCheckSpawner)
+				TheUnlockableCheckSpawner->onArchipelagoCheckKilled(this, isNewCheck);
+		}
+	}
 
 	// FIRST, call our die modules.
 	for (BehaviorModule** d = m_behaviors; *d; ++d)

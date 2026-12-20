@@ -1,0 +1,923 @@
+{
+  "schemaVersion": 1,
+  "textureSize": 512,
+  "maps": {
+    "air_force": {
+      "mapLeaf": "GC_AirGeneral",
+      "label": "Air Force General",
+      "mappedImage": "APMap_air_force",
+      "textureFile": "APMap_GC_AirGeneral.tga",
+      "worldWidth": 2190,
+      "worldHeight": 2840,
+      "borderSize": 70,
+      "aspect": 0.7711,
+      "playerStart": [
+        268,
+        456
+      ],
+      "enemyBase": [
+        1735,
+        2267
+      ],
+      "waterBarrierY": null,
+      "bridgeCount": 0,
+      "bridges": [],
+      "supplyDocks": [
+        [
+          1179,
+          357
+        ],
+        [
+          1149,
+          361
+        ],
+        [
+          1000,
+          1348
+        ],
+        [
+          1538,
+          2164
+        ],
+        [
+          106,
+          2014
+        ],
+        [
+          2032,
+          333
+        ],
+        [
+          108,
+          304
+        ]
+      ],
+      "oilDerricks": [
+        [
+          427,
+          80
+        ],
+        [
+          316,
+          982
+        ],
+        [
+          1784,
+          1248
+        ],
+        [
+          1668,
+          1345
+        ],
+        [
+          372,
+          2571
+        ],
+        [
+          599,
+          2611
+        ],
+        [
+          484,
+          2682
+        ]
+      ]
+    },
+    "laser": {
+      "mapLeaf": "GC_LaserGeneral",
+      "label": "Laser General",
+      "mappedImage": "APMap_laser",
+      "textureFile": "APMap_GC_LaserGeneral.tga",
+      "worldWidth": 2790,
+      "worldHeight": 3390,
+      "borderSize": 70,
+      "aspect": 0.823,
+      "playerStart": [
+        468,
+        283
+      ],
+      "enemyBase": [
+        1328,
+        1641
+      ],
+      "waterBarrierY": null,
+      "bridgeCount": 3,
+      "bridges": [
+        [
+          1251,
+          489,
+          1520,
+          220
+        ],
+        [
+          970,
+          770,
+          1160,
+          580
+        ],
+        [
+          860,
+          820,
+          680,
+          1000
+        ]
+      ],
+      "supplyDocks": [
+        [
+          995,
+          2195
+        ],
+        [
+          1632,
+          1646
+        ],
+        [
+          559,
+          509
+        ],
+        [
+          324,
+          3111
+        ],
+        [
+          2362,
+          985
+        ]
+      ],
+      "oilDerricks": [
+        [
+          153,
+          696
+        ],
+        [
+          2687,
+          3019
+        ],
+        [
+          2698,
+          2787
+        ],
+        [
+          2442,
+          3038
+        ]
+      ]
+    },
+    "superweapon": {
+      "mapLeaf": "GC_SuperWeaponsGeneral",
+      "label": "Superweapons General",
+      "mappedImage": "APMap_superweapon",
+      "textureFile": "APMap_GC_SuperWeaponsGeneral.tga",
+      "worldWidth": 2490,
+      "worldHeight": 2990,
+      "borderSize": 70,
+      "aspect": 0.8328,
+      "playerStart": [
+        920,
+        474
+      ],
+      "enemyBase": [
+        2031,
+        2390
+      ],
+      "waterBarrierY": 1340,
+      "bridgeCount": 0,
+      "bridges": [],
+      "supplyDocks": [
+        [
+          657,
+          406
+        ],
+        [
+          575,
+          2430
+        ],
+        [
+          1531,
+          825
+        ],
+        [
+          1505,
+          852
+        ],
+        [
+          1500,
+          814
+        ]
+      ],
+      "oilDerricks": [
+        [
+          948,
+          1624
+        ],
+        [
+          2162,
+          883
+        ],
+        [
+          105,
+          615
+        ],
+        [
+          148,
+          699
+        ]
+      ]
+    },
+    "tank": {
+      "mapLeaf": "GC_TankGeneral",
+      "label": "Tank General",
+      "mappedImage": "APMap_tank",
+      "textureFile": "APMap_GC_TankGeneral.tga",
+      "worldWidth": 3990,
+      "worldHeight": 2990,
+      "borderSize": 70,
+      "aspect": 1.3344,
+      "playerStart": [
+        422,
+        433
+      ],
+      "enemyBase": [
+        3878,
+        2471
+      ],
+      "waterBarrierY": null,
+      "bridgeCount": 0,
+      "bridges": [],
+      "supplyDocks": [
+        [
+          1152,
+          214
+        ],
+        [
+          1176,
+          232
+        ],
+        [
+          1141,
+          244
+        ],
+        [
+          829,
+          680
+        ],
+        [
+          849,
+          706
+        ],
+        [
+          853,
+          668
+        ],
+        [
+          882,
+          647
+        ],
+        [
+          150,
+          1221
+        ],
+        [
+          173,
+          1250
+        ],
+        [
+          144,
+          1254
+        ],
+        [
+          3560,
+          269
+        ],
+        [
+          3585,
+          297
+        ],
+        [
+          3589,
+          261
+        ],
+        [
+          3616,
+          252
+        ],
+        [
+          3613,
+          288
+        ],
+        [
+          1614,
+          1309
+        ],
+        [
+          1616,
+          1339
+        ],
+        [
+          1587,
+          1335
+        ],
+        [
+          2297,
+          459
+        ],
+        [
+          2340,
+          452
+        ],
+        [
+          477,
+          2491
+        ],
+        [
+          453,
+          2511
+        ],
+        [
+          483,
+          2520
+        ],
+        [
+          265,
+          2901
+        ],
+        [
+          2565,
+          307
+        ],
+        [
+          2569,
+          338
+        ],
+        [
+          2560,
+          367
+        ],
+        [
+          2588,
+          367
+        ],
+        [
+          768,
+          2436
+        ],
+        [
+          809,
+          2431
+        ],
+        [
+          820,
+          2473
+        ],
+        [
+          1940,
+          1013
+        ],
+        [
+          1918,
+          1027
+        ],
+        [
+          2226,
+          498
+        ],
+        [
+          1276,
+          2424
+        ],
+        [
+          1263,
+          2449
+        ],
+        [
+          1249,
+          2410
+        ],
+        [
+          1273,
+          2393
+        ],
+        [
+          1302,
+          2424
+        ],
+        [
+          1295,
+          2450
+        ],
+        [
+          3755,
+          2744
+        ],
+        [
+          318,
+          2837
+        ],
+        [
+          294,
+          2855
+        ],
+        [
+          273,
+          2872
+        ],
+        [
+          2197,
+          650
+        ],
+        [
+          2176,
+          628
+        ],
+        [
+          2166,
+          665
+        ],
+        [
+          2188,
+          676
+        ],
+        [
+          3356,
+          2913
+        ],
+        [
+          238,
+          253
+        ]
+      ],
+      "oilDerricks": [
+        [
+          2533,
+          564
+        ],
+        [
+          2624,
+          525
+        ]
+      ]
+    },
+    "nuke": {
+      "mapLeaf": "GC_NukeGeneral",
+      "label": "Nuke General",
+      "mappedImage": "APMap_nuke",
+      "textureFile": "APMap_GC_NukeGeneral.tga",
+      "worldWidth": 2490,
+      "worldHeight": 3490,
+      "borderSize": 70,
+      "aspect": 0.7135,
+      "playerStart": [
+        307,
+        320
+      ],
+      "enemyBase": [
+        2183,
+        3170
+      ],
+      "waterBarrierY": null,
+      "bridgeCount": 0,
+      "bridges": [],
+      "supplyDocks": [
+        [
+          122,
+          965
+        ],
+        [
+          553,
+          2818
+        ],
+        [
+          560,
+          2880
+        ],
+        [
+          681,
+          2959
+        ],
+        [
+          586,
+          2879
+        ],
+        [
+          561,
+          2850
+        ],
+        [
+          582,
+          2800
+        ],
+        [
+          854,
+          3068
+        ],
+        [
+          721,
+          2982
+        ],
+        [
+          664,
+          2936
+        ],
+        [
+          705,
+          2941
+        ],
+        [
+          824,
+          3059
+        ],
+        [
+          853,
+          3037
+        ],
+        [
+          881,
+          3049
+        ],
+        [
+          875,
+          3001
+        ],
+        [
+          2466,
+          1525
+        ],
+        [
+          2439,
+          1522
+        ],
+        [
+          2421,
+          1541
+        ],
+        [
+          85,
+          1692
+        ],
+        [
+          985,
+          2376
+        ],
+        [
+          122,
+          124
+        ]
+      ],
+      "oilDerricks": [
+        [
+          294,
+          1634
+        ],
+        [
+          1133,
+          101
+        ],
+        [
+          530,
+          99
+        ],
+        [
+          1781,
+          129
+        ]
+      ]
+    },
+    "stealth": {
+      "mapLeaf": "GC_Stealth",
+      "label": "Stealth General",
+      "mappedImage": "APMap_stealth",
+      "textureFile": "APMap_GC_Stealth.tga",
+      "worldWidth": 2990,
+      "worldHeight": 2190,
+      "borderSize": 70,
+      "aspect": 1.3653,
+      "playerStart": [
+        2516,
+        579
+      ],
+      "enemyBase": [
+        155,
+        614
+      ],
+      "waterBarrierY": null,
+      "bridgeCount": 0,
+      "bridges": [],
+      "supplyDocks": [
+        [
+          2724,
+          497
+        ],
+        [
+          2745,
+          472
+        ],
+        [
+          2640,
+          370
+        ],
+        [
+          2662,
+          345
+        ],
+        [
+          2620,
+          392
+        ],
+        [
+          2771,
+          455
+        ],
+        [
+          269,
+          670
+        ],
+        [
+          380,
+          26
+        ],
+        [
+          155,
+          138
+        ],
+        [
+          152,
+          55
+        ],
+        [
+          151,
+          108
+        ],
+        [
+          166,
+          83
+        ],
+        [
+          179,
+          61
+        ],
+        [
+          180,
+          101
+        ],
+        [
+          132,
+          88
+        ],
+        [
+          2695,
+          425
+        ],
+        [
+          1326,
+          1542
+        ]
+      ],
+      "oilDerricks": [
+        [
+          2908,
+          961
+        ],
+        [
+          2609,
+          1792
+        ],
+        [
+          1586,
+          333
+        ],
+        [
+          1647,
+          149
+        ]
+      ]
+    },
+    "toxin": {
+      "mapLeaf": "GC_ChemGeneral",
+      "label": "Toxin General",
+      "mappedImage": "APMap_toxin",
+      "textureFile": "APMap_GC_ChemGeneral.tga",
+      "worldWidth": 2390,
+      "worldHeight": 2990,
+      "borderSize": 70,
+      "aspect": 0.7993,
+      "playerStart": [
+        298,
+        306
+      ],
+      "enemyBase": [
+        1191,
+        2867
+      ],
+      "waterBarrierY": null,
+      "bridgeCount": 4,
+      "bridges": [
+        [
+          1836,
+          457,
+          1529,
+          269
+        ],
+        [
+          1761,
+          1531,
+          1917,
+          1231
+        ],
+        [
+          893,
+          1478,
+          1178,
+          1594
+        ],
+        [
+          779,
+          919,
+          747,
+          1345
+        ]
+      ],
+      "supplyDocks": [
+        [
+          1460,
+          1936
+        ],
+        [
+          1633,
+          2061
+        ],
+        [
+          1570,
+          2747
+        ],
+        [
+          2286,
+          209
+        ],
+        [
+          127,
+          144
+        ]
+      ],
+      "oilDerricks": [
+        [
+          2263,
+          1231
+        ],
+        [
+          2232,
+          328
+        ],
+        [
+          180,
+          1080
+        ],
+        [
+          887,
+          291
+        ],
+        [
+          129,
+          2764
+        ],
+        [
+          127,
+          2844
+        ],
+        [
+          2205,
+          2277
+        ]
+      ]
+    },
+    "boss": {
+      "mapLeaf": "GC_ChinaBoss",
+      "label": "China Boss General",
+      "mappedImage": "APMap_boss",
+      "textureFile": "APMap_GC_ChinaBoss.tga",
+      "worldWidth": 2740,
+      "worldHeight": 3990,
+      "borderSize": 50,
+      "aspect": 0.6867,
+      "playerStart": [
+        349,
+        316
+      ],
+      "enemyBase": [
+        902,
+        3742
+      ],
+      "waterBarrierY": null,
+      "bridgeCount": 6,
+      "bridges": [
+        [
+          1380,
+          1930,
+          1140,
+          1870
+        ],
+        [
+          288,
+          1335,
+          375,
+          1179
+        ],
+        [
+          776,
+          780,
+          1052,
+          795
+        ],
+        [
+          773,
+          868,
+          1048,
+          881
+        ],
+        [
+          843,
+          205,
+          1129,
+          214
+        ],
+        [
+          605,
+          2138,
+          594,
+          2484
+        ]
+      ],
+      "supplyDocks": [
+        [
+          1691,
+          409
+        ],
+        [
+          1735,
+          1864
+        ],
+        [
+          1780,
+          3560
+        ],
+        [
+          171,
+          2097
+        ],
+        [
+          176,
+          551
+        ],
+        [
+          1089,
+          1413
+        ],
+        [
+          257,
+          3056
+        ],
+        [
+          160,
+          3690
+        ]
+      ],
+      "oilDerricks": [
+        [
+          258,
+          767
+        ],
+        [
+          1369,
+          31
+        ],
+        [
+          808,
+          57
+        ],
+        [
+          1303,
+          2330
+        ],
+        [
+          1799,
+          639
+        ],
+        [
+          773,
+          328
+        ],
+        [
+          970,
+          1230
+        ],
+        [
+          1089,
+          2259
+        ],
+        [
+          1906,
+          1600
+        ]
+      ]
+    }
+  }
+}

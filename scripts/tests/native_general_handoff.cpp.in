@@ -1,0 +1,258 @@
+// Extracted production handoff statements with inert recording services only.
+#include "GameLogic/APMapNames.h"
+#include <cctype>
+#include <functional>
+#include <iostream>
+#include <list>
+#include <set>
+#include <stdexcept>
+#include <vector>
+using Bool = bool;
+using Int = int;
+const bool TRUE = true, FALSE = false;
+const int NUM_GENERALS = 3, MSG_HANDLED = 1, SLOT_PLAYER = 1, GAME_SINGLE_PLAYER = 1, LOGICFRAMES_PER_SECOND = 30;
+#define DEBUG_ASSERTCRASH(a,b) ((void)0)
+struct AsciiString {
+    std::string value;
+    AsciiString(const char* s = "") : value(s) {}
+    const char* str() const { return value.c_str(); }
+    bool isEmpty() const { return value.empty(); }
+    bool isNotEmpty() const { return !value.empty(); }
+    void clear() { value.clear(); }
+    bool operator==(const AsciiString& b) const { return value == b.value; }
+    bool operator!=(const AsciiString& b) const { return value != b.value; }
+    int compareNoCase(const AsciiString& b) const {
+        std::string a = value, other = b.value;
+        for (char& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : other) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return a.compare(other);
+    }
+};
+struct ArchipelagoSlotMap { AsciiString mapKey, mapLeafName; };
+struct ArchipelagoSlotData {
+    bool loaded = true;
+    AsciiString seed = "seed-a", slot = "Tester", hash = "source-a";
+    std::vector<ArchipelagoSlotMap> maps;
+    bool isLoaded() const { return loaded; }
+    const AsciiString& getSeedId() const { return seed; }
+    const AsciiString& getSlotName() const { return slot; }
+    const AsciiString& getSlotDataHash() const { return hash; }
+    const ArchipelagoSlotMap* findMapByKey(const AsciiString& key) const {
+        for (const auto& map : maps) if (map.mapKey == key) return &map;
+        return NULL;
+    }
+};
+struct ArchipelagoState {
+    enum { GENERAL_USA_AIRFORCE, GENERAL_USA_LASER, GENERAL_USA_SUPERWEAPON, GENERAL_CHINA_TANK,
+           GENERAL_CHINA_INFANTRY, GENERAL_CHINA_NUKE, GENERAL_GLA_TOXIN, GENERAL_GLA_DEMOLITION, GENERAL_GLA_STEALTH };
+    bool m_slotDataReferencePresent = true, m_persistenceBlocked = false, m_persistenceDirty = false, m_slotDataLoadFailed = false, bossAllowed = false;
+    AsciiString m_progressSeedId = "seed-a", m_progressSlotName = "Tester";
+    AsciiString m_pendingChallengeMapKey, m_pendingChallengeSeed, m_pendingChallengeSlot, m_pendingChallengeSourceHash;
+    ArchipelagoSlotData m_slotData;
+    std::set<int> unlocked = {0, 3, 6};
+    std::set<std::string> completed;
+    const ArchipelagoSlotData* getMissionSelectionSlotData() const;
+    bool beginChallengeMissionSelection(const AsciiString& key);
+    bool hasPendingChallengeMissionSelection() const { return m_pendingChallengeMapKey.isNotEmpty(); }
+    const ArchipelagoSlotMap* getPendingChallengeMission() const;
+    void cancelChallengeMissionSelection();
+    bool canEnterChallengeMap(const AsciiString& path) const { return path != "GC_ChinaBoss" || bossAllowed; }
+    bool isGeneralUnlocked(int index) const { return unlocked.count(index) != 0; }
+    bool canEnterChallengeMapAsGeneral(const AsciiString& path,int index)const{return isGeneralUnlocked(index)&&canEnterChallengeMap(path);}
+};
+/* STATE_METHODS */
+ArchipelagoState state;
+ArchipelagoState* TheArchipelagoState = &state;
+struct Mission { AsciiString m_name, m_mapName; };
+struct Campaign {
+    using MissionList = std::list<Mission*>;
+    AsciiString m_name;
+    bool m_isChallengeCampaign = true;
+    MissionList m_missions;
+};
+struct CampaignManager {
+    using CampaignList = std::list<Campaign*>;
+    CampaignList m_campaignList;
+    Campaign* current = NULL;
+    Mission* mission = NULL;
+    int changes = 0, difficulty = 2;
+    const Campaign* findCampaign(const AsciiString& name) const;
+    void setCampaignAndMission(const AsciiString& campaign, const AsciiString& selected) {
+        ++changes; current = const_cast<Campaign*>(findCampaign(campaign)); mission = NULL;
+        if (current) for (Mission* m : current->m_missions) if (m->m_name == selected) mission = m;
+    }
+    Campaign* getCurrentCampaign() { return current; }
+    Mission* getCurrentMission() { return mission; }
+    AsciiString getCurrentMap() const { return mission ? mission->m_mapName : AsciiString(); }
+    int getGameDifficulty() const { return difficulty; }
+    void setGameDifficulty(int d) { difficulty = d; }
+    int getRankPoints() const { return 0; }
+};
+/* CAMPAIGN_LOOKUP */
+CampaignManager manager;
+CampaignManager* TheCampaignManager = &manager;
+struct GeneralPersona {
+    AsciiString player, campaign;
+    const AsciiString& getPlayerTemplateName() const { return player; }
+    const AsciiString& getCampaign() const { return campaign; }
+};
+struct ChallengeGenerals {
+    GeneralPersona personas[NUM_GENERALS];
+    int playerTemplate = -1, difficulty = -99;
+    const GeneralPersona* getChallengeGenerals() const { return personas; }
+    void setCurrentPlayerTemplateNum(int n) { playerTemplate = n; }
+    int getCurrentPlayerTemplateNum() const { return playerTemplate; }
+    void setCurrentDifficulty(int d) { difficulty = d; }
+    int getCurrentDifficulty() const { return difficulty; }
+};
+ChallengeGenerals generals;
+ChallengeGenerals* TheChallengeGenerals = &generals;
+struct PlayerTemplate { AsciiString name; const AsciiString& getDisplayName() const { return name; } };
+struct TemplateStore {
+    std::vector<PlayerTemplate> templates;
+    int getTemplateNumByName(const AsciiString& name) const {
+        for (int i = 0; i < static_cast<int>(templates.size()); ++i) if (templates[i].name == name) return i;
+        return -1;
+    }
+    int getPlayerTemplateCount() const { return static_cast<int>(templates.size()); }
+    const PlayerTemplate* getNthPlayerTemplate(int n) const { return n >= 0 && n < getPlayerTemplateCount() ? &templates[n] : NULL; }
+};
+TemplateStore store;
+TemplateStore* ThePlayerTemplateStore = &store;
+struct GameSlot {
+    bool occupied = false; int playerTemplate = -1;
+    void setState(int, const AsciiString&) { occupied = true; }
+    void setPlayerTemplate(int n) { playerTemplate = n; }
+    bool isOccupied() const { return occupied; }
+    int getPlayerTemplate() const { return playerTemplate; }
+};
+struct SkirmishGameInfo {
+    GameSlot slot; AsciiString map;
+    void setSlot(int, const GameSlot& s) { slot = s; }
+    const GameSlot* getConstSlot(int) const { return &slot; }
+    void setMap(const AsciiString& name) { map = name; }
+    AsciiString getMap() const { return map; }
+};
+SkirmishGameInfo info;
+SkirmishGameInfo* TheChallengeGameInfo = &info;
+struct GlobalData { AsciiString m_pendingFile; };
+GlobalData globals;
+GlobalData* TheWritableGlobalData = &globals;
+/* PICKER_HELPERS */
+int lastButtonIndex = -1, buttonSequenceStep = 0, legacyCalls = 0, randomCalls = 0;
+bool isAPMissionSelection = false, isAutoSelecting = false;
+int buttonGeneralPositionID[NUM_GENERALS] = {10, 11, 12};
+struct GameWindow {} checkbox;
+struct Windows { GameWindow* winGetWindowFromId(void*, int) { return &checkbox; } } windows;
+Windows* TheWindowManager = &windows;
+void GadgetCheckBoxSetChecked(GameWindow*, bool) {}
+struct Logic {
+    int clears = 0; bool score = true; std::function<void()> onClear;
+    bool isInGame() const { return true; }
+    void clearGameData(bool show) { ++clears; score = show; if (onClear) onClear(); }
+} logic;
+Logic* TheGameLogic = &logic;
+struct Script { int difficulty = -1; void setGlobalDifficulty(int d) { difficulty = d; } } script;
+Script* TheScriptEngine = &script;
+struct GameMessage {
+    enum { MSG_NEW_GAME = 1 };
+    std::vector<int> args;
+    void appendIntegerArgument(int n) { args.push_back(n); }
+};
+struct Stream { std::vector<GameMessage> messages; GameMessage* appendMessage(int) { messages.push_back({}); return &messages.back(); } } stream;
+Stream* TheMessageStream = &stream;
+void InitRandom(int) { ++randomCalls; }
+void setGeneralCampaign(int index) { ++legacyCalls; manager.current = manager.m_campaignList.front(); manager.mission = manager.current->m_missions.front(); }
+int play() {
+    /* PLAY_BODY */
+    return MSG_HANDLED;
+}
+struct ScreenState { bool buttonPushed = false; } s_screenStates[1];
+const int AP_SCREEN_MISSION_INTEL = 0;
+struct APMissionFixture { AsciiString id = "tank"; } selection;
+bool hasSelection = true;
+const APMissionFixture* selectedMissionFixture() { return hasSelection ? &selection : NULL; }
+int populations = 0;
+void populateMissionIntelScreen() { ++populations; }
+struct Shell { int pushes = 0, pops = 0; AsciiString path; void push(const char* p) { ++pushes; path = p; } void pop() { ++pops; } } shell;
+Shell* TheShell = &shell;
+int openPicker() { /* OPEN_PICKER */ return MSG_HANDLED; }
+void enterPicker() { /* PICKER_INTENT */ }
+int back() { /* BACK_BODY */ return MSG_HANDLED; }
+Mission first, target, boss, duplicate;
+Campaign toxin, tank, air;
+void setup() {
+    state = ArchipelagoState(); state.m_slotData.maps = {{"tank", "GC_TankGeneral"}, {"boss", "GC_ChinaBoss"}};
+    manager = CampaignManager(); generals = ChallengeGenerals(); info = SkirmishGameInfo(); globals = GlobalData();
+    logic = Logic(); script = Script(); stream = Stream(); shell = Shell();
+    TheArchipelagoState = &state; TheChallengeGenerals = &generals; TheChallengeGameInfo = &info; TheCampaignManager = &manager; ThePlayerTemplateStore = &store;
+    first = {"first", "Maps/GC_LaserGeneral/GC_LaserGeneral.map"}; target = {"tankmission", "Maps/GC_TankGeneral/GC_TankGeneral.map"}; boss = {"bossmission", "Maps/GC_ChinaBoss/GC_ChinaBoss.map"}; duplicate = target;
+    toxin = {"ToxinCampaign", true, {&first, &target, &boss}};
+    tank = {"TankCampaign", true, {&first, &boss}};
+    air = {"AirCampaign", true, {&first, &target, &boss}};
+    manager.m_campaignList = {&toxin, &tank, &air}; manager.current = &air; manager.mission = &first;
+    generals.personas[0] = {"FactionChinaTankGeneral", "TankCampaign"};
+    generals.personas[1] = {"FactionGLAToxinGeneral", "ToxinCampaign"};
+    generals.personas[2] = {"FactionAmericaAirForceGeneral", "AirCampaign"};
+    store.templates = {{"FactionAmericaAirForceGeneral"}, {"FactionChinaTankGeneral"}, {"FactionGLAToxinGeneral"}};
+    isAPMissionSelection = false; isAutoSelecting = false; lastButtonIndex = -1;
+    legacyCalls = randomCalls = populations = buttonSequenceStep = 0; s_screenStates[0] = ScreenState(); selection.id = "tank"; hasSelection = true;
+}
+int checks = 0;
+void check(bool ok, const char* text) { if (!ok) throw std::runtime_error(text); ++checks; }
+void begin() { check(state.beginChallengeMissionSelection("tank"), "setup request failed"); isAPMissionSelection = true; }
+void configured() { begin(); check(configureAPGeneralCampaign(1), "setup configuration failed"); info.setMap(manager.getCurrentMap()); globals.m_pendingFile = manager.getCurrentMap(); }
+int main() {
+    try {
+        setup(); check(!state.beginChallengeMissionSelection("laser") && !state.hasPendingChallengeMissionSelection(), "unselected mission staged");
+        state.m_persistenceDirty = true; check(!state.beginChallengeMissionSelection("tank"), "unsaved profile staged"); state.m_persistenceDirty = false;
+        begin(); check(state.getPendingChallengeMission()->mapKey == "tank", "wrong request identity");
+        state.m_slotData.hash = "new"; check(!state.getPendingChallengeMission() && state.hasPendingChallengeMissionSelection(), "stale request became retail");
+        begin(); state.m_slotData.seed = state.m_progressSeedId = "other"; check(!state.getPendingChallengeMission(), "new seed reused request");
+        setup(); begin(); state.m_slotData.slot = state.m_progressSlotName = "Other"; check(!state.getPendingChallengeMission(), "new slot reused request");
+        setup(); begin(); state.m_slotData.maps.clear(); check(!state.getPendingChallengeMission(), "removed selected map reused");
+        setup(); check(!state.beginChallengeMissionSelection("boss"), "Boss request bypassed admission"); state.bossAllowed = true;
+        check(state.beginChallengeMissionSelection("boss") && state.getPendingChallengeMission(), "admitted Boss request failed"); state.bossAllowed = false;
+        check(!state.getPendingChallengeMission() && state.completed.empty(), "revoked admission queued or granted victory");
+        setup(); const auto* original = manager.getCurrentMission();
+        check(manager.findCampaign("toxincampaign") == &toxin && manager.getCurrentMission() == original && manager.changes == 0, "read-only lookup mutated campaign");
+        check(!manager.findCampaign("missing"), "unknown campaign guessed"); manager.m_campaignList.push_back(&toxin);
+        check(!manager.findCampaign("ToxinCampaign"), "duplicate campaign guessed");
+        setup(); begin(); check(!findAPChallengeMission(0), "Tank self-match became retail first mission");
+        check(findAPChallengeMission(1) == &target && findAPChallengeMission(2) == &target, "real chosen general route not resolved");
+        state.unlocked.erase(6); check(!findAPChallengeMission(1), "locked general admitted");
+        check(!configureAPGeneralCampaign(1) && manager.changes == 0 && manager.getCurrentMission() == &first, "refused route changed campaign"); state.unlocked.insert(6);
+        toxin.m_isChallengeCampaign = false; check(!findAPChallengeMission(1), "ordinary campaign used"); toxin.m_isChallengeCampaign = true;
+        toxin.m_missions.push_back(&duplicate); check(!findAPChallengeMission(1), "ambiguous mission guessed"); toxin.m_missions.pop_back();
+        target.m_name.clear(); check(!findAPChallengeMission(1), "unnamed mission admitted"); target.m_name = "tankmission";
+        generals.personas[1].player = "unknown"; check(!findAPChallengeMission(1), "unknown general/template admitted"); generals.personas[1].player = "FactionGLAToxinGeneral";
+        store.templates.pop_back(); check(!findAPChallengeMission(1), "missing player template admitted"); store.templates.push_back({"FactionGLAToxinGeneral"});
+        check(!findAPChallengeMission(-1) && !findAPChallengeMission(NUM_GENERALS), "absent player choice guessed");
+        check(configureAPGeneralCampaign(1) && manager.getCurrentMission() == &target && manager.current == &toxin && generals.playerTemplate == 2 && info.slot.playerTemplate == 2, "chosen general or exact mission replaced");
+        info.setMap(target.m_mapName); globals.m_pendingFile = target.m_mapName;
+        check(validateAPChallengeStart(1), "complete chosen route refused");
+        info.slot.playerTemplate = 0; check(!validateAPChallengeStart(1), "different actual slot accepted"); info.slot.playerTemplate = 2;
+        globals.m_pendingFile = first.m_mapName; check(!validateAPChallengeStart(1), "different pending map accepted"); globals.m_pendingFile = target.m_mapName;
+        manager.mission = &first; check(!validateAPChallengeStart(1), "retail first mission accepted"); manager.mission = &target;
+        generals.playerTemplate = 0; check(!validateAPChallengeStart(1), "stale singleton general accepted"); generals.playerTemplate = 2;
+        setup(); state.m_persistenceBlocked = true; openPicker(); check(shell.pushes == 0 && stream.messages.empty() && !state.hasPendingChallengeMissionSelection(), "rejected profile opened picker");
+        setup(); openPicker(); check(shell.path == "Menus/ChallengeMenu.wnd" && shell.pushes == 1 && generals.difficulty == manager.difficulty && generals.playerTemplate == -1 && stream.messages.empty(), "picker invented choice, difficulty or game");
+        lastButtonIndex = 2; enterPicker(); check(isAPMissionSelection && lastButtonIndex == -1, "picker retained old choice");
+        lastButtonIndex = 1; play(); check(stream.messages.size() == 1 && stream.messages[0].args == std::vector<int>({GAME_SINGLE_PLAYER, 2, 0, LOGICFRAMES_PER_SECOND}), "ordinary game message wrong");
+        check(manager.getCurrentMission() == &target && generals.playerTemplate == 2 && info.slot.playerTemplate == 2 && globals.m_pendingFile == target.m_mapName, "chosen AP launch identity lost");
+        check(logic.clears == 1 && !logic.score && legacyCalls == 0 && state.completed.empty(), "AP launch granted victory or used retail fallback");
+        check(!state.hasPendingChallengeMissionSelection() && !isAPMissionSelection && lastButtonIndex == -1, "request not consumed"); play();
+        check(stream.messages.size() == 1, "duplicate Play queued another game");
+        setup(); begin(); lastButtonIndex = 1; logic.onClear = [] { state.m_persistenceDirty = true; }; play();
+        check(stream.messages.empty() && legacyCalls == 0 && isAPMissionSelection, "post-reset invalid profile launched or fell back");
+        setup(); begin(); lastButtonIndex = 1; logic.onClear = [] { state.cancelChallengeMissionSelection(); }; play();
+        check(stream.messages.empty() && legacyCalls == 0 && isAPMissionSelection, "reset-cleared request became retail");
+        setup(); begin(); lastButtonIndex = 1; logic.onClear = [] { info.slot.playerTemplate = 0; }; play();
+        check(stream.messages.empty(), "post-reset different player slot launched");
+        setup(); begin(); lastButtonIndex = 1; state.unlocked.erase(6); play(); check(stream.messages.empty() && logic.clears == 0, "locked chosen general queued");
+        setup(); begin(); state.cancelChallengeMissionSelection(); lastButtonIndex = 1; play(); check(stream.messages.empty() && legacyCalls == 0, "wiped AP request became retail");
+        setup(); begin(); back(); check(!state.hasPendingChallengeMissionSelection() && !isAPMissionSelection && shell.pops == 1 && stream.messages.empty(), "Back did not cancel cleanly");
+        setup(); generals.difficulty = 2; lastButtonIndex = 0; play(); check(legacyCalls == 1 && stream.messages.size() == 1 && logic.score, "ordinary retail branch changed");
+        std::cout << "PASS " << checks << " chosen-general handoff assertions\n";
+    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$Rebuild,
     [string]$Preset = "win32-vcpkg-debug",
@@ -132,11 +132,22 @@ function Resolve-ReferenceRuntimeDirectory {
         return [System.IO.Path]::GetFullPath($RequestedPath)
     }
 
-    $workspaceRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot "..\..\.."))
-    $candidate = Join-Path $workspaceRoot "build\win32-vcpkg-debug\GeneralsMD\Debug"
-    if ((Test-Path -LiteralPath (Join-Path $candidate "generalszh.exe")) -or
-        (Test-Path -LiteralPath (Join-Path $candidate "INIZH.big"))) {
-        return $candidate
+    if ($env:GENERALS_REFERENCE_RUNTIME_DIR) {
+        return [System.IO.Path]::GetFullPath($env:GENERALS_REFERENCE_RUNTIME_DIR)
+    }
+
+    $candidates = @(
+        (Join-Path $RepoRoot "build\win32-vcpkg-debug\GeneralsMD\Debug")
+    )
+    if ($RepoRoot -match '[\\/]\.codex[\\/]worktrees[\\/][^\\/]+[\\/]') {
+        $candidates += (Join-Path ([System.IO.Path]::GetFullPath((Join-Path $RepoRoot "..\..\.."))) "build\win32-vcpkg-debug\GeneralsMD\Debug")
+    }
+
+    foreach ($candidate in $candidates) {
+        if ((Test-Path -LiteralPath (Join-Path $candidate "generalszh.exe")) -or
+            (Test-Path -LiteralPath (Join-Path $candidate "INIZH.big"))) {
+            return $candidate
+        }
     }
 
     return ""
@@ -298,13 +309,13 @@ function Assert-DebugRuntimeLayout {
         "Data\Movies",
         "Data\Scripts",
         "Data\WaterPlane",
-        "MappedImages",
         "MSS",
         "ZH_Generals"
     )
 
     $requiredFiles = @(
         "generalszh.exe",
+        "zlib1.dll",
         "BINKW32.DLL",
         "mss32.dll",
         "DebugWindow.dll",
@@ -401,7 +412,8 @@ function Mirror-ReferenceRuntimeTree {
         [Parameter(Mandatory = $true)][string]$TargetRuntimeDir
     )
 
-    & robocopy $SourceRuntimeDir $TargetRuntimeDir /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD UserData UserDataProbe
+    # Additive directory copy (/E) rather than destructive /MIR so target-local artifacts are never purged.
+    & robocopy $SourceRuntimeDir $TargetRuntimeDir /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD UserData UserDataProbe
     $code = $LASTEXITCODE
     if ($code -gt 7) {
         throw "robocopy failed with exit code $code"
@@ -471,9 +483,11 @@ function Sync-ReferenceRuntimeAssets {
         return
     }
 
-    # Validate that the reference directory has game assets (big files, MappedImages, etc.)
+    # Validate that the reference directory has game assets. Some Steam/TUC
+    # installs do not ship a loose top-level MappedImages directory, so do not
+    # require it for launch prep.
     # but don't require generalszh.exe — the exe comes from the build, not the reference.
-    $requiredAssetEntries = @("Data", "MappedImages", "INIZH.big")
+    $requiredAssetEntries = @("Data", "INIZH.big")
     $missingAssets = New-Object System.Collections.Generic.List[string]
     foreach ($entry in $requiredAssetEntries) {
         $entryPath = Join-Path $sourceFull $entry
@@ -489,7 +503,7 @@ function Sync-ReferenceRuntimeAssets {
     $currentExecutableBackup = $null
     try {
         if (-not $SyncExecutable) {
-            $currentExecutableBackup = Backup-RuntimeFiles -RuntimeDir $targetFull -RelativePaths @("generalszh.exe", "generalszh.pdb", "Game.dat")
+            $currentExecutableBackup = Backup-RuntimeFiles -RuntimeDir $targetFull -RelativePaths @("generalszh.exe", "generalszh.pdb", "Game.dat", "zlib1.dll")
         }
 
         Mirror-ReferenceRuntimeTree -SourceRuntimeDir $sourceFull -TargetRuntimeDir $targetFull
@@ -531,7 +545,14 @@ function Assert-ReferenceExecutableSync {
 }
 
 $repoRoot = Get-RepoRoot
-$buildDir = Join-Path $repoRoot ("build\" + $Preset)
+if ($Preset -notmatch '^[A-Za-z0-9._-]+$') {
+    throw "Invalid CMake preset name '$Preset'. Allowed characters: A-Z, a-z, 0-9, '.', '_', '-'."
+}
+$buildRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "build"))
+$buildDir = [System.IO.Path]::GetFullPath((Join-Path $buildRoot $Preset))
+if (-not $buildDir.StartsWith($buildRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Resolved build directory '$buildDir' escapes '$buildRoot'."
+}
 $referenceRuntimeDir = Resolve-ReferenceRuntimeDirectory -RepoRoot $repoRoot -RequestedPath $ReferenceRuntimeDir
 $runtimeProfilesManifest = Load-RuntimeProfilesManifest -RepoRoot $repoRoot
 $runtimeProfileConfig = Resolve-RuntimeProfileConfig -RepoRoot $repoRoot -ProfileName $RuntimeProfile -Manifest $runtimeProfilesManifest
@@ -558,7 +579,7 @@ Clear-ArchipelagoRuntimeOverlayTargets -RuntimeDir $runtimeDir
 Apply-RuntimeProfileFiles -RuntimeDir $runtimeDir -ProfileRoots $runtimeProfileConfig.Roots
 $generatedProtectionIni = Join-Path $buildDir "Data\INI\ArchipelagoChallengeUnitProtection.ini"
 $runtimeProtectionIni = Join-Path $runtimeDir "Data\INI\ArchipelagoChallengeUnitProtection.ini"
-if (Test-Path -LiteralPath $generatedProtectionIni -PathType Leaf) {
+if ((-not (Test-Path -LiteralPath $runtimeProtectionIni -PathType Leaf)) -and (Test-Path -LiteralPath $generatedProtectionIni -PathType Leaf)) {
     $runtimeProtectionDir = Split-Path -Path $runtimeProtectionIni -Parent
     New-Item -ItemType Directory -Force -Path $runtimeProtectionDir | Out-Null
     Copy-Item -LiteralPath $generatedProtectionIni -Destination $runtimeProtectionIni -Force
@@ -598,6 +619,15 @@ if ($anyGranularityOverride) {
         "--upgrade-granularity", $UpgradeGranularity
     )
     Invoke-External -FilePath $pythonExe -Arguments $pythonArgs -WorkingDirectory $repoRoot
+    $validateIniScript = Join-Path $repoRoot "scripts\archipelago_validate_ini.py"
+    if (Test-Path -LiteralPath $validateIniScript -PathType Leaf) {
+        $validateArgs = @()
+        if ($pythonCommand.Length -gt 1) {
+            $validateArgs += $pythonCommand[1..($pythonCommand.Length - 1)]
+        }
+        $validateArgs += @($validateIniScript, "--ini", $runtimeArchipelagoIni)
+        Invoke-External -FilePath $pythonExe -Arguments $validateArgs -WorkingDirectory $repoRoot
+    }
     Write-Host ("Regenerated Archipelago.ini with granularity: units={0}, buildings={1}, upgrades={2}" -f $UnitGranularity, $BuildingGranularity, $UpgradeGranularity)
 }
 Assert-DebugRuntimeLayout -RuntimeDir $runtimeDir

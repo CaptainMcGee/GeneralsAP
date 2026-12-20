@@ -241,6 +241,9 @@ set(GAMEENGINE_SRC
     Include/GameLogic/AITNGuard.h
     Include/GameLogic/Armor.h
     Include/GameLogic/ArmorSet.h
+    Include/GameLogic/ArchipelagoSlotData.h
+    Include/GameLogic/ArchipelagoJson.h
+    Include/GameLogic/ArchipelagoProgress.h
     Include/GameLogic/ArchipelagoState.h
     Include/GameLogic/CaveSystem.h
     Include/GameLogic/CrateSystem.h
@@ -745,6 +748,7 @@ set(GAMEENGINE_SRC
     Source/GameClient/GUI/GUICallbacks/InGamePopupMessage.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/ChallengeMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/ArchipelagoShell.cpp
+    Source/GameClient/GUI/GUICallbacks/Menus/APLogicMapView.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/CreditsMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/DifficultySelect.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/DisconnectWindow.cpp
@@ -1078,6 +1082,9 @@ set(GAMEENGINE_SRC
     Source/GameLogic/Object/Upgrade/WeaponSetUpgrade.cpp
     Source/GameLogic/Object/Weapon.cpp
     Source/GameLogic/Object/WeaponSet.cpp
+    Source/GameLogic/ArchipelagoSlotData.cpp
+    Source/GameLogic/APCombatBehavior.cpp
+    Source/GameLogic/APCampSetup.cpp
     Source/GameLogic/ArchipelagoState.cpp
     Source/GameLogic/UnlockRegistry.cpp
     Source/GameLogic/UnlockableCheckSpawner.cpp
@@ -1160,6 +1167,20 @@ endif()
 
 
 add_library(z_gameengine STATIC)
+
+set(RTS_AP_FOUNDRY_CONTRACT_ROOT "" CACHE PATH "Isolated generated Foundry candidate contract root")
+if(RTS_AP_FOUNDRY_CONTRACT_ROOT)
+    set(_foundry_include "${RTS_AP_FOUNDRY_CONTRACT_ROOT}/GeneralsMD/Code/GameEngine/Include")
+    if(NOT EXISTS "${_foundry_include}/GameLogic/FoundryCombatProfile.h")
+        message(FATAL_ERROR "Candidate Foundry combat profile header is missing")
+    endif()
+    target_include_directories(z_gameengine BEFORE PUBLIC "${_foundry_include}")
+endif()
+
+option(RTS_AP_SYNTHETIC_CONNECTION_ACCEPTANCE "Enable isolated synthetic-only AP input acceptance (never release)" OFF)
+if(RTS_AP_SYNTHETIC_CONNECTION_ACCEPTANCE)
+    target_compile_definitions(z_gameengine PRIVATE GENERALS_AP_SYNTHETIC_CONNECTION_ACCEPTANCE=1)
+endif()
 
 target_sources(z_gameengine PRIVATE ${GAMEENGINE_SRC})
 

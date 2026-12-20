@@ -1,0 +1,108 @@
+// Actual preparation/continuation/cleanup/snapshot functions with inert services.
+#include "GameLogic/APUnitSupport.h"
+#include <cstring>
+#include <iostream>
+#include <list>
+#include <vector>
+using Bool=bool;using Int=int;using Real=float;using UnsignedInt=unsigned;using ObjectID=unsigned;using XferVersion=unsigned char;
+constexpr bool TRUE=true,FALSE=false;
+enum{XFER_LOAD,XFER_SAVE,SC_INVALID_DATA=73,MAX_PLAYER_COUNT=16};
+enum{SPECIAL_INFANTRY_CAPTURE_BUILDING,SPECIAL_BLACKLOTUS_CAPTURE_BUILDING,SPECIAL_MISSILE_DEFENDER_LASER_GUIDED_MISSILES,
+    SPECIAL_HACKER_DISABLE_BUILDING,SPECIAL_BLACKLOTUS_DISABLE_VEHICLE_HACK,SPECIAL_BLACKLOTUS_STEAL_CASH_HACK,
+    SPECIAL_TANKHUNTER_TNT_ATTACK,SPECIAL_TIMED_CHARGES,SPECIAL_BOOBY_TRAP,SPECIAL_REMOTE_CHARGES,SPECIAL_DISGUISE_AS_VEHICLE,SPECIAL_HELIX_NAPALM_BOMB};
+enum{ALLIES=1,ENEMIES=2,CMD_FROM_AI,MODELCONDITION_UNPACKING,MODELCONDITION_RAISING_FLAG,MODELCONDITION_FIRING_A,
+    EVA_BuildingBeingStolen,OBJECT_STATUS_IS_USING_ABILITY};
+using Relationship=int;
+using PackingState=int;
+#define MAKE_MODELCONDITION_MASK(x) (x)
+#define MAKE_OBJECT_STATUS_MASK(x) (x)
+#define MAX(a,b) ((a)>(b)?(a):(b))
+constexpr float SPECIAL_ABILITY_HUGE_DISTANCE=100000;
+struct Coord3D{float x=0,y=0,z=0;};
+struct Xfer{
+    int mode;std::vector<unsigned char> bytes;size_t at=0;
+    int getXferMode()const{return mode;}
+    void xferUser(void* p,size_t n){if(mode==XFER_LOAD){if(at>bytes.size()||n>bytes.size()-at)throw SC_INVALID_DATA;std::memcpy(p,bytes.data()+at,n);at+=n;}
+        else{auto* start=(unsigned char*)p;bytes.insert(bytes.end(),start,start+n);}}
+    void xferVersion(XferVersion* v,XferVersion max){xferUser(v,1);if(*v>max)throw SC_INVALID_DATA;}
+    void xferUnsignedInt(unsigned* p){xferUser(p,sizeof(*p));}void xferInt(int* p){xferUser(p,sizeof(*p));}
+    void xferBool(bool* p){xferUser(p,sizeof(*p));}void xferReal(float* p){xferUser(p,sizeof(*p));}
+    void xferObjectID(ObjectID* p){xferUnsignedInt(p);}void xferCoord3D(Coord3D* p){xferUser(p,sizeof(*p));}
+    void xferSTLObjectIDList(std::list<ObjectID>* p){unsigned n=(unsigned)p->size();xferUnsignedInt(&n);if(n>1024)throw SC_INVALID_DATA;
+        if(mode==XFER_LOAD){p->clear();while(n--){unsigned id=0;xferUnsignedInt(&id);p->push_back(id);}}else for(auto id:*p)xferUnsignedInt(&id);}
+};
+struct UpdateModule{void xfer(Xfer*){}};
+struct RGBColor{void setFromInt(int){}};
+struct Drawable{unsigned animation=0;void setAnimationCompletionTime(unsigned n){animation=n;}
+    void saturateRGB(RGBColor,float){}void flashAsSelected(RGBColor*){}};
+struct AudioEventRTS{int handle=0;void setObjectID(unsigned){}void setPlayingHandle(int n){handle=n;}int getPlayingHandle(){return handle;}};
+struct Audio{struct Misc{AudioEventRTS m_defectorTimerTickSound;}misc;int events=0;
+    int addAudioEvent(AudioEventRTS*){return ++events;}void removeAudioEvent(int){}Misc* getMiscAudio(){return &misc;}}audio,*TheAudio=&audio;
+struct Eva{void setShouldPlay(int){}}eva,*TheEva=&eva;
+struct Radar{template<class T>void tryInfiltrationEvent(T*){}}radar,*TheRadar=&radar;
+struct Global{float m_selectionFlashSaturationFactor=1;}global,*TheGlobalData=&global;
+struct Player{int index=1;int getPlayerIndex()const{return index;}}local,enemy{2};
+struct AI{void aiIdle(int){}}ai;
+struct Object{Player* owner=&local;int team=1;unsigned id=2;Drawable draw;bool dead=false;
+    Player* getControllingPlayer(){return owner;}int getTeam(){return team;}bool checkAndDetonateBoobyTrap(Object*){return false;}
+    bool isEffectivelyDead(){return dead;}bool isLocallyViewed(){return false;}int getIndicatorColor(){return 0;}
+    Relationship getRelationship(Object* target){return team==target->team?ALLIES:ENEMIES;}
+    Drawable* getDrawable(){return &draw;}void clearAndSetModelConditionFlags(int,int){}AI* getAI(){return &ai;}
+    void setStatus(int){}void clearStatus(int){}unsigned getID(){return id;}
+}actor,target{&enemy,2,1};
+struct Logic{Object* findObjectByID(unsigned id){return id==1?&target:nullptr;}}logic,*TheGameLogic=&logic;
+struct SpecialPowerTemplate{int type=SPECIAL_INFANTRY_CAPTURE_BUILDING;int getSpecialPowerType()const{return type;}}power;
+struct Data{SpecialPowerTemplate* m_specialPowerTemplate=&power;unsigned m_preparationFrames=100,m_persistentPrepFrames=0;
+    float m_abilityAbortRange=100;bool m_doCaptureFX=true;AudioEventRTS m_prepSoundLoop;}data;
+using SpecialAbilityUpdateModuleData=Data;
+struct SpecialPowerModuleInterface{int triggered=0,recharged=0;void markSpecialPowerTriggered(void*){++triggered;}void startPowerRecharge(){++recharged;}}spm;
+struct State{int percent=20;bool ready=true;
+    unsigned getCapturePreparationFrames(Object* o,int type,unsigned frames){return ready&&o->owner==&local&&type==SPECIAL_INFANTRY_CAPTURE_BUILDING?APUnitSupport::captureFrames(frames,percent):frames;}
+}state,*TheArchipelagoState=&state;
+struct SpecialAbilityUpdate:UpdateModule{
+    unsigned m_prepFrames=0,m_apCapturePreparationFrames=0,m_animFrames=0,m_targetID=1,m_specialObjectEntries=0;
+    int m_apCapturePlayerIndex=-1,m_locationCount=0;std::list<unsigned> m_specialObjectIDList;
+    Coord3D m_targetPos;int m_packingState=0;bool m_active=true,m_noTargetCommand=false,m_facingInitiated=false,
+        m_facingComplete=false,m_withinStartAbilityRange=false,m_doDisableFXParticles=false,range=true;
+    float m_captureFlashPhase=0;AudioEventRTS m_prepSoundLoop;Object* object=&actor;
+    const Data* getSpecialAbilityUpdateModuleData()const{return &data;}Object* getObject(){return object;}
+    Object* createSpecialObject(){return nullptr;}bool initLaser(Object*,Object*){return true;}
+    SpecialPowerModuleInterface* getMySPM(){return &spm;}bool isWithinAbilityAbortRange(){return range;}
+    void killSpecialObjects(){m_specialObjectIDList.clear();}int calcSleepTime(){return 0;}
+    void onExit(bool){m_active=false;endPreparation();}
+    void startPreparation();bool continuePreparation();void endPreparation();void xfer(Xfer*);void xferLegacy(Xfer*);
+    int checkOwner(){/* OWNER_CHECK */return 0;}
+};
+/* START */
+/* CONTINUE */
+/* END */
+/* XFER */
+/* LEGACY_XFER */
+#define CHECK(v) do{if(!(v)){std::cerr<<"Capture check failed at "<<__LINE__<<"\n";return 1;}}while(0)
+int main(){try{
+    SpecialAbilityUpdate ability;ability.startPreparation();
+    CHECK(ability.m_prepFrames==80&&ability.m_apCapturePreparationFrames==80&&ability.m_apCapturePlayerIndex==1&&actor.draw.animation==80);
+    ability.m_prepFrames=47;ability.m_captureFlashPhase=.125f;
+    Xfer writer{XFER_SAVE};ability.xfer(&writer);
+    SpecialAbilityUpdate restored;Xfer reader{XFER_LOAD,writer.bytes};restored.xfer(&reader);
+    CHECK(reader.at==reader.bytes.size()&&restored.m_prepFrames==47&&restored.m_apCapturePreparationFrames==80&&restored.m_captureFlashPhase==.125f);
+    state.percent=25;state.ready=false;float before=restored.m_captureFlashPhase;
+    CHECK(restored.continuePreparation());CHECK(std::abs(restored.m_captureFlashPhase-(before+(1.0f-47.0f/80)/3))<.00001f);
+    CHECK(restored.m_prepFrames==47&&restored.m_apCapturePreparationFrames==80); // Existing interval is never reapplied.
+    restored.range=false;CHECK(!restored.continuePreparation());restored.onExit(false);CHECK(restored.m_apCapturePreparationFrames==0&&restored.m_apCapturePlayerIndex==-1);
+    state.ready=true;state.percent=20;SpecialAbilityUpdate changed;changed.startPreparation();changed.m_prepFrames=1;
+    actor.owner=&enemy;changed.checkOwner();CHECK(!changed.m_active&&changed.m_apCapturePreparationFrames==0);actor.owner=&local;
+    for(int type:{SPECIAL_MISSILE_DEFENDER_LASER_GUIDED_MISSILES,SPECIAL_BLACKLOTUS_CAPTURE_BUILDING}){
+        power.type=type;SpecialAbilityUpdate other;other.startPreparation();CHECK(other.m_prepFrames==100&&other.m_apCapturePreparationFrames==0);
+    }
+    power.type=SPECIAL_INFANTRY_CAPTURE_BUILDING;actor.owner=&enemy;SpecialAbilityUpdate other;other.startPreparation();CHECK(other.m_prepFrames==100&&other.m_apCapturePreparationFrames==0);actor.owner=&local;
+    SpecialAbilityUpdate legacy;legacy.m_prepFrames=63;Xfer legacyWriter{XFER_SAVE};legacy.xferLegacy(&legacyWriter);
+    SpecialAbilityUpdate old;Xfer oldReader{XFER_LOAD,legacyWriter.bytes};old.xfer(&oldReader);CHECK(old.m_prepFrames==63&&old.m_apCapturePreparationFrames==0&&old.m_apCapturePlayerIndex==-1);
+    auto corrupt=writer.bytes;corrupt.pop_back();bool rejected=false;try{Xfer bad{XFER_LOAD,corrupt};SpecialAbilityUpdate invalid;invalid.xfer(&bad);}catch(...){rejected=true;}CHECK(rejected);
+    corrupt=writer.bytes;int badOwner=99;std::memcpy(corrupt.data()+corrupt.size()-sizeof(int),&badOwner,sizeof(int));rejected=false;
+    try{Xfer bad{XFER_LOAD,corrupt};SpecialAbilityUpdate invalid;invalid.xfer(&bad);}catch(...){rejected=true;}CHECK(rejected);
+    power.type=SPECIAL_BLACKLOTUS_CAPTURE_BUILDING;rejected=false;try{Xfer bad{XFER_LOAD,writer.bytes};SpecialAbilityUpdate invalid;invalid.xfer(&bad);}catch(...){rejected=true;}CHECK(rejected);
+    data.m_specialPowerTemplate=nullptr;rejected=false;try{Xfer bad{XFER_LOAD,writer.bytes};SpecialAbilityUpdate invalid;invalid.xfer(&bad);}catch(...){rejected=true;}CHECK(rejected);data.m_specialPowerTemplate=&power;
+    power.type=SPECIAL_INFANTRY_CAPTURE_BUILDING;data.m_preparationFrames=1;SpecialAbilityUpdate shortOne;shortOne.startPreparation();CHECK(shortOne.m_prepFrames==1&&shortOne.m_apCapturePreparationFrames==0);
+    std::cout<<"Actual capture start/animation/continuation/ownership/cleanup and version 1/2 snapshot paths passed with inert services.\n";return 0;
+}catch(...){std::cerr<<"Capture fixture exception\n";return 2;}}

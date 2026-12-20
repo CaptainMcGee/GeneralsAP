@@ -19,16 +19,18 @@
 #include "PreRTS.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cmath>
+#include <ctype.h>
 #include <fstream>
-#include <sstream>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "Common/Dict.h"
 #include "Common/FileSystem.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/GameMemory.h"
+#include "Common/GameState.h"
 #include "Common/Player.h"
 #include "Common/RandomValue.h"
 #include "Common/PlayerList.h"
@@ -38,9 +40,11 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
+#include "Common/Xfer.h"
 
 #include "GameClient/CampaignManager.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/APLogicMapView.h"
 
 #include "Common/Radar.h"
 
@@ -56,6 +60,11 @@
 #include "GameLogic/UnlockRegistry.h"
 #include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/ArchipelagoSlotData.h"
+#include "GameLogic/APCombatBehavior.h"
+#include "GameLogic/APCampSetup.h"
+#include "GameLogic/APCampProfile.h"
+#include "GameLogic/APMapNames.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/ExperienceTracker.h"
@@ -72,6 +81,12 @@ UnlockableCheckSpawner* TheUnlockableCheckSpawner = nullptr;
 // still provoke a reaction without letting the unit wander indefinitely.
 static const Real kSpawnedUnitThreatResponseVisionRange = 500.0f;
 static const UnsignedInt kSpawnedUnitThreatResponseFrames = (UnsignedInt)( LOGICFRAMES_PER_SECOND / 2 );
+static UnsignedInt getSpawnedUnitThreatResponseFrames(const Object* obj)
+{
+	return TheAPCombatBehavior->isCampUnit(obj)
+		? APCombatPolicy::assistanceFrames(true, TheAI ? TheAI->getAiData()->m_guardEnemyScanRate : 0u)
+		: kSpawnedUnitThreatResponseFrames;
+}
 static const Real kSpawnedInfernoCannonFriendlySafetyRadius = 90.0f;
 static const Real kSpawnedNukeCannonFriendlySafetyRadius = 150.0f;
 static const Real kSpawnedUnitBaseSpeedScalar = 1.5f;
@@ -104,6 +119,65 @@ static const UnsignedInt kSpawnedUnitRetaliationThrottleFrames = LOGICFRAMES_PER
 static const UnsignedInt kSpawnedUnitPostRetreatCooldownFrames = LOGICFRAMES_PER_SECOND * 5;  // After retreat, ignore cluster retaliation targets for 5 seconds to prevent loops
 static const Real kSpawnedUnitBaseVisionRange = 250.0f;  // Base detection range for non-artillery spawned units
 
+static Bool hasRuntimeSmokeSpawnedDumpRequest( void )
+{
+	if ( TheArchipelagoState == NULL )
+		return FALSE;
+
+	AsciiString bridgeDirectory = TheArchipelagoState->getBridgeDirectoryPath();
+	if ( bridgeDirectory.isEmpty() )
+		return FALSE;
+
+	AsciiString flagPath = bridgeDirectory;
+	flagPath.concat( "Enable-Runtime-Smoke.flag" );
+	std::ifstream flagFile( flagPath.str() );
+	if ( !flagFile.is_open() )
+		return FALSE;
+	flagFile.close();
+
+	AsciiString dumpPath = bridgeDirectory;
+	dumpPath.concat( "Runtime-Smoke-DumpSpawned.flag" );
+	std::ifstream dumpFile( dumpPath.str() );
+	if ( !dumpFile.is_open() )
+		return FALSE;
+
+	return TRUE;
+}
+
+static Bool readNextLineFromContent( const std::string& content, size_t& pos, std::string& line )
+{
+	if ( pos >= content.size() )
+		return FALSE;
+
+	size_t lineEnd = content.find( '\n', pos );
+	if ( lineEnd == std::string::npos )
+	{
+		line = content.substr( pos );
+		pos = content.size();
+	}
+	else
+	{
+		line = content.substr( pos, lineEnd - pos );
+		pos = lineEnd + 1;
+	}
+
+	if ( !line.empty() && line[line.size() - 1] == '\r' )
+		line.erase( line.size() - 1 );
+	return TRUE;
+}
+
+static std::string readTextFile( std::ifstream& file )
+{
+	std::string content;
+	char buffer[4096];
+	while ( file.read( buffer, sizeof( buffer ) ) )
+		content.append( buffer, static_cast<size_t>( file.gcount() ) );
+	size_t remaining = static_cast<size_t>( file.gcount() );
+	if ( remaining > 0 )
+		content.append( buffer, remaining );
+	return content;
+}
+
 static AsciiString buildSpawnedClusterTeamName( const AsciiString& clusterId )
 {
 	AsciiString teamName( "ArchipelagoCluster_" );
@@ -112,7 +186,7 @@ static AsciiString buildSpawnedClusterTeamName( const AsciiString& clusterId )
 	{
 		char buffer[2] = { '\0', '\0' };
 		const unsigned char ch = (unsigned char)*cursor++;
-		if ( std::isalnum( ch ) || ch == '_' )
+		if ( isalnum( ch ) || ch == '_' )
 			buffer[0] = (char)ch;
 		else
 			buffer[0] = '_';
@@ -137,24 +211,7 @@ static void appendUniqueAsciiStrings( std::vector<AsciiString>& out, const std::
 
 static AsciiString getMapLeafName( const AsciiString& mapName )
 {
-	AsciiString leafName = mapName;
-	const char* lastBack = strrchr( mapName.str(), '\\' );
-	const char* lastFwd = strrchr( mapName.str(), '/' );
-	const char* lastSep = lastBack;
-	if ( !lastSep || ( lastFwd && lastFwd > lastSep ) )
-		lastSep = lastFwd;
-	if ( lastSep && lastSep[1] )
-		leafName = lastSep + 1;
-
-	Int len = leafName.getLength();
-	if ( len > 4 && strcmp( leafName.str() + len - 4, ".map" ) == 0 )
-	{
-		char buf[256];
-		strncpy( buf, leafName.str(), (size_t)( len - 4 ) );
-		buf[len - 4] = '\0';
-		leafName = buf;
-	}
-	return leafName;
+	return AsciiString( APMapNames::leafFromPath( mapName.str() ).c_str() );
 }
 
 static void writeEscapedJsonString( std::ofstream& file, const char* text )
@@ -209,6 +266,7 @@ UnlockableCheckSpawner::UnlockableCheckSpawner()
 	, m_pendingTraceActive( FALSE )
 	, m_spawnerCommandInProgress( FALSE )
 	, m_repeatLocalRewardsForCompletedChecks( FALSE )
+	, m_currentMapUsesSlotData( FALSE )
 	, m_hasCurrentMapConfig( FALSE )
 	, m_currentMapRerollCount( 0u )
 	, m_hasPendingReroll( FALSE )
@@ -294,9 +352,9 @@ Bool UnlockableCheckSpawner::loadConfigFromContent( const std::string& content )
 	currentConfig.defendRadius = 300.0f;
 	currentConfig.maxChaseRadius = 500.0f;
 
-	std::istringstream ss( content );
 	std::string line;
-	while ( std::getline( ss, line ) )
+	size_t linePos = 0;
+	while ( readNextLineFromContent( content, linePos, line ) )
 	{
 		size_t hashPos = line.find( '#' );
 		if ( hashPos != std::string::npos )
@@ -450,7 +508,7 @@ void UnlockableCheckSpawner::loadConfig()
 		std::ifstream file( userIni.str() );
 		if ( file.is_open() )
 		{
-			std::string content( (std::istreambuf_iterator<char>( file )), std::istreambuf_iterator<char>() );
+			std::string content = readTextFile( file );
 			file.close();
 			if ( !content.empty() && loadConfigFromContent( content ) )
 			{
@@ -477,7 +535,7 @@ void UnlockableCheckSpawner::loadConfig()
 		std::ifstream file( kCandidates[i] );
 		if ( file.is_open() )
 		{
-			std::string content( (std::istreambuf_iterator<char>( file )), std::istreambuf_iterator<char>() );
+			std::string content = readTextFile( file );
 			file.close();
 			if ( !content.empty() && loadConfigFromContent( content ) )
 			{
@@ -489,6 +547,71 @@ void UnlockableCheckSpawner::loadConfig()
 	}
 
 	DEBUG_LOG( ( "UnlockableCheckSpawner: UnlockableChecksDemo.ini not found" ) );
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::buildSlotDataConfigForMap( const AsciiString& mapLeafName, MapConfig& outConfig ) const
+{
+	if ( TheArchipelagoState == NULL || !TheArchipelagoState->hasVerifiedSlotData() )
+		return FALSE;
+
+	const ArchipelagoSlotData* slotData = TheArchipelagoState->getSlotData();
+	const ArchipelagoSlotMap* slotMap = slotData != NULL ? slotData->findMapByLeafName( mapLeafName ) : NULL;
+	if ( slotMap == NULL )
+		return FALSE;
+	if (slotData->isFoundry() && (!TheAPCampSetup->configure(*slotMap)
+		|| !const_cast<UnlockableCheckSpawner*>(this)->loadFoundryProtection()))
+	{
+		DEBUG_LOG(("[UnlockableCheckSpawner] ERROR: Foundry camp setup or protection load failed for map %s", mapLeafName.str()));
+		if (TheInGameUI)
+		{
+			UnicodeString errMsg;
+			errMsg.translate(AsciiString("Archipelago ERROR: Failed to configure AP camp setup/protection for this map (check Data/APCampMarauder.ini)."));
+			TheInGameUI->messageNoFormat(errMsg);
+		}
+		TheAPCampSetup->reset(); return FALSE;
+	}
+
+	outConfig = MapConfig();
+	outConfig.usesSlotData = TRUE;
+	outConfig.configSeed = 77u;
+	outConfig.enemyTeamName = "teamplayer1";
+	outConfig.unitWaypoints.push_back( AsciiString( "Player_1_Start" ) );
+	outConfig.spawnOffset = 700.0f;
+	outConfig.spawnOffsetSpread = 225.0f;
+	outConfig.spawnCount = 0;
+	outConfig.damageOutputScalar = 1.0f;
+	outConfig.defendRadius = 375.0f;
+	outConfig.maxChaseRadius = 500.0f;
+	outConfig.repeatLocalRewardsForCompletedChecks = FALSE;
+
+	for ( size_t clusterIndex = 0; clusterIndex < slotMap->clusters.size(); ++clusterIndex )
+	{
+		const ArchipelagoSlotCluster& cluster = slotMap->clusters[clusterIndex];
+		outConfig.clusterIds.push_back( cluster.clusterKey );
+		outConfig.clusterTiers.push_back( cluster.tier );
+		outConfig.clusterWaypoints.push_back( AsciiString( "Player_1_Start" ) );
+		outConfig.clusterAngles.push_back( 0.0f );
+		outConfig.clusterRadii.push_back( 0.0f );
+		outConfig.clusterSpreads.push_back( slotData->isFoundry() ? cluster.radius : std::max( 90.0f, cluster.radius ) );
+		outConfig.clusterCenterReservedRadii.push_back( 0.0f );
+		outConfig.clusterCenters.push_back( cluster.center );
+		outConfig.clusterHasAbsoluteCenters.push_back( TRUE );
+
+		for ( size_t unitIndex = 0; unitIndex < cluster.units.size(); ++unitIndex )
+		{
+			const ArchipelagoSlotUnit& unit = cluster.units[unitIndex];
+			outConfig.unitTemplates.push_back( unit.defenderTemplate );
+			outConfig.unitCheckIds.push_back( unit.runtimeKey );
+			outConfig.unitClusterIds.push_back( cluster.clusterKey );
+		}
+	}
+
+	DEBUG_LOG( ( "[Archipelago] Built seeded slot-data spawn config for %s: clusters=%d units=%d",
+		mapLeafName.str(),
+		(Int)outConfig.clusterIds.size(),
+		(Int)outConfig.unitCheckIds.size() ) );
+	return !outConfig.unitCheckIds.empty();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -564,6 +687,31 @@ Bool UnlockableCheckSpawner::resolveProtectionRule( const ProtectionRule& rule, 
 }
 
 // ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::flushProtectionRule( ProtectionRule& currentRule, Bool& inRule, const std::string& currentSection, Bool& parseFailed )
+{
+	if ( !inRule )
+		return;
+
+	if ( currentRule.bucket.isEmpty()
+		|| currentRule.playerName.isEmpty()
+		|| currentRule.playerCategory.isEmpty()
+		|| currentRule.internalLabels.empty() )
+	{
+		AsciiString message;
+		message.format( "%s missing required fields", currentSection.c_str() );
+		m_protectionUnresolvedLabels.push_back( message );
+		parseFailed = TRUE;
+	}
+	else
+	{
+		m_protectionRules.push_back( currentRule );
+	}
+
+	currentRule = ProtectionRule();
+	inRule = FALSE;
+}
+
+// ------------------------------------------------------------------------------------------------
 Bool UnlockableCheckSpawner::loadProtectionConfigFromContent( const std::string& content )
 {
 	resetProtectionRegistry();
@@ -573,34 +721,9 @@ Bool UnlockableCheckSpawner::loadProtectionConfigFromContent( const std::string&
 	std::string currentSection;
 	Bool parseFailed = FALSE;
 
-	auto flushRule = [&]() -> void
-	{
-		if ( !inRule )
-			return;
-
-		if ( currentRule.bucket.isEmpty()
-			|| currentRule.playerName.isEmpty()
-			|| currentRule.playerCategory.isEmpty()
-			|| currentRule.internalLabels.empty() )
-		{
-			AsciiString message;
-			message.format( "%s missing required fields", currentSection.c_str() );
-			m_protectionUnresolvedLabels.push_back( message );
-			parseFailed = TRUE;
-		}
-		else
-		{
-			m_protectionRules.push_back( currentRule );
-		}
-
-		currentRule = ProtectionRule();
-		inRule = FALSE;
-		currentSection.clear();
-	};
-
-	std::istringstream ss( content );
 	std::string line;
-	while ( std::getline( ss, line ) )
+	size_t linePos = 0;
+	while ( readNextLineFromContent( content, linePos, line ) )
 	{
 		size_t semicolonPos = line.find( ';' );
 		if ( semicolonPos != std::string::npos )
@@ -614,7 +737,8 @@ Bool UnlockableCheckSpawner::loadProtectionConfigFromContent( const std::string&
 
 		if ( line.length() >= 2 && line[0] == '[' && line[line.length() - 1] == ']' )
 		{
-			flushRule();
+			flushProtectionRule( currentRule, inRule, currentSection, parseFailed );
+			currentSection.clear();
 
 			currentSection = line.substr( 1, line.length() - 2 );
 			trimString( currentSection );
@@ -699,7 +823,7 @@ Bool UnlockableCheckSpawner::loadProtectionConfigFromContent( const std::string&
 		}
 	}
 
-	flushRule();
+	flushProtectionRule( currentRule, inRule, currentSection, parseFailed );
 	m_protectionRegistryLoaded = !m_protectionRules.empty();
 
 	if ( !m_protectionRegistryLoaded )
@@ -709,8 +833,8 @@ Bool UnlockableCheckSpawner::loadProtectionConfigFromContent( const std::string&
 	}
 
 	std::vector<AsciiString> unresolved;
-	for ( size_t i = 0; i < m_protectionRules.size(); ++i )
-		resolveProtectionRule( m_protectionRules[i], unresolved );
+	for ( size_t protectionRuleIndex = 0; protectionRuleIndex < m_protectionRules.size(); ++protectionRuleIndex )
+		resolveProtectionRule( m_protectionRules[protectionRuleIndex], unresolved );
 
 	if ( !unresolved.empty() )
 		appendUniqueAsciiStrings( m_protectionUnresolvedLabels, unresolved );
@@ -719,8 +843,8 @@ Bool UnlockableCheckSpawner::loadProtectionConfigFromContent( const std::string&
 	if ( !m_protectionUnresolvedLabels.empty() )
 	{
 		DEBUG_LOG( ( "UnlockableCheckSpawner: protection registry has %d unresolved labels (rules still active)", (Int)m_protectionUnresolvedLabels.size() ) );
-		for ( size_t i = 0; i < m_protectionUnresolvedLabels.size(); ++i )
-			DEBUG_LOG( ( "UnlockableCheckSpawner: protection unresolved: %s", m_protectionUnresolvedLabels[i].str() ) );
+		for ( size_t unresolvedLabelIndex = 0; unresolvedLabelIndex < m_protectionUnresolvedLabels.size(); ++unresolvedLabelIndex )
+			DEBUG_LOG( ( "UnlockableCheckSpawner: protection unresolved: %s", m_protectionUnresolvedLabels[unresolvedLabelIndex].str() ) );
 	}
 	if ( m_protectionRegistryValid )
 	{
@@ -777,7 +901,7 @@ void UnlockableCheckSpawner::loadProtectionConfig()
 		std::ifstream file( userIni.str() );
 		if ( file.is_open() )
 		{
-			std::string content( (std::istreambuf_iterator<char>( file )), std::istreambuf_iterator<char>() );
+			std::string content = readTextFile( file );
 			file.close();
 			if ( !content.empty() && loadProtectionConfigFromContent( content ) )
 			{
@@ -805,7 +929,7 @@ void UnlockableCheckSpawner::loadProtectionConfig()
 		if ( !file.is_open() )
 			continue;
 
-		std::string content( (std::istreambuf_iterator<char>( file )), std::istreambuf_iterator<char>() );
+		std::string content = readTextFile( file );
 		file.close();
 		if ( !content.empty() && loadProtectionConfigFromContent( content ) )
 		{
@@ -820,7 +944,15 @@ void UnlockableCheckSpawner::loadProtectionConfig()
 // ------------------------------------------------------------------------------------------------
 Bool UnlockableCheckSpawner::isSpawnedUnitProtectionTarget( const Object* obj ) const
 {
-	return isSpawnedUnit( obj );
+	return TheAPCampSetup->owns(obj) || isSpawnedUnit( obj );
+}
+
+Bool UnlockableCheckSpawner::loadFoundryProtection()
+{
+	ArchipelagoJson::JsonValue profile; std::string error, ini;
+	if (!ArchipelagoJson::JsonParser(FoundryCombatProfile::Json).parse(profile, error)
+		|| !APCampProfile::protectionIni(profile, ini)) return FALSE;
+	return loadProtectionConfigFromContent(ini);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1005,9 +1137,9 @@ void UnlockableCheckSpawner::recordSpawnedDamageEvent( const SpawnedDamageTraceE
 Real UnlockableCheckSpawner::getBaselineMaxHPForUnit( const Object* obj ) const
 {
 	Int index = findSpawnedUnitIndex( obj );
-	if ( index < 0 || index >= (Int)m_spawnedUnitBaselineMaxHP.size() )
+	if ( index < 0 || index >= (Int)m_spawnedUnits.size() )
 		return 0.0f;
-	return m_spawnedUnitBaselineMaxHP[index];
+	return m_spawnedUnits[(size_t)index].baselineMaxHP;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1050,10 +1182,11 @@ void UnlockableCheckSpawner::beginSpawnedDamageTrace( const Object* target, cons
 	evt.targetCheckId = target ? target->getArchipelagoCheckId() : AsciiString::TheEmptyString;
 
 	Int index = findSpawnedUnitIndex( target );
-	if ( index >= 0 && index < (Int)m_spawnedUnitClusterIds.size() )
-		evt.targetClusterId = m_spawnedUnitClusterIds[index];
-	if ( index >= 0 && index < (Int)m_spawnedUnitBaselineMaxHP.size() )
-		evt.baselineMaxHP = m_spawnedUnitBaselineMaxHP[index];
+	if ( index >= 0 && index < (Int)m_spawnedUnits.size() )
+	{
+		evt.targetClusterId = m_spawnedUnits[(size_t)index].clusterId;
+		evt.baselineMaxHP = m_spawnedUnits[(size_t)index].baselineMaxHP;
+	}
 
 	evt.sourceTemplate = damageInfo && damageInfo->in.m_sourceTemplate ? damageInfo->in.m_sourceTemplate->getName() : AsciiString::TheEmptyString;
 	evt.sourceWeaponName = damageInfo ? damageInfo->in.m_sourceWeaponName : AsciiString::TheEmptyString;
@@ -1074,19 +1207,17 @@ void UnlockableCheckSpawner::beginSpawnedDamageTrace( const Object* target, cons
 		&& !isSpawnedUnit( source )
 		&& target->getRelationship( source ) == ENEMIES )
 	{
-		if ( index >= 0 )
+		if ( index >= 0 && (size_t)index < m_spawnedUnits.size() )
 		{
-			const size_t idx = (size_t)index;
+			SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[(size_t)index];
 
 			// Set per-unit retaliation target.
-			if ( idx < m_spawnedUnitRetaliationTargetIds.size() )
-				m_spawnedUnitRetaliationTargetIds[idx] = source->getID();
+			entry.retaliationTargetId = source->getID();
 
 			// Set cluster-wide retaliation target.
-			if ( idx < m_spawnedUnitClusterIds.size() && m_spawnedUnitClusterIds[idx].isNotEmpty() )
+			if ( entry.clusterId.isNotEmpty() )
 			{
-				const AsciiString& cid = m_spawnedUnitClusterIds[idx];
-				m_clusterRetaliationTargetIds[cid] = source->getID();
+				m_clusterRetaliationTargetIds[entry.clusterId] = source->getID();
 			}
 		}
 	}
@@ -1127,10 +1258,11 @@ void UnlockableCheckSpawner::recordBypassedSpawnedDamageTrace( const Object* tar
 	evt.targetCheckId = target ? target->getArchipelagoCheckId() : AsciiString::TheEmptyString;
 
 	Int index = findSpawnedUnitIndex( target );
-	if ( index >= 0 && index < (Int)m_spawnedUnitClusterIds.size() )
-		evt.targetClusterId = m_spawnedUnitClusterIds[index];
-	if ( index >= 0 && index < (Int)m_spawnedUnitBaselineMaxHP.size() )
-		evt.baselineMaxHP = m_spawnedUnitBaselineMaxHP[index];
+	if ( index >= 0 && index < (Int)m_spawnedUnits.size() )
+	{
+		evt.targetClusterId = m_spawnedUnits[(size_t)index].clusterId;
+		evt.baselineMaxHP = m_spawnedUnits[(size_t)index].baselineMaxHP;
+	}
 
 	Object* source = damageInfo && damageInfo->in.m_sourceID != INVALID_ID && TheGameLogic
 		? TheGameLogic->findObjectByID( damageInfo->in.m_sourceID ) : nullptr;
@@ -1165,30 +1297,63 @@ void UnlockableCheckSpawner::markSpawnedUnitProvoked( const Object* obj, Unsigne
 {
 	if ( obj == NULL || !TheGameLogic )
 		return;
+	const ArchipelagoSlotCluster* camp = TheAPCampSetup->cluster(obj);
+	if (camp)
+	{
+		const UnsignedInt until = TheGameLogic->getFrame() + (durationFrames ? durationFrames : getSpawnedUnitThreatResponseFrames(obj));
+		m_clusterAlertUntilFrames[camp->clusterKey] = std::max(m_clusterAlertUntilFrames[camp->clusterKey], until);
+		m_clusterAlertThreatPositions[camp->clusterKey] = *obj->getPosition();
+	}
 
 	Int index = findSpawnedUnitIndex( obj );
 	if ( index < 0 )
 		return;
 
 	const size_t vectorIndex = (size_t)index;
-	if ( vectorIndex >= m_spawnedUnitLastObservedDamageFrames.size()
-		|| vectorIndex >= m_spawnedUnitAlertUntilFrames.size() )
+	if ( vectorIndex >= m_spawnedUnits.size() )
 	{
 		return;
 	}
 
+	SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[vectorIndex];
 	const UnsignedInt now = TheGameLogic->getFrame();
-	const UnsignedInt frames = durationFrames > 0u ? durationFrames : kSpawnedUnitThreatResponseFrames;
+	const UnsignedInt frames = durationFrames > 0u ? durationFrames : getSpawnedUnitThreatResponseFrames(obj);
 	const UnsignedInt alertUntil = now + frames;
-	if ( alertUntil > m_spawnedUnitAlertUntilFrames[vectorIndex] )
-		m_spawnedUnitAlertUntilFrames[vectorIndex] = alertUntil;
+	if ( alertUntil > entry.alertUntilFrame )
+		entry.alertUntilFrame = alertUntil;
 
 	if ( BodyModuleInterface* body = obj->getBodyModule() )
 	{
 		const UnsignedInt lastDamageFrame = body->getLastDamageTimestamp();
-		if ( lastDamageFrame > m_spawnedUnitLastObservedDamageFrames[vectorIndex] )
-			m_spawnedUnitLastObservedDamageFrames[vectorIndex] = lastDamageFrame;
+		if ( lastDamageFrame > entry.lastObservedDamageFrame )
+			entry.lastObservedDamageFrame = lastDamageFrame;
 	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::recordLocalPlayerDamageOnSpawnedUnit( const Object* obj )
+{
+	if ( obj == NULL || !TheGameLogic )
+		return;
+	Int index = findSpawnedUnitIndex( obj );
+	if ( index < 0 || (size_t)index >= m_spawnedUnits.size() )
+		return;
+	m_spawnedUnits[(size_t)index].lastLocalPlayerDamageFrame = TheGameLogic->getFrame();
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::wasRecentlyDamagedByLocalPlayer( const Object* obj, UnsignedInt windowFrames ) const
+{
+	if ( obj == NULL || !TheGameLogic )
+		return FALSE;
+	Int index = findSpawnedUnitIndex( obj );
+	if ( index < 0 || (size_t)index >= m_spawnedUnits.size() )
+		return FALSE;
+	const UnsignedInt lastFrame = m_spawnedUnits[(size_t)index].lastLocalPlayerDamageFrame;
+	if ( lastFrame == 0u )
+		return FALSE;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	return ( now >= lastFrame && ( now - lastFrame ) <= windowFrames ) ? TRUE : FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1283,6 +1448,156 @@ UnsignedInt UnlockableCheckSpawner::hashIndex( UnsignedInt seedVal, UnsignedInt 
 }
 
 // ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::isSpawnCandidateSeparated( const Coord3D& candidate, Real minSeparationSq, const std::vector<Coord3D>* additionalOccupiedPositions ) const
+{
+	if ( minSeparationSq <= 0.0f )
+		return TRUE;
+
+	for ( size_t guardPosIndex = 0; guardPosIndex < m_spawnedUnits.size(); ++guardPosIndex )
+	{
+		const Coord3D& existing = m_spawnedUnits[guardPosIndex].guardPos;
+		const Real dx = candidate.x - existing.x;
+		const Real dy = candidate.y - existing.y;
+		if ( dx * dx + dy * dy < minSeparationSq )
+			return FALSE;
+	}
+	if ( additionalOccupiedPositions != NULL )
+	{
+		for ( size_t additionalPosIndex = 0; additionalPosIndex < additionalOccupiedPositions->size(); ++additionalPosIndex )
+		{
+			const Coord3D& existing = (*additionalOccupiedPositions)[additionalPosIndex];
+			const Real dx = candidate.x - existing.x;
+			const Real dy = candidate.y - existing.y;
+			if ( dx * dx + dy * dy < minSeparationSq )
+				return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::isSpawnCandidateClearOfObjects( const Coord3D& candidate, const Object* obj ) const
+{
+	if ( ThePartitionManager == NULL || obj == NULL )
+		return TRUE;
+
+	SimpleObjectIterator* iter = ThePartitionManager->iteratePotentialCollisions( &candidate, obj->getGeometryInfo(), 0.0f, TRUE );
+	MemoryPoolObjectHolder hold( iter );
+	if ( iter == NULL )
+		return TRUE;
+
+	for ( Object* them = iter->first(); them; them = iter->next() )
+	{
+		if ( them == obj || them->isEffectivelyDead() )
+			continue;
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::isSpawnCandidateTerrainStable( Coord3D candidate, Real footprintSampleRadius, Pathfinder* pathfinder, Bool isCrusher, const LocomotorSet& locomotorSet ) const
+{
+	if ( TheTerrainLogic == NULL || pathfinder == NULL )
+		return FALSE;
+
+	candidate.z = TheTerrainLogic->getGroundHeight( candidate.x, candidate.y );
+	const Real centerZ = candidate.z;
+
+	if ( TheTerrainLogic->isUnderwater( candidate.x, candidate.y, NULL, NULL ) )
+		return FALSE;
+	if ( TheTerrainLogic->isCliffCell( candidate.x, candidate.y ) )
+		return FALSE;
+
+	static const Real kSampleAngles[] = {
+		0.0f,
+		0.78539816339f,
+		1.57079632679f,
+		2.35619449019f,
+		3.14159265359f,
+		3.92699071699f,
+		4.71238898038f,
+		5.49778714378f
+	};
+	for ( Int sampleIndex = 0; sampleIndex < (Int)ARRAY_SIZE( kSampleAngles ); ++sampleIndex )
+	{
+		Coord3D samplePos = candidate;
+		samplePos.x += cosf( kSampleAngles[sampleIndex] ) * footprintSampleRadius;
+		samplePos.y += sinf( kSampleAngles[sampleIndex] ) * footprintSampleRadius;
+		samplePos.z = TheTerrainLogic->getGroundHeight( samplePos.x, samplePos.y );
+
+		if ( TheTerrainLogic->isUnderwater( samplePos.x, samplePos.y, NULL, NULL ) )
+			return FALSE;
+		if ( TheTerrainLogic->isCliffCell( samplePos.x, samplePos.y ) )
+			return FALSE;
+		if ( fabs( samplePos.z - centerZ ) > kSpawnedUnitPlacementTerrainDeltaTolerance )
+			return FALSE;
+
+		PathfindLayerEnum sampleLayer = TheTerrainLogic->getLayerForDestination( &samplePos );
+		if ( !pathfinder->validMovementPosition( isCrusher, sampleLayer, locomotorSet, &samplePos ) )
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::finalizeSpawnCandidate( const Coord3D& candidate, Real footprintRadius, Coord3D* out ) const
+{
+	if ( out == NULL || TheTerrainLogic == NULL )
+		return;
+
+	*out = candidate;
+	const Real dynamicZBias = std::max( kSpawnedUnitPlacementZBias, std::min( 6.0f, footprintRadius * 0.10f ) );
+	out->z = TheTerrainLogic->getGroundHeight( out->x, out->y ) + dynamicZBias;
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::isSpawnCandidateTrackable( Coord3D candidate,
+	const Coord3D& anchorPos,
+	const Coord3D& groundedAnchor,
+	Real minAnchorDistanceSq,
+	Real maxAnchorDistanceSq,
+	Real minSeparationSq,
+	Real footprintSampleRadius,
+	Pathfinder* pathfinder,
+	Bool isCrusher,
+	const LocomotorSet& locomotorSet,
+	const Object* obj,
+	const std::vector<Coord3D>* additionalOccupiedPositions ) const
+{
+	if ( TheTerrainLogic == NULL || pathfinder == NULL )
+		return FALSE;
+
+	candidate.z = TheTerrainLogic->getGroundHeight( candidate.x, candidate.y );
+	const Real anchorDx = candidate.x - anchorPos.x;
+	const Real anchorDy = candidate.y - anchorPos.y;
+	const Real anchorDistSq = anchorDx * anchorDx + anchorDy * anchorDy;
+	if ( anchorDistSq < minAnchorDistanceSq )
+		return FALSE;
+	if ( maxAnchorDistanceSq > 0.0f && anchorDistSq > maxAnchorDistanceSq )
+		return FALSE;
+	if ( TheTerrainLogic->isUnderwater( candidate.x, candidate.y, NULL, NULL ) )
+		return FALSE;
+	if ( TheTerrainLogic->isCliffCell( candidate.x, candidate.y ) )
+		return FALSE;
+
+	PathfindLayerEnum layer = TheTerrainLogic->getLayerForDestination( &candidate );
+	if ( !pathfinder->validMovementPosition( isCrusher, layer, locomotorSet, &candidate ) )
+		return FALSE;
+	if ( !pathfinder->clientSafeQuickDoesPathExist( locomotorSet, &groundedAnchor, &candidate ) )
+		return FALSE;
+	if ( !isSpawnCandidateSeparated( candidate, minSeparationSq, additionalOccupiedPositions ) )
+		return FALSE;
+	if ( !isSpawnCandidateClearOfObjects( candidate, obj ) )
+		return FALSE;
+	if ( !isSpawnCandidateTerrainStable( candidate, footprintSampleRadius, pathfinder, isCrusher, locomotorSet ) )
+		return FALSE;
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
 Bool UnlockableCheckSpawner::resolveTrackableSpawnPosition(
 	Object* obj,
 	const Coord3D& anchorPos,
@@ -1321,134 +1636,9 @@ Bool UnlockableCheckSpawner::resolveTrackableSpawnPosition(
 	Coord3D groundedDesired = desiredPos;
 	groundedDesired.z = TheTerrainLogic->getGroundHeight( groundedDesired.x, groundedDesired.y );
 
-	auto isCandidateSeparated = [&]( const Coord3D& candidate ) -> Bool
+	if ( isSpawnCandidateTrackable( groundedDesired, anchorPos, groundedAnchor, minAnchorDistanceSq, maxAnchorDistanceSq, minSeparationSq, footprintSampleRadius, pathfinder, isCrusher, locomotorSet, obj, additionalOccupiedPositions ) )
 	{
-		if ( minSeparationSq <= 0.0f )
-			return TRUE;
-
-		for ( size_t i = 0; i < m_spawnedUnitGuardPos.size(); ++i )
-		{
-			const Coord3D& existing = m_spawnedUnitGuardPos[i];
-			const Real dx = candidate.x - existing.x;
-			const Real dy = candidate.y - existing.y;
-			if ( dx * dx + dy * dy < minSeparationSq )
-				return FALSE;
-		}
-		if ( additionalOccupiedPositions != NULL )
-		{
-			for ( size_t i = 0; i < additionalOccupiedPositions->size(); ++i )
-			{
-				const Coord3D& existing = (*additionalOccupiedPositions)[i];
-				const Real dx = candidate.x - existing.x;
-				const Real dy = candidate.y - existing.y;
-				if ( dx * dx + dy * dy < minSeparationSq )
-					return FALSE;
-			}
-		}
-		return TRUE;
-	};
-
-	auto isCandidateClearOfObjects = [&]( const Coord3D& candidate ) -> Bool
-	{
-		if ( ThePartitionManager == NULL )
-			return TRUE;
-
-		SimpleObjectIterator* iter = ThePartitionManager->iteratePotentialCollisions( &candidate, obj->getGeometryInfo(), 0.0f, TRUE );
-		MemoryPoolObjectHolder hold( iter );
-		if ( iter == NULL )
-			return TRUE;
-
-		for ( Object* them = iter->first(); them; them = iter->next() )
-		{
-			if ( them == obj || them->isEffectivelyDead() )
-				continue;
-			return FALSE;
-		}
-
-		return TRUE;
-	};
-
-	auto isCandidateTerrainStable = [&]( Coord3D candidate ) -> Bool
-	{
-		candidate.z = TheTerrainLogic->getGroundHeight( candidate.x, candidate.y );
-		const Real centerZ = candidate.z;
-
-		if ( TheTerrainLogic->isUnderwater( candidate.x, candidate.y, NULL, NULL ) )
-			return FALSE;
-		if ( TheTerrainLogic->isCliffCell( candidate.x, candidate.y ) )
-			return FALSE;
-
-		static const Real kSampleAngles[] = {
-			0.0f,
-			0.78539816339f,
-			1.57079632679f,
-			2.35619449019f,
-			3.14159265359f,
-			3.92699071699f,
-			4.71238898038f,
-			5.49778714378f
-		};
-		for ( Int sampleIndex = 0; sampleIndex < (Int)ARRAY_SIZE( kSampleAngles ); ++sampleIndex )
-		{
-			Coord3D samplePos = candidate;
-			samplePos.x += cosf( kSampleAngles[sampleIndex] ) * footprintSampleRadius;
-			samplePos.y += sinf( kSampleAngles[sampleIndex] ) * footprintSampleRadius;
-			samplePos.z = TheTerrainLogic->getGroundHeight( samplePos.x, samplePos.y );
-
-			if ( TheTerrainLogic->isUnderwater( samplePos.x, samplePos.y, NULL, NULL ) )
-				return FALSE;
-			if ( TheTerrainLogic->isCliffCell( samplePos.x, samplePos.y ) )
-				return FALSE;
-			if ( fabs( samplePos.z - centerZ ) > kSpawnedUnitPlacementTerrainDeltaTolerance )
-				return FALSE;
-
-			PathfindLayerEnum sampleLayer = TheTerrainLogic->getLayerForDestination( &samplePos );
-			if ( !pathfinder->validMovementPosition( isCrusher, sampleLayer, locomotorSet, &samplePos ) )
-				return FALSE;
-		}
-
-		return TRUE;
-	};
-
-	auto finalizeCandidate = [&]( const Coord3D& candidate, Coord3D* out ) -> void
-	{
-		*out = candidate;
-		const Real dynamicZBias = std::max( kSpawnedUnitPlacementZBias, std::min( 6.0f, footprintRadius * 0.10f ) );
-		out->z = TheTerrainLogic->getGroundHeight( out->x, out->y ) + dynamicZBias;
-	};
-
-	auto isCandidateTrackable = [&]( Coord3D candidate ) -> Bool
-	{
-		candidate.z = TheTerrainLogic->getGroundHeight( candidate.x, candidate.y );
-		const Real anchorDx = candidate.x - anchorPos.x;
-		const Real anchorDy = candidate.y - anchorPos.y;
-		const Real anchorDistSq = anchorDx * anchorDx + anchorDy * anchorDy;
-		if ( anchorDistSq < minAnchorDistanceSq )
-			return FALSE;
-		if ( maxAnchorDistanceSq > 0.0f && anchorDistSq > maxAnchorDistanceSq )
-			return FALSE;
-		if ( TheTerrainLogic->isUnderwater( candidate.x, candidate.y, NULL, NULL ) )
-			return FALSE;
-		if ( TheTerrainLogic->isCliffCell( candidate.x, candidate.y ) )
-			return FALSE;
-
-		PathfindLayerEnum layer = TheTerrainLogic->getLayerForDestination( &candidate );
-		if ( !pathfinder->validMovementPosition( isCrusher, layer, locomotorSet, &candidate ) )
-			return FALSE;
-		if ( !pathfinder->clientSafeQuickDoesPathExist( locomotorSet, &groundedAnchor, &candidate ) )
-			return FALSE;
-		if ( !isCandidateSeparated( candidate ) )
-			return FALSE;
-		if ( !isCandidateClearOfObjects( candidate ) )
-			return FALSE;
-		if ( !isCandidateTerrainStable( candidate ) )
-			return FALSE;
-		return TRUE;
-	};
-
-	if ( isCandidateTrackable( groundedDesired ) )
-	{
-		finalizeCandidate( groundedDesired, resolvedPos );
+		finalizeSpawnCandidate( groundedDesired, footprintRadius, resolvedPos );
 		return TRUE;
 	}
 
@@ -1462,16 +1652,17 @@ Bool UnlockableCheckSpawner::resolveTrackableSpawnPosition(
 
 	Coord3D partitionCandidate = groundedDesired;
 	if ( ThePartitionManager && ThePartitionManager->findPositionAround( &groundedDesired, &findOptions, &partitionCandidate )
-		&& isCandidateTrackable( partitionCandidate ) )
+		&& isSpawnCandidateTrackable( partitionCandidate, anchorPos, groundedAnchor, minAnchorDistanceSq, maxAnchorDistanceSq, minSeparationSq, footprintSampleRadius, pathfinder, isCrusher, locomotorSet, obj, additionalOccupiedPositions ) )
 	{
-		finalizeCandidate( partitionCandidate, resolvedPos );
+		finalizeSpawnCandidate( partitionCandidate, footprintRadius, resolvedPos );
 		return TRUE;
 	}
 
 	Coord3D adjustedPos = groundedDesired;
-	if ( pathfinder->adjustToPossibleDestination( obj, locomotorSet, &adjustedPos ) && isCandidateTrackable( adjustedPos ) )
+	if ( pathfinder->adjustToPossibleDestination( obj, locomotorSet, &adjustedPos )
+		&& isSpawnCandidateTrackable( adjustedPos, anchorPos, groundedAnchor, minAnchorDistanceSq, maxAnchorDistanceSq, minSeparationSq, footprintSampleRadius, pathfinder, isCrusher, locomotorSet, obj, additionalOccupiedPositions ) )
 	{
-		finalizeCandidate( adjustedPos, resolvedPos );
+		finalizeSpawnCandidate( adjustedPos, footprintRadius, resolvedPos );
 		return TRUE;
 	}
 
@@ -1484,9 +1675,9 @@ Bool UnlockableCheckSpawner::resolveTrackableSpawnPosition(
 			Coord3D candidate = groundedDesired;
 			candidate.x += cosf( angle ) * radius;
 			candidate.y += sinf( angle ) * radius;
-			if ( isCandidateTrackable( candidate ) )
+			if ( isSpawnCandidateTrackable( candidate, anchorPos, groundedAnchor, minAnchorDistanceSq, maxAnchorDistanceSq, minSeparationSq, footprintSampleRadius, pathfinder, isCrusher, locomotorSet, obj, additionalOccupiedPositions ) )
 			{
-				finalizeCandidate( candidate, resolvedPos );
+				finalizeSpawnCandidate( candidate, footprintRadius, resolvedPos );
 				return TRUE;
 			}
 		}
@@ -1494,15 +1685,15 @@ Bool UnlockableCheckSpawner::resolveTrackableSpawnPosition(
 
 	Coord3D anchorCandidate = groundedAnchor;
 	if ( ThePartitionManager && ThePartitionManager->findPositionAround( &groundedAnchor, &findOptions, &anchorCandidate )
-		&& isCandidateTrackable( anchorCandidate ) )
+		&& isSpawnCandidateTrackable( anchorCandidate, anchorPos, groundedAnchor, minAnchorDistanceSq, maxAnchorDistanceSq, minSeparationSq, footprintSampleRadius, pathfinder, isCrusher, locomotorSet, obj, additionalOccupiedPositions ) )
 	{
-		finalizeCandidate( anchorCandidate, resolvedPos );
+		finalizeSpawnCandidate( anchorCandidate, footprintRadius, resolvedPos );
 		return TRUE;
 	}
 
-	if ( isCandidateTrackable( groundedAnchor ) )
+	if ( isSpawnCandidateTrackable( groundedAnchor, anchorPos, groundedAnchor, minAnchorDistanceSq, maxAnchorDistanceSq, minSeparationSq, footprintSampleRadius, pathfinder, isCrusher, locomotorSet, obj, additionalOccupiedPositions ) )
 	{
-		finalizeCandidate( groundedAnchor, resolvedPos );
+		finalizeSpawnCandidate( groundedAnchor, footprintRadius, resolvedPos );
 		return TRUE;
 	}
 
@@ -1599,15 +1790,15 @@ void UnlockableCheckSpawner::initializeCurrentMapTracking( const MapConfig& conf
 	appendUniqueAsciiStrings( m_currentMapUnitTemplates, config.buildingTemplates );
 
 	m_currentMapCheckRewardGroups.clear();
-	for ( size_t i = 0; i < config.unitCheckIds.size() && i < config.unitRewardGroupIds.size(); ++i )
+	for ( size_t unitRewardIndex = 0; unitRewardIndex < config.unitCheckIds.size() && unitRewardIndex < config.unitRewardGroupIds.size(); ++unitRewardIndex )
 	{
-		if ( config.unitCheckIds[i].isNotEmpty() && config.unitRewardGroupIds[i].isNotEmpty() )
-			m_currentMapCheckRewardGroups[config.unitCheckIds[i]] = config.unitRewardGroupIds[i];
+		if ( config.unitCheckIds[unitRewardIndex].isNotEmpty() && config.unitRewardGroupIds[unitRewardIndex].isNotEmpty() )
+			m_currentMapCheckRewardGroups[config.unitCheckIds[unitRewardIndex]] = config.unitRewardGroupIds[unitRewardIndex];
 	}
-	for ( size_t i = 0; i < config.buildingCheckIds.size() && i < config.buildingRewardGroupIds.size(); ++i )
+	for ( size_t buildingRewardIndex = 0; buildingRewardIndex < config.buildingCheckIds.size() && buildingRewardIndex < config.buildingRewardGroupIds.size(); ++buildingRewardIndex )
 	{
-		if ( config.buildingCheckIds[i].isNotEmpty() && config.buildingRewardGroupIds[i].isNotEmpty() )
-			m_currentMapCheckRewardGroups[config.buildingCheckIds[i]] = config.buildingRewardGroupIds[i];
+		if ( config.buildingCheckIds[buildingRewardIndex].isNotEmpty() && config.buildingRewardGroupIds[buildingRewardIndex].isNotEmpty() )
+			m_currentMapCheckRewardGroups[config.buildingCheckIds[buildingRewardIndex]] = config.buildingRewardGroupIds[buildingRewardIndex];
 	}
 }
 
@@ -1723,36 +1914,134 @@ void UnlockableCheckSpawner::rebuildRuntimeStateFromLoadedObjects( const MapConf
 			}
 		}
 
-		m_spawnedUnits.push_back( obj );
-		m_spawnedUnitLastRevealPos.push_back( *pos );
-		m_spawnedUnitGuardPos.push_back( *pos );
-		m_spawnedUnitClusterIds.push_back( clusterId );
-		m_spawnedUnitHasRevealed.push_back( FALSE );
-		m_spawnedUnitBaseVisionRanges.push_back( obj->getVisionRange() );
+		SpawnedUnitRuntimeEntry entry;
+		entry.objectId = obj->getID();
+		entry.lastRevealPos = *pos;
+		const ArchipelagoSlotCluster* savedCamp = TheAPCampSetup->cluster(obj);
+		entry.guardPos = savedCamp ? savedCamp->center : *pos;
+		entry.clusterId = clusterId;
+		entry.hasRevealed = TRUE;
+		entry.baseVisionRange = obj->getTemplate() ? obj->getTemplate()->friend_calcVisionRange() : obj->getVisionRange();
 		{
 			BodyModuleInterface* spawnBody = obj->getBodyModule();
-			m_spawnedUnitBaselineMaxHP.push_back( spawnBody != nullptr ? spawnBody->getMaxHealth() : 0.0f );
+			entry.baselineMaxHP = spawnBody != nullptr ? spawnBody->getMaxHealth() : 0.0f;
+			if (savedCamp && spawnBody)
+				entry.baselineMaxHP /= APCampProfile::health(1.0f, savedCamp->hpMult,
+					obj->isKindOf(KINDOF_AIRCRAFT), APCampProfile::overlord(obj->getTemplate()->getName().str()));
 		}
-		m_spawnedUnitLastObservedDamageFrames.push_back( 0u );
-		m_spawnedUnitAlertUntilFrames.push_back( 0u );
-		m_spawnedUnitRetreatActive.push_back( FALSE );
-		m_spawnedUnitRetreatCooldownUntil.push_back( 0u );
-		m_spawnedUnitLastAggroCommandFrames.push_back( 0u );
-		m_spawnedUnitLastAggroTargetIds.push_back( INVALID_ID );
-		m_spawnedUnitRetaliationTargetIds.push_back( INVALID_ID );
+
+		// Overlay exact serialized snapshot state when available (CRIT-03), preserving original
+		// guard anchors, baseline HP, and retreat/cooldown state even for legacy non-camp saves.
+		std::map<ObjectID, SpawnedUnitRuntimeEntry>::const_iterator savedIt = m_pendingLoadedUnitStates.find( obj->getID() );
+		if ( savedIt != m_pendingLoadedUnitStates.end() )
+		{
+			const SpawnedUnitRuntimeEntry& restored = savedIt->second;
+			entry.lastRevealPos = restored.lastRevealPos;
+			entry.guardPos = restored.guardPos;
+			if ( restored.clusterId.isNotEmpty() )
+				entry.clusterId = restored.clusterId;
+			entry.hasRevealed = restored.hasRevealed;
+			if ( restored.baseVisionRange > 0.0f )
+				entry.baseVisionRange = restored.baseVisionRange;
+			if ( restored.baselineMaxHP > 0.0f )
+				entry.baselineMaxHP = restored.baselineMaxHP;
+			entry.lastObservedDamageFrame = restored.lastObservedDamageFrame;
+			entry.alertUntilFrame = restored.alertUntilFrame;
+			entry.retreatActive = restored.retreatActive;
+			entry.retreatCooldownUntil = restored.retreatCooldownUntil;
+			entry.lastAggroCommandFrame = restored.lastAggroCommandFrame;
+			entry.lastAggroTargetId = restored.lastAggroTargetId;
+			entry.retaliationTargetId = restored.retaliationTargetId;
+			entry.lastLocalPlayerDamageFrame = restored.lastLocalPlayerDamageFrame;
+		}
+
+		m_spawnedUnits.push_back( entry );
 	}
 
+	m_pendingLoadedUnitStates.clear();
+}
+
+// ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::crc( Xfer * /*xfer*/ )
+{
+}
+
+// ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::xfer( Xfer *xfer )
+{
+	const XferVersion currentVersion = 1;
+	XferVersion version = currentVersion;
+	xfer->xferVersion( &version, currentVersion );
+
+	UnsignedShort count = static_cast<UnsignedShort>( m_spawnedUnits.size() );
+	xfer->xferUnsignedShort( &count );
+
+	if ( xfer->getXferMode() == XFER_SAVE )
+	{
+		for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
+		{
+			SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[i];
+			xfer->xferObjectID( &entry.objectId );
+			xfer->xferCoord3D( &entry.lastRevealPos );
+			xfer->xferCoord3D( &entry.guardPos );
+			xfer->xferAsciiString( &entry.clusterId );
+			xfer->xferBool( &entry.hasRevealed );
+			xfer->xferReal( &entry.baseVisionRange );
+			xfer->xferReal( &entry.baselineMaxHP );
+			xfer->xferUnsignedInt( &entry.lastObservedDamageFrame );
+			xfer->xferUnsignedInt( &entry.alertUntilFrame );
+			xfer->xferBool( &entry.retreatActive );
+			xfer->xferUnsignedInt( &entry.retreatCooldownUntil );
+			xfer->xferUnsignedInt( &entry.lastAggroCommandFrame );
+			xfer->xferObjectID( &entry.lastAggroTargetId );
+			xfer->xferObjectID( &entry.retaliationTargetId );
+			xfer->xferUnsignedInt( &entry.lastLocalPlayerDamageFrame );
+		}
+	}
+	else
+	{
+		m_pendingLoadedUnitStates.clear();
+		for ( UnsignedShort i = 0; i < count; ++i )
+		{
+			SpawnedUnitRuntimeEntry entry;
+			xfer->xferObjectID( &entry.objectId );
+			xfer->xferCoord3D( &entry.lastRevealPos );
+			xfer->xferCoord3D( &entry.guardPos );
+			xfer->xferAsciiString( &entry.clusterId );
+			xfer->xferBool( &entry.hasRevealed );
+			xfer->xferReal( &entry.baseVisionRange );
+			xfer->xferReal( &entry.baselineMaxHP );
+			xfer->xferUnsignedInt( &entry.lastObservedDamageFrame );
+			xfer->xferUnsignedInt( &entry.alertUntilFrame );
+			xfer->xferBool( &entry.retreatActive );
+			xfer->xferUnsignedInt( &entry.retreatCooldownUntil );
+			xfer->xferUnsignedInt( &entry.lastAggroCommandFrame );
+			xfer->xferObjectID( &entry.lastAggroTargetId );
+			xfer->xferObjectID( &entry.retaliationTargetId );
+			xfer->xferUnsignedInt( &entry.lastLocalPlayerDamageFrame );
+			if ( entry.objectId != INVALID_ID )
+				m_pendingLoadedUnitStates[entry.objectId] = entry;
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::loadPostProcess( void )
+{
 }
 
 // ------------------------------------------------------------------------------------------------
 void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool loadingSaveGame )
 {
+	TheAPCombatBehavior->reset();
+	TheAPCampSetup->reset();
 	clearSpawnedUnitsOnly();
 	m_currentMapDamageOutputScalar = 1.0f;
 	m_currentMapDefendRadius = 0.0f;
 	m_currentMapMaxChaseRadius = 0.0f;
 	m_currentMapUnitMarkerFX.clear();
 	m_repeatLocalRewardsForCompletedChecks = FALSE;
+	m_currentMapUsesSlotData = FALSE;
 	m_currentMapUnitTemplates.clear();
 	m_unlockedCheckIds.clear();
 	m_currentMapAllCheckIds.clear();
@@ -1766,13 +2055,14 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 	m_currentMapLeafName.clear();
 	m_currentMapRerollCount = 0u;
 
-	if ( !m_protectionRegistryLoaded || !m_protectionRegistryValid )
-		loadProtectionConfig();
+	// Never leak a v3 registry into a later legacy/demo map.
+	resetProtectionRegistry();
+	loadProtectionConfig();
 
 	DEBUG_LOG( ( "[Archipelago] UnlockableCheckSpawner: runAfterMapLoad map=%s loadingSave=%d enabled=%d", mapName.str(), (Int)loadingSaveGame, (Int)m_enabled ) );
 
 	// Retry config load if not enabled - working directory may differ when entering a game
-	if ( !m_enabled )
+	if ( !m_enabled && ( TheArchipelagoState == NULL || !TheArchipelagoState->hasSlotDataReference() ) )
 	{
 		loadConfig();
 		DEBUG_LOG( ( "[Archipelago] After loadConfig enabled=%d configs=%d", (Int)m_enabled, (Int)m_mapConfigs.size() ) );
@@ -1783,17 +2073,45 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 	AsciiString leafName = getMapLeafName( mapName );
 	DEBUG_LOG( ( "UnlockableCheckSpawner: leafName=%s", leafName.str() ) );
 
+	MapConfig seededConfig;
+	Bool usingSeededSlotData = FALSE;
+	if ( TheArchipelagoState != NULL && TheArchipelagoState->hasSlotDataReference() )
+	{
+		if ( !TheArchipelagoState->hasVerifiedSlotData() )
+		{
+			DEBUG_LOG( ( "[Archipelago] Slot-data reference exists but is not verified; seeded spawning disabled, no demo fallback" ) );
+			if ( TheInGameUI )
+			{
+				UnicodeString msgUnicode;
+				msgUnicode.translate( AsciiString( "Archipelago slot data rejected. Demo fallback disabled for seeded run." ) );
+				TheInGameUI->messageNoFormat( msgUnicode );
+			}
+			return;
+		}
+
+		if ( !buildSlotDataConfigForMap( leafName, seededConfig ) )
+		{
+			DEBUG_LOG( ( "[Archipelago] Verified slot data has no selected cluster config for map %s", leafName.str() ) );
+			return;
+		}
+		usingSeededSlotData = TRUE;
+		m_enabled = TRUE;
+	}
+
 	// Case-insensitive lookup (map names may vary)
 	std::map<AsciiString, MapConfig>::const_iterator it = m_mapConfigs.end();
-	for ( std::map<AsciiString, MapConfig>::const_iterator i = m_mapConfigs.begin(); i != m_mapConfigs.end(); ++i )
+	if ( !usingSeededSlotData )
 	{
-		if ( i->first.compareNoCase( leafName ) == 0 )
+		for ( std::map<AsciiString, MapConfig>::const_iterator mapConfigIt = m_mapConfigs.begin(); mapConfigIt != m_mapConfigs.end(); ++mapConfigIt )
 		{
-			it = i;
-			break;
+			if ( mapConfigIt->first.compareNoCase( leafName ) == 0 )
+			{
+				it = mapConfigIt;
+				break;
+			}
 		}
 	}
-	if ( it == m_mapConfigs.end() )
+	if ( !usingSeededSlotData && it == m_mapConfigs.end() )
 	{
 		DEBUG_LOG( ( "[Archipelago] No config for map %s (add section to UnlockableChecksDemo.ini)", leafName.str() ) );
 		if ( TheInGameUI )
@@ -1807,11 +2125,12 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 		return;
 	}
 
-	const MapConfig& config = it->second;
-	DEBUG_LOG( ( "[Archipelago] Spawner running for map %s seed=%u", leafName.str(), config.configSeed ) );
+	const MapConfig& config = usingSeededSlotData ? seededConfig : it->second;
+	DEBUG_LOG( ( "[Archipelago] Spawner running for map %s seed=%u source=%s", leafName.str(), config.configSeed, config.usesSlotData ? "slot-data" : "demo-ini" ) );
 	m_currentMapLeafName = leafName;
 	m_currentMapConfig = config;
 	m_hasCurrentMapConfig = TRUE;
+	m_currentMapUsesSlotData = config.usesSlotData;
 	m_currentMapRerollCount = 0u;
 
 	m_currentMapDamageOutputScalar = config.damageOutputScalar > 0.0f ? config.damageOutputScalar : 1.0f;
@@ -1821,27 +2140,35 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 	m_repeatLocalRewardsForCompletedChecks = config.repeatLocalRewardsForCompletedChecks;
 	initializeCurrentMapTracking( config );
 	syncCompletedChecksFromArchipelagoState();
-	remapCurrentMapRewardGroupsForUnlockedState();
+	if ( !config.usesSlotData )
+		remapCurrentMapRewardGroupsForUnlockedState();
 	if ( TheArchipelagoState )
 		TheArchipelagoState->armMissionStartOptions( loadingSaveGame );
 	DEBUG_LOG( ( "[Archipelago] Pre-spawn sync: %d completed checks from ArchipelagoState", (Int)m_unlockedCheckIds.size() ) );
 
+	// TeamFactory restores prototypes before objects. Dedicated camp teams must
+	// exist in the same configured order on both new games and saved-game loads,
+	// including camps whose checks were already completed. Never respawn units here.
+	prepareCampTeams( config, loadingSaveGame );
 	if ( loadingSaveGame )
 	{
-		rebuildRuntimeStateFromLoadedObjects( config );
-		DEBUG_LOG( ( "[Archipelago] Rebuilt save-game runtime state: %d spawned units tracked, %d completed checks cached",
-			(Int)m_spawnedUnits.size(), (Int)m_unlockedCheckIds.size() ) );
+		DEBUG_LOG(("[Archipelago] Camp teams prepared; saved-object tracking deferred until post-process"));
 		return;
 	}
 
 	spawnUnitsForMap( leafName, config );
 	tagBuildingsForMap( leafName, config );
+	if ( hasRuntimeSmokeSpawnedDumpRequest() )
+	{
+		dumpDebugState();
+		DEBUG_LOG( ( "[Archipelago] Runtime smoke spawned-unit dump requested after map load" ) );
+	}
 
 	// Brief in-game message so user knows demo is active (easy to verify)
 	if ( TheInGameUI && ( !config.unitCheckIds.empty() || !config.buildingCheckIds.empty() ) )
 	{
 		AsciiString msg;
-		msg.format( "Unlockable Checks Demo: %d units, %d buildings tagged. Hover units to see unlock groups.", (Int)config.unitCheckIds.size(), (Int)config.buildingCheckIds.size() );
+		msg.format( "%s: %d units, %d buildings tagged.", config.usesSlotData ? "Archipelago Seeded Checks" : "Unlockable Checks Demo", (Int)config.unitCheckIds.size(), (Int)config.buildingCheckIds.size() );
 		UnicodeString msgUnicode;
 		msgUnicode.translate( msg );
 		TheInGameUI->messageNoFormat( msgUnicode );
@@ -1872,14 +2199,14 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 			summaryUnicode.translate( summary );
 			TheInGameUI->messageNoFormat( summaryUnicode );
 
-			for ( size_t start = 0; start < unlockedLabels.size(); start += 4 )
+			for ( size_t labelStart = 0; labelStart < unlockedLabels.size(); labelStart += 4 )
 			{
 				AsciiString line;
-				for ( size_t i = start; i < unlockedLabels.size() && i < start + 4; ++i )
+				for ( size_t labelIndex = labelStart; labelIndex < unlockedLabels.size() && labelIndex < labelStart + 4; ++labelIndex )
 				{
-					if ( i > start )
+					if ( labelIndex > labelStart )
 						line.concat( ", " );
-					line.concat( unlockedLabels[i] );
+					line.concat( unlockedLabels[labelIndex] );
 				}
 				UnicodeString lineUnicode;
 				lineUnicode.translate( line );
@@ -1890,12 +2217,227 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 }
 
 // ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::destroyPlannedObjects( std::vector<PlannedClusterSpawn>& planned ) const
+{
+	for ( size_t destroyIndex = 0; destroyIndex < planned.size(); ++destroyIndex )
+	{
+		if ( planned[destroyIndex].object && TheGameLogic )
+			TheGameLogic->destroyObject( planned[destroyIndex].object );
+	}
+	planned.clear();
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::tryPlanClusterAtCenter( const MapConfig& config,
+	const std::vector<AsciiString>& clusterChecks,
+	const std::map<AsciiString, Int>& configuredIndexByCheckId,
+	Int configuredClusterIndex,
+	const AsciiString& clusterTier,
+	const AsciiString& clusterId,
+	const AsciiString& waypointName,
+	const std::vector<AsciiString>& templatesToAssign,
+	Team* clusterTeam,
+	const Coord3D& candidateCenter,
+	Real clusterOuterRadius,
+	Real clusterMinRadius,
+	Real minSeparation,
+	std::vector<PlannedClusterSpawn>& plannedOut ) const
+{
+	std::vector<Coord3D> localOccupiedPositions;
+	plannedOut.clear();
+	localOccupiedPositions.reserve( clusterChecks.size() );
+
+	for ( size_t slotOrdinal = 0; slotOrdinal < clusterChecks.size(); ++slotOrdinal )
+	{
+		const AsciiString& checkId = clusterChecks[slotOrdinal];
+		std::map<AsciiString, Int>::const_iterator configuredFound = configuredIndexByCheckId.find( checkId );
+		const Int configuredIndex = configuredFound != configuredIndexByCheckId.end() ? configuredFound->second : -1;
+		UnsignedInt slotHash = hashIndex( config.configSeed ^ 0x9E3779B9u, (UnsignedInt)( configuredClusterIndex + 1 ) * 1024u + (UnsignedInt)slotOrdinal );
+		AsciiString templateName;
+		AsciiString upgradeName;
+		if ( config.usesSlotData && configuredIndex >= 0 && (size_t)configuredIndex < config.unitTemplates.size() )
+		{
+			templateName = config.unitTemplates[(size_t)configuredIndex];
+		}
+		else if ( clusterTier.compareNoCase( "hard" ) == 0 )
+		{
+			// Hard pockets are fully weighted-random now. Overlord variants remain strongly weighted
+			// in data, but we still resolve visual variants by applying upgrades to the correct hull
+			// after spawn so the planner fits the stock Overlord footprint reliably.
+			AsciiString weightedTemplate = pickWeightedClusterTemplate( config, clusterTier, slotHash );
+			if ( weightedTemplate.compareNoCase( "Tank_ChinaTankEmperor" ) == 0 )
+			{
+				templateName = AsciiString( "Tank_ChinaTankEmperor" );
+			}
+			else if ( weightedTemplate.compareNoCase( "Tank_ChinaTankOverlordGattlingCannon" ) == 0 )
+			{
+				templateName = AsciiString( "Tank_ChinaTankEmperor" );
+				upgradeName = AsciiString( "Upgrade_ChinaOverlordGattlingCannon" );
+			}
+			else if ( weightedTemplate.compareNoCase( "Tank_ChinaTankOverlordPropagandaTower" ) == 0
+				|| weightedTemplate.compareNoCase( "Tank_ChinaTankOverlordBattleBunker" ) == 0 )
+			{
+				templateName = AsciiString( "Tank_ChinaTankEmperor" );
+			}
+			else if ( weightedTemplate.compareNoCase( "ChinaTankOverlordGattlingCannon" ) == 0 )
+			{
+				templateName = AsciiString( "ChinaTankOverlord" );
+				upgradeName = AsciiString( "Upgrade_ChinaOverlordGattlingCannon" );
+			}
+			else if ( weightedTemplate.compareNoCase( "ChinaTankOverlordPropagandaTower" ) == 0 )
+			{
+				templateName = AsciiString( "ChinaTankOverlord" );
+				upgradeName = AsciiString( "Upgrade_ChinaOverlordPropagandaTower" );
+			}
+			else if ( weightedTemplate.compareNoCase( "ChinaTankOverlordBattleBunker" ) == 0 )
+			{
+				templateName = AsciiString( "ChinaTankOverlord" );
+				upgradeName = AsciiString( "Upgrade_ChinaOverlordBattleBunker" );
+			}
+			else
+			{
+				templateName = weightedTemplate;
+			}
+		}
+		else
+		{
+			templateName = pickWeightedClusterTemplate( config, clusterTier, slotHash );
+		}
+		if ( templateName.isEmpty() && configuredIndex >= 0 && (size_t)configuredIndex < config.unitTemplates.size() )
+			templateName = config.unitTemplates[(size_t)configuredIndex];
+		if ( templateName.isEmpty() && !templatesToAssign.empty() )
+			templateName = templatesToAssign[slotOrdinal % templatesToAssign.size()];
+
+		const ThingTemplate* tmpl = TheThingFactory->findTemplate( templateName );
+		if (TheAPCampSetup->ready()) tmpl = TheAPCampSetup->correctedTemplate(tmpl);
+		if ( tmpl == NULL && !TheAPCampSetup->ready() )
+		{
+			const char* underscore = strchr( templateName.str(), '_' );
+			if ( underscore != NULL && underscore[1] != '\0' )
+			{
+				AsciiString fallbackTemplate = underscore + 1;
+				tmpl = TheThingFactory->findTemplate( fallbackTemplate );
+				if ( tmpl != NULL )
+				{
+					DEBUG_LOG( ( "[Archipelago] Spawn template alias %s resolved to stock template %s", templateName.str(), fallbackTemplate.str() ) );
+					templateName = fallbackTemplate;
+				}
+			}
+		}
+		if ( tmpl == NULL )
+		{
+			destroyPlannedObjects( plannedOut );
+			return FALSE;
+		}
+
+		if (TheAPCampSetup->ready()) TheAPCampSetup->prepareRoot(checkId, clusterTeam);
+		Object* obj = TheThingFactory->newObject( tmpl, clusterTeam );
+		if ( obj == NULL )
+		{
+			destroyPlannedObjects( plannedOut );
+			return FALSE;
+		}
+
+		const Real clusterSeedAngle = ( configuredClusterIndex >= 0 && (size_t)configuredClusterIndex < config.clusterAngles.size() )
+			? config.clusterAngles[(size_t)configuredClusterIndex] + 0.35f * (Real)( configuredClusterIndex + 1 )
+			: 0.35f;
+		const Real angleJitter = ( ( (Real)( slotHash % 1000u ) / 1000.0f ) - 0.5f ) * ( 2.0f * kSpawnedClusterLocalAngleJitter );
+		const Real slotAngle = clusterSeedAngle + kSpawnedClusterGoldenAngle * (Real)slotOrdinal + angleJitter;
+		const Real ordinalAlpha = clusterChecks.size() > 0 ? ( (Real)slotOrdinal + 0.5f ) / (Real)clusterChecks.size() : 0.5f;
+		const Real radialAlpha = (Real)sqrt( ordinalAlpha );
+		const Real localOuterRadius = std::max( clusterOuterRadius, clusterMinRadius + 1.0f );
+		const Real localRadius = clusterMinRadius
+			+ ( localOuterRadius - clusterMinRadius )
+			* ( kSpawnedClusterLocalMinRadiusScalar
+				+ ( kSpawnedClusterLocalMaxRadiusScalar - kSpawnedClusterLocalMinRadiusScalar ) * radialAlpha );
+
+		Coord3D desiredPos = candidateCenter;
+		desiredPos.x += cosf( slotAngle ) * localRadius;
+		desiredPos.y += sinf( slotAngle ) * localRadius;
+		desiredPos.z = TheTerrainLogic->getGroundHeight( desiredPos.x, desiredPos.y );
+
+		Coord3D resolvedPos = desiredPos;
+		if ( !resolveTrackableSpawnPosition( obj, candidateCenter, desiredPos, minSeparation, clusterMinRadius, clusterOuterRadius, &resolvedPos, &localOccupiedPositions ) )
+		{
+			if ( TheGameLogic )
+				TheGameLogic->destroyObject( obj );
+			destroyPlannedObjects( plannedOut );
+			return FALSE;
+		}
+
+		localOccupiedPositions.push_back( resolvedPos );
+		PlannedClusterSpawn planned;
+		planned.object = obj;
+		planned.team = clusterTeam;
+		planned.clusterId = clusterId;
+		planned.clusterTier = clusterTier;
+		planned.waypointName = waypointName;
+		planned.templateName = templateName;
+		planned.upgradeName = upgradeName;
+		planned.checkId = checkId;
+		planned.rewardLabel = getRewardLabelForCheckId( checkId );
+		planned.resolvedPos = resolvedPos;
+		planned.clusterCenter = candidateCenter;
+		plannedOut.push_back( planned );
+	}
+
+	return ( plannedOut.size() == clusterChecks.size() );
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::isClusterCenterTerrainUsable( Coord3D candidateCenter, Real clusterOuterRadius ) const
+{
+	if ( TheTerrainLogic == NULL )
+		return FALSE;
+
+	candidateCenter.z = TheTerrainLogic->getGroundHeight( candidateCenter.x, candidateCenter.y );
+	if ( TheTerrainLogic->isUnderwater( candidateCenter.x, candidateCenter.y, NULL, NULL ) )
+		return FALSE;
+	if ( TheTerrainLogic->isCliffCell( candidateCenter.x, candidateCenter.y ) )
+		return FALSE;
+
+	const Real centerZ = candidateCenter.z;
+	const Real sampleRadius = std::max( 55.0f, clusterOuterRadius * kClusterCenterSampleRadiusScalar );
+	static const Real kCenterSampleAngles[] = {
+		0.0f,
+		0.78539816339f,
+		1.57079632679f,
+		2.35619449019f,
+		3.14159265359f,
+		3.92699071699f,
+		4.71238898038f,
+		5.49778714378f
+	};
+
+	for ( Int sampleIndex = 0; sampleIndex < (Int)ARRAY_SIZE( kCenterSampleAngles ); ++sampleIndex )
+	{
+		Coord3D samplePos = candidateCenter;
+		samplePos.x += cosf( kCenterSampleAngles[sampleIndex] ) * sampleRadius;
+		samplePos.y += sinf( kCenterSampleAngles[sampleIndex] ) * sampleRadius;
+		samplePos.z = TheTerrainLogic->getGroundHeight( samplePos.x, samplePos.y );
+		if ( TheTerrainLogic->isUnderwater( samplePos.x, samplePos.y, NULL, NULL ) )
+			return FALSE;
+		if ( TheTerrainLogic->isCliffCell( samplePos.x, samplePos.y ) )
+			return FALSE;
+		if ( fabs( samplePos.z - centerZ ) > kClusterCenterTerrainFlatnessTolerance )
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
 void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const MapConfig& config )
 {
-	m_spawnerCommandInProgress = TRUE;
+	struct SpawnerCommandGuard
+	{
+		Bool& flag;
+		Bool prev;
+		explicit SpawnerCommandGuard(Bool& f) : flag(f), prev(f) { flag = TRUE; }
+		~SpawnerCommandGuard() { flag = prev; }
+	} spawnerCommandGuard(m_spawnerCommandInProgress);
 
-	// When slot data from Archipelago is not in use, we fall back to INI config.
-	DEBUG_LOG( ( "[Archipelago] Using UnlockableChecksDemo.ini fallback—no slot data" ) );
+	DEBUG_LOG( ( "[Archipelago] Using %s spawn config", config.usesSlotData ? "Seed-Slot-Data.json" : "UnlockableChecksDemo.ini fallback" ) );
 
 	m_currentMapDamageOutputScalar = config.damageOutputScalar > 0.0f ? config.damageOutputScalar : 1.0f;
 	m_currentMapDefendRadius = config.defendRadius > 0.0f ? config.defendRadius : 0.0f;
@@ -1933,9 +2475,9 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 	else
 	{
 		checkIdsToAssign.reserve( config.unitCheckIds.size() );
-		for ( size_t i = 0; i < config.unitCheckIds.size(); ++i )
+		for ( size_t unitCheckIndex = 0; unitCheckIndex < config.unitCheckIds.size(); ++unitCheckIndex )
 		{
-			const AsciiString& id = config.unitCheckIds[i];
+			const AsciiString& id = config.unitCheckIds[unitCheckIndex];
 			Bool alreadyUnlocked = ( m_unlockedCheckIds.find( id ) != m_unlockedCheckIds.end() );
 			if ( !alreadyUnlocked && TheArchipelagoState )
 				alreadyUnlocked = TheArchipelagoState->isCheckComplete( id );
@@ -1943,9 +2485,14 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 				checkIdsToAssign.push_back( id );
 		}
 	}
-	// If all groups are already unlocked, still spawn with random IDs from full list.
-	if ( checkIdsToAssign.empty() )
+	// Demo fallback can replay completed checks; seeded mode must not invent or respawn completed selected checks.
+	if ( checkIdsToAssign.empty() && !config.usesSlotData )
 		checkIdsToAssign = config.unitCheckIds;
+	if ( checkIdsToAssign.empty() )
+	{
+		DEBUG_LOG( ( "[Archipelago] No uncompleted selected checks remain for map %s", mapName.str() ) );
+		return;
+	}
 	DEBUG_LOG( ( "UnlockableCheckSpawner: check assignment pool size=%d (total map checks=%d)", (Int)checkIdsToAssign.size(), (Int)config.unitCheckIds.size() ) );
 	std::vector<AsciiString> templatesToAssign = config.unitTemplates;
 	DEBUG_LOG( ( "UnlockableCheckSpawner: template assignment pool size=%d (total map templates=%d)", (Int)templatesToAssign.size(), (Int)config.unitTemplates.size() ) );
@@ -1954,34 +2501,20 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 	std::map<AsciiString, Int> clusterSpawnSkips;
 	std::map<AsciiString, std::vector<AsciiString> > clusterCheckIds;
 	std::map<AsciiString, Int> configuredIndexByCheckId;
-	for ( size_t i = 0; i < checkIdsToAssign.size(); ++i )
+	for ( size_t assignIndex = 0; assignIndex < checkIdsToAssign.size(); ++assignIndex )
 	{
 		for ( size_t j = 0; j < config.unitCheckIds.size() && j < config.unitClusterIds.size(); ++j )
 		{
-			if ( config.unitCheckIds[j] == checkIdsToAssign[i] && config.unitClusterIds[j].isNotEmpty() )
+			if ( config.unitCheckIds[j] == checkIdsToAssign[assignIndex] && config.unitClusterIds[j].isNotEmpty() )
 			{
 				clusterAssignedCounts[config.unitClusterIds[j]] += 1;
-				clusterCheckIds[config.unitClusterIds[j]].push_back( checkIdsToAssign[i] );
-				configuredIndexByCheckId[checkIdsToAssign[i]] = (Int)j;
+				clusterCheckIds[config.unitClusterIds[j]].push_back( checkIdsToAssign[assignIndex] );
+				configuredIndexByCheckId[checkIdsToAssign[assignIndex]] = (Int)j;
 				break;
 			}
 		}
 	}
 
-	struct PlannedClusterSpawn
-	{
-		Object* object;
-		Team* team;
-		AsciiString clusterId;
-		AsciiString clusterTier;
-		AsciiString waypointName;
-		AsciiString templateName;
-		AsciiString upgradeName;
-		AsciiString checkId;
-		AsciiString rewardLabel;
-		Coord3D resolvedPos;
-		Coord3D clusterCenter;
-	};
 	for ( size_t clusterListIndex = 0; clusterListIndex < config.clusterIds.size(); ++clusterListIndex )
 	{
 		const AsciiString& clusterId = config.clusterIds[clusterListIndex];
@@ -1996,6 +2529,11 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 			continue;
 
 		Team* clusterTeam = getOrCreateClusterTeam( clusterId, team );
+		if (TheAPCampSetup->ready() && (!clusterTeam || clusterTeam == team))
+		{
+			DEBUG_LOG(("[Archipelago] Foundry camp needs its own team: %s", clusterId.str()));
+			continue;
+		}
 		if ( clusterTeam == NULL )
 			clusterTeam = team;
 
@@ -2038,185 +2576,18 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 				clusterSpread = std::max( 90.0f, config.clusterSpreads[(size_t)configuredClusterIndex] );
 			if ( (size_t)configuredClusterIndex < config.clusterCenterReservedRadii.size() )
 				clusterMinRadius = std::max( 0.0f, config.clusterCenterReservedRadii[(size_t)configuredClusterIndex] );
+			if ( (size_t)configuredClusterIndex < config.clusterHasAbsoluteCenters.size()
+				&& config.clusterHasAbsoluteCenters[(size_t)configuredClusterIndex]
+				&& (size_t)configuredClusterIndex < config.clusterCenters.size() )
+			{
+				desiredCenter = config.clusterCenters[(size_t)configuredClusterIndex];
+			}
 		}
 		desiredCenter.z = TheTerrainLogic->getGroundHeight( desiredCenter.x, desiredCenter.y );
+		if (TheAPCampSetup->ready() && configuredClusterIndex >= 0)
+			clusterSpread = config.clusterSpreads[(size_t)configuredClusterIndex];
 
 		Real clusterMinSeparation = std::max( 54.0f, clusterSpread * 0.20f );
-		auto destroyPlannedObjects = [&]( std::vector<PlannedClusterSpawn>& planned ) -> void
-		{
-			for ( size_t destroyIndex = 0; destroyIndex < planned.size(); ++destroyIndex )
-			{
-				if ( planned[destroyIndex].object && TheGameLogic )
-					TheGameLogic->destroyObject( planned[destroyIndex].object );
-			}
-			planned.clear();
-		};
-
-		auto tryPlanClusterAtCenter = [&]( const Coord3D& candidateCenter, Real clusterOuterRadius, Real minSeparation, std::vector<PlannedClusterSpawn>& plannedOut ) -> Bool
-		{
-			std::vector<Coord3D> localOccupiedPositions;
-			plannedOut.clear();
-			localOccupiedPositions.reserve( clusterChecks.size() );
-
-			for ( size_t slotOrdinal = 0; slotOrdinal < clusterChecks.size(); ++slotOrdinal )
-			{
-				const AsciiString& checkId = clusterChecks[slotOrdinal];
-				const Int configuredIndex = configuredIndexByCheckId.find( checkId ) != configuredIndexByCheckId.end()
-					? configuredIndexByCheckId[checkId]
-					: -1;
-				UnsignedInt slotHash = hashIndex( config.configSeed ^ 0x9E3779B9u, (UnsignedInt)( configuredClusterIndex + 1 ) * 1024u + (UnsignedInt)slotOrdinal );
-				AsciiString templateName;
-				AsciiString upgradeName;
-				if ( clusterTier.compareNoCase( "hard" ) == 0 )
-				{
-					// Hard pockets are fully weighted-random now. Overlord variants remain strongly weighted
-					// in data, but we still resolve the visual variants by applying upgrades to the base hull
-					// after spawn so the planner fits the stock Overlord footprint reliably.
-					AsciiString weightedTemplate = pickWeightedClusterTemplate( config, clusterTier, slotHash );
-					if ( weightedTemplate.compareNoCase( "ChinaTankOverlordGattlingCannon" ) == 0
-						|| weightedTemplate.compareNoCase( "Tank_ChinaTankOverlordGattlingCannon" ) == 0 )
-					{
-						templateName = AsciiString( "ChinaTankOverlord" );
-						upgradeName = AsciiString( "Upgrade_ChinaOverlordGattlingCannon" );
-					}
-					else if ( weightedTemplate.compareNoCase( "ChinaTankOverlordPropagandaTower" ) == 0
-						|| weightedTemplate.compareNoCase( "Tank_ChinaTankOverlordPropagandaTower" ) == 0 )
-					{
-						templateName = AsciiString( "ChinaTankOverlord" );
-						upgradeName = AsciiString( "Upgrade_ChinaOverlordPropagandaTower" );
-					}
-					else if ( weightedTemplate.compareNoCase( "ChinaTankOverlordBattleBunker" ) == 0
-						|| weightedTemplate.compareNoCase( "Tank_ChinaTankOverlordBattleBunker" ) == 0 )
-					{
-						templateName = AsciiString( "ChinaTankOverlord" );
-						upgradeName = AsciiString( "Upgrade_ChinaOverlordBattleBunker" );
-					}
-					else
-					{
-						templateName = weightedTemplate;
-					}
-				}
-				else
-				{
-					templateName = pickWeightedClusterTemplate( config, clusterTier, slotHash );
-				}
-				if ( templateName.isEmpty() && configuredIndex >= 0 && (size_t)configuredIndex < config.unitTemplates.size() )
-					templateName = config.unitTemplates[(size_t)configuredIndex];
-				if ( templateName.isEmpty() )
-					templateName = templatesToAssign[(Int)( slotOrdinal % templatesToAssign.size() )];
-
-				const ThingTemplate* tmpl = TheThingFactory->findTemplate( templateName );
-				if ( tmpl == NULL )
-				{
-					const char* underscore = strchr( templateName.str(), '_' );
-					if ( underscore != NULL && underscore[1] != '\0' )
-					{
-						AsciiString fallbackTemplate = underscore + 1;
-						tmpl = TheThingFactory->findTemplate( fallbackTemplate );
-						if ( tmpl != NULL )
-						{
-							DEBUG_LOG( ( "[Archipelago] Spawn template alias %s resolved to stock template %s", templateName.str(), fallbackTemplate.str() ) );
-							templateName = fallbackTemplate;
-						}
-					}
-				}
-				if ( tmpl == NULL )
-				{
-					destroyPlannedObjects( plannedOut );
-					return FALSE;
-				}
-
-				Object* obj = TheThingFactory->newObject( tmpl, clusterTeam );
-				if ( obj == NULL )
-				{
-					destroyPlannedObjects( plannedOut );
-					return FALSE;
-				}
-
-				const Real clusterSeedAngle = ( configuredClusterIndex >= 0 && (size_t)configuredClusterIndex < config.clusterAngles.size() )
-					? config.clusterAngles[(size_t)configuredClusterIndex] + 0.35f * (Real)( configuredClusterIndex + 1 )
-					: 0.35f;
-				const Real angleJitter = ( ( (Real)( slotHash % 1000u ) / 1000.0f ) - 0.5f ) * ( 2.0f * kSpawnedClusterLocalAngleJitter );
-				const Real slotAngle = clusterSeedAngle + kSpawnedClusterGoldenAngle * (Real)slotOrdinal + angleJitter;
-				const Real ordinalAlpha = clusterChecks.size() > 0 ? ( (Real)slotOrdinal + 0.5f ) / (Real)clusterChecks.size() : 0.5f;
-				const Real radialAlpha = (Real)sqrt( ordinalAlpha );
-				const Real localOuterRadius = std::max( clusterOuterRadius, clusterMinRadius + 1.0f );
-				const Real localRadius = clusterMinRadius
-					+ ( localOuterRadius - clusterMinRadius )
-					* ( kSpawnedClusterLocalMinRadiusScalar
-						+ ( kSpawnedClusterLocalMaxRadiusScalar - kSpawnedClusterLocalMinRadiusScalar ) * radialAlpha );
-
-				Coord3D desiredPos = candidateCenter;
-				desiredPos.x += cosf( slotAngle ) * localRadius;
-				desiredPos.y += sinf( slotAngle ) * localRadius;
-				desiredPos.z = TheTerrainLogic->getGroundHeight( desiredPos.x, desiredPos.y );
-
-				Coord3D resolvedPos = desiredPos;
-				if ( !resolveTrackableSpawnPosition( obj, candidateCenter, desiredPos, minSeparation, clusterMinRadius, clusterOuterRadius, &resolvedPos, &localOccupiedPositions ) )
-				{
-					if ( TheGameLogic )
-						TheGameLogic->destroyObject( obj );
-					destroyPlannedObjects( plannedOut );
-					return FALSE;
-				}
-
-				localOccupiedPositions.push_back( resolvedPos );
-				PlannedClusterSpawn planned;
-				planned.object = obj;
-				planned.team = clusterTeam;
-				planned.clusterId = clusterId;
-				planned.clusterTier = clusterTier;
-				planned.waypointName = waypointName;
-				planned.templateName = templateName;
-				planned.upgradeName = upgradeName;
-				planned.checkId = checkId;
-				planned.rewardLabel = getRewardLabelForCheckId( checkId );
-				planned.resolvedPos = resolvedPos;
-				planned.clusterCenter = candidateCenter;
-				plannedOut.push_back( planned );
-			}
-
-			return ( plannedOut.size() == clusterChecks.size() );
-		};
-
-		auto isClusterCenterTerrainUsable = [&]( Coord3D candidateCenter, Real clusterOuterRadius ) -> Bool
-		{
-			candidateCenter.z = TheTerrainLogic->getGroundHeight( candidateCenter.x, candidateCenter.y );
-			if ( TheTerrainLogic->isUnderwater( candidateCenter.x, candidateCenter.y, NULL, NULL ) )
-				return FALSE;
-			if ( TheTerrainLogic->isCliffCell( candidateCenter.x, candidateCenter.y ) )
-				return FALSE;
-
-			const Real centerZ = candidateCenter.z;
-			const Real sampleRadius = std::max( 55.0f, clusterOuterRadius * kClusterCenterSampleRadiusScalar );
-			static const Real kCenterSampleAngles[] = {
-				0.0f,
-				0.78539816339f,
-				1.57079632679f,
-				2.35619449019f,
-				3.14159265359f,
-				3.92699071699f,
-				4.71238898038f,
-				5.49778714378f
-			};
-
-			for ( Int sampleIndex = 0; sampleIndex < (Int)ARRAY_SIZE( kCenterSampleAngles ); ++sampleIndex )
-			{
-				Coord3D samplePos = candidateCenter;
-				samplePos.x += cosf( kCenterSampleAngles[sampleIndex] ) * sampleRadius;
-				samplePos.y += sinf( kCenterSampleAngles[sampleIndex] ) * sampleRadius;
-				samplePos.z = TheTerrainLogic->getGroundHeight( samplePos.x, samplePos.y );
-				if ( TheTerrainLogic->isUnderwater( samplePos.x, samplePos.y, NULL, NULL ) )
-					return FALSE;
-				if ( TheTerrainLogic->isCliffCell( samplePos.x, samplePos.y ) )
-					return FALSE;
-				if ( fabs( samplePos.z - centerZ ) > kClusterCenterTerrainFlatnessTolerance )
-					return FALSE;
-			}
-
-			return TRUE;
-		};
-
 		std::vector<PlannedClusterSpawn> clusterPlan;
 		Bool clusterFitFound = FALSE;
 		Coord3D selectedCenter = desiredCenter;
@@ -2247,7 +2618,26 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 		const Real inwardNormY = inwardDirLen > 0.1f ? inwardDirY / inwardDirLen : sinf( clusterAngle );
 		const Real lateralNormX = -inwardNormY;
 		const Real lateralNormY = inwardNormX;
-		for ( Int searchPhase = 0; searchPhase < 4 && !clusterFitFound; ++searchPhase )
+		if (TheAPCampSetup->ready() && TheTerrainLogic
+			&& !TheTerrainLogic->isUnderwater(desiredCenter.x, desiredCenter.y, NULL, NULL)
+			&& !TheTerrainLogic->isCliffCell(desiredCenter.x, desiredCenter.y))
+		{
+			// V3 placements are authored: try exact authored center/radius directly without rejecting
+			// gentle perimeter slopes on an arbitrary 8-point ring, while each individual unit still
+			// undergoes full pathfinder, water, cliff, separation, and object-clearance checks.
+			clusterFitFound = tryPlanClusterAtCenter(config, clusterChecks, configuredIndexByCheckId, configuredClusterIndex,
+				clusterTier, clusterId, waypointName, templatesToAssign, clusterTeam, desiredCenter, clusterSpread,
+				clusterMinRadius, clusterMinSeparation, clusterPlan);
+			if (!clusterFitFound)
+			{
+				const Real tightSeparation = std::max(36.0f, clusterMinSeparation * 0.65f);
+				clusterFitFound = tryPlanClusterAtCenter(config, clusterChecks, configuredIndexByCheckId, configuredClusterIndex,
+					clusterTier, clusterId, waypointName, templatesToAssign, clusterTeam, desiredCenter, clusterSpread,
+					clusterMinRadius, tightSeparation, clusterPlan);
+			}
+		}
+		// V3 placements are authored. Never silently relocate or enlarge a camp.
+		for ( Int searchPhase = 0; !TheAPCampSetup->ready() && searchPhase < 4 && !clusterFitFound; ++searchPhase )
 		{
 			const Real minSeparation = searchPhase == 0
 				? clusterMinSeparation
@@ -2264,7 +2654,7 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 				const Coord3D& preferredCenter = preferredCenters[preferredIndex];
 				if ( !isClusterCenterTerrainUsable( preferredCenter, clusterOuterRadius ) )
 					continue;
-				if ( tryPlanClusterAtCenter( preferredCenter, clusterOuterRadius, minSeparation, clusterPlan ) )
+				if ( tryPlanClusterAtCenter( config, clusterChecks, configuredIndexByCheckId, configuredClusterIndex, clusterTier, clusterId, waypointName, templatesToAssign, clusterTeam, preferredCenter, clusterOuterRadius, clusterMinRadius, minSeparation, clusterPlan ) )
 				{
 					selectedCenter = preferredCenter;
 					clusterFitFound = TRUE;
@@ -2304,7 +2694,7 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 					inwardCenter.z = TheTerrainLogic->getGroundHeight( inwardCenter.x, inwardCenter.y );
 					if ( !isClusterCenterTerrainUsable( inwardCenter, clusterOuterRadius ) )
 						continue;
-					if ( tryPlanClusterAtCenter( inwardCenter, clusterOuterRadius, minSeparation, clusterPlan ) )
+					if ( tryPlanClusterAtCenter( config, clusterChecks, configuredIndexByCheckId, configuredClusterIndex, clusterTier, clusterId, waypointName, templatesToAssign, clusterTeam, inwardCenter, clusterOuterRadius, clusterMinRadius, minSeparation, clusterPlan ) )
 					{
 						selectedCenter = inwardCenter;
 						clusterFitFound = TRUE;
@@ -2332,7 +2722,7 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 					candidateCenter.z = TheTerrainLogic->getGroundHeight( candidateCenter.x, candidateCenter.y );
 					if ( !isClusterCenterTerrainUsable( candidateCenter, clusterOuterRadius ) )
 						continue;
-					if ( tryPlanClusterAtCenter( candidateCenter, clusterOuterRadius, minSeparation, clusterPlan ) )
+					if ( tryPlanClusterAtCenter( config, clusterChecks, configuredIndexByCheckId, configuredClusterIndex, clusterTier, clusterId, waypointName, templatesToAssign, clusterTeam, candidateCenter, clusterOuterRadius, clusterMinRadius, minSeparation, clusterPlan ) )
 					{
 						selectedCenter = candidateCenter;
 						clusterFitFound = TRUE;
@@ -2358,28 +2748,30 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 				PlannedClusterSpawn& planned = clusterPlan[plannedIndex];
 				Object* obj = planned.object;
 				obj->setPosition( &planned.resolvedPos );
+			if (TheAPCampSetup->ready() && obj->isKindOf(KINDOF_AIRCRAFT))
+			{
+				Coord3D airborne = planned.resolvedPos; airborne.z += 100.0f;
+				obj->setPosition(&airborne);
+				obj->setStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_AIRBORNE_TARGET));
+			}
 			obj->setArchipelagoCheckId( planned.checkId );
+			if (TheAPCampSetup->ready()) TheAPCampSetup->attachRoot(obj, planned.checkId);
 			if ( planned.rewardLabel.isNotEmpty() )
 				obj->setName( planned.rewardLabel );
 			Real baseVisionRange = obj->getVisionRange();
 
-			m_spawnedUnits.push_back( obj );
-			m_spawnedUnitLastRevealPos.push_back( planned.resolvedPos );
-			m_spawnedUnitGuardPos.push_back( planned.resolvedPos );
-			m_spawnedUnitClusterIds.push_back( planned.clusterId );
-			m_spawnedUnitHasRevealed.push_back( FALSE );
-			m_spawnedUnitBaseVisionRanges.push_back( baseVisionRange );
+			SpawnedUnitRuntimeEntry entry;
+			entry.objectId = obj->getID();
+			entry.lastRevealPos = planned.resolvedPos;
+			entry.guardPos = TheAPCampSetup->owns(obj) ? planned.clusterCenter : planned.resolvedPos;
+			entry.clusterId = planned.clusterId;
+			entry.hasRevealed = FALSE;
+			entry.baseVisionRange = baseVisionRange;
 			{
 				BodyModuleInterface* spawnBody = obj->getBodyModule();
-				m_spawnedUnitBaselineMaxHP.push_back( spawnBody != nullptr ? spawnBody->getMaxHealth() : 0.0f );
+				entry.baselineMaxHP = spawnBody != nullptr ? spawnBody->getMaxHealth() : 0.0f;
 			}
-			m_spawnedUnitLastObservedDamageFrames.push_back( 0u );
-			m_spawnedUnitAlertUntilFrames.push_back( 0u );
-			m_spawnedUnitRetreatActive.push_back( FALSE );
-			m_spawnedUnitRetreatCooldownUntil.push_back( 0u );
-			m_spawnedUnitLastAggroCommandFrames.push_back( 0u );
-			m_spawnedUnitLastAggroTargetIds.push_back( INVALID_ID );
-			m_spawnedUnitRetaliationTargetIds.push_back( INVALID_ID );
+			m_spawnedUnits.push_back( entry );
 
 			if ( planned.team != NULL )
 				planned.team->setActive();
@@ -2398,6 +2790,12 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 				if ( upgradeTemplate != NULL && obj->affectedByUpgrade( upgradeTemplate ) && !obj->hasUpgrade( upgradeTemplate ) )
 					obj->giveUpgrade( upgradeTemplate );
 			}
+			if (TheAPCampSetup->owns(obj))
+			{
+				TheAPCampSetup->apply(obj);
+			}
+			else
+			{
 			Real vanillaMaxHealth = 0.0f;
 			if ( BodyModuleInterface* body = obj->getBodyModule() )
 				vanillaMaxHealth = body->getMaxHealth();
@@ -2410,6 +2808,7 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 				// 3x health multiplier for spawned cluster units.
 				const Real boostedMaxHealth = restoredMaxHealth * 3.0f;
 				body->setMaxHealth( boostedMaxHealth, FULLY_HEAL );
+			}
 			}
 
 			// Issue guard command at spawn so the engine's AIGuardMachine handles targeting,
@@ -2454,7 +2853,7 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 					const GuardMode guardMode = spawnIsArtillery
 						? GUARDMODE_GUARD_WITHOUT_PURSUIT
 						: GUARDMODE_NORMAL;
-					spawnAI->aiGuardPosition( &planned.resolvedPos, guardMode, CMD_FROM_SCRIPT );
+					spawnAI->aiGuardPosition( TheAPCampSetup->owns(obj) ? &planned.clusterCenter : &planned.resolvedPos, guardMode, CMD_FROM_SCRIPT );
 				}
 			}
 
@@ -2479,24 +2878,47 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 		const Int skippedCount = clusterSpawnSkips.find( clusterId ) != clusterSpawnSkips.end()
 			? clusterSpawnSkips.find( clusterId )->second
 			: 0;
+		(void)plannedCount;
+		(void)spawnedCount;
+		(void)skippedCount;
 		DEBUG_LOG( ( "[Archipelago] Cluster spawn summary: cluster=%s planned=%d spawned=%d skipped=%d",
 			clusterId.str(), plannedCount, spawnedCount, skippedCount ) );
 	}
 
-	m_spawnerCommandInProgress = FALSE;
+	// spawnerCommandGuard resets m_spawnerCommandInProgress on scope exit.
+}
+
+// ------------------------------------------------------------------------------------------------
+Object* UnlockableCheckSpawner::resolveSpawnedUnitObject( size_t index ) const
+{
+	if ( index >= m_spawnedUnits.size() || !TheGameLogic )
+		return NULL;
+	const ObjectID id = m_spawnedUnits[index].objectId;
+	if ( id == INVALID_ID )
+		return NULL;
+	return TheGameLogic->findObjectByID( id );
 }
 
 // ------------------------------------------------------------------------------------------------
 Real UnlockableCheckSpawner::getDamageOutputScalar( const Object* source ) const
 {
+	if (TheAPCampSetup->owns(source)) return TheAPCampSetup->damageScalar(source);
 	if ( !source || !m_enabled || m_spawnedUnits.empty() )
+		return 1.0f;
+	const ObjectID sourceId = source->getID();
+	if ( sourceId == INVALID_ID )
 		return 1.0f;
 	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
 	{
-		if ( m_spawnedUnits[i] == source )
+		if ( m_spawnedUnits[i].objectId == sourceId )
 			return m_currentMapDamageOutputScalar;
 	}
 	return 1.0f;
+}
+
+Real UnlockableCheckSpawner::applyCampDamageTypeScalar(const DamageInfo* info, Real amount) const
+{
+	return TheAPCampSetup->damageTypeScalar(info, amount);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2504,10 +2926,13 @@ Int UnlockableCheckSpawner::findSpawnedUnitIndex( const Object* obj ) const
 {
 	if ( obj == NULL )
 		return -1;
+	const ObjectID objId = obj->getID();
+	if ( objId == INVALID_ID )
+		return -1;
 
 	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
 	{
-		if ( m_spawnedUnits[i] == obj )
+		if ( m_spawnedUnits[i].objectId == objId )
 			return (Int)i;
 	}
 
@@ -2551,12 +2976,11 @@ Bool UnlockableCheckSpawner::isSpawnedUnitTemporarilyAlerted( const Object* obj 
 	Int index = findSpawnedUnitIndex( obj );
 	if ( index < 0 )
 		return FALSE;
-	if ( (size_t)index < m_spawnedUnitRetreatActive.size() && m_spawnedUnitRetreatActive[(size_t)index] )
+	if ( (size_t)index >= m_spawnedUnits.size() || m_spawnedUnits[(size_t)index].retreatActive )
 		return FALSE;
 
 	UnsignedInt now = TheGameLogic->getFrame();
-	return (size_t)index < m_spawnedUnitAlertUntilFrames.size()
-		&& m_spawnedUnitAlertUntilFrames[(size_t)index] > now;
+	return m_spawnedUnits[(size_t)index].alertUntilFrame > now;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2567,10 +2991,9 @@ void UnlockableCheckSpawner::updateClusterAlertState( UnsignedInt frame )
 
 	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
 	{
-		Object* obj = m_spawnedUnits[i];
-		if ( obj == NULL
-			|| i >= m_spawnedUnitLastObservedDamageFrames.size()
-			|| i >= m_spawnedUnitAlertUntilFrames.size() )
+		SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[i];
+		Object* obj = resolveSpawnedUnitObject( i );
+		if ( obj == NULL )
 		{
 			continue;
 		}
@@ -2581,22 +3004,22 @@ void UnlockableCheckSpawner::updateClusterAlertState( UnsignedInt frame )
 		// Guard against sentinel/uninitialized damage timestamps.
 		// The body module may return UINT_MAX before any real damage is dealt
 		// (e.g., from veterancy/health initialization at spawn).  If that
-		// poisons m_spawnedUnitLastObservedDamageFrames, no subsequent real
+		// poisons lastObservedDamageFrame, no subsequent real
 		// damage frame can ever exceed it, silently disabling all detection.
-		if ( m_spawnedUnitLastObservedDamageFrames[i] > frame )
-			m_spawnedUnitLastObservedDamageFrames[i] = 0u;
+		if ( entry.lastObservedDamageFrame > frame )
+			entry.lastObservedDamageFrame = 0u;
 
-		if ( lastDamageFrame > 0u && lastDamageFrame <= frame && lastDamageFrame > m_spawnedUnitLastObservedDamageFrames[i] )
+		if ( lastDamageFrame > 0u && lastDamageFrame <= frame && lastDamageFrame > entry.lastObservedDamageFrame )
 		{
-			m_spawnedUnitLastObservedDamageFrames[i] = lastDamageFrame;
-			const UnsignedInt alertUntil = lastDamageFrame + kSpawnedUnitThreatResponseFrames;
-			if ( alertUntil > m_spawnedUnitAlertUntilFrames[i] )
-				m_spawnedUnitAlertUntilFrames[i] = alertUntil;
+			entry.lastObservedDamageFrame = lastDamageFrame;
+			const UnsignedInt alertUntil = lastDamageFrame + getSpawnedUnitThreatResponseFrames(obj);
+			if ( alertUntil > entry.alertUntilFrame )
+				entry.alertUntilFrame = alertUntil;
 
 			// Propagate per-unit alert to the cluster so cluster-wide queries work.
-			if ( i < m_spawnedUnitClusterIds.size() && m_spawnedUnitClusterIds[i].isNotEmpty() )
+			if ( entry.clusterId.isNotEmpty() )
 			{
-				const AsciiString& cid = m_spawnedUnitClusterIds[i];
+				const AsciiString& cid = entry.clusterId;
 				if ( m_clusterAlertUntilFrames.find( cid ) == m_clusterAlertUntilFrames.end()
 					|| alertUntil > m_clusterAlertUntilFrames[cid] )
 				{
@@ -2625,46 +3048,50 @@ void UnlockableCheckSpawner::updateClusterAlertState( UnsignedInt frame )
 				}
 			}
 		}
-		else if ( m_spawnedUnitAlertUntilFrames[i] <= frame )
+		else if ( entry.alertUntilFrame <= frame )
 		{
-			m_spawnedUnitAlertUntilFrames[i] = 0u;
+			entry.alertUntilFrame = 0u;
 		}
 	}
 
 	// Expire stale cluster-level alerts and clear dead retaliation targets.
-	for ( std::map<AsciiString, UnsignedInt>::iterator it = m_clusterAlertUntilFrames.begin(); it != m_clusterAlertUntilFrames.end(); )
+	for ( std::map<AsciiString, UnsignedInt>::iterator alertIt = m_clusterAlertUntilFrames.begin(); alertIt != m_clusterAlertUntilFrames.end(); )
 	{
-		if ( it->second <= frame )
+		if ( alertIt->second <= frame )
 		{
-			m_clusterAlertThreatPositions.erase( it->first );
-			it = m_clusterAlertUntilFrames.erase( it );
+			m_clusterAlertThreatPositions.erase( alertIt->first );
+			std::map<AsciiString, UnsignedInt>::iterator eraseAlertIt = alertIt;
+			++alertIt;
+			m_clusterAlertUntilFrames.erase( eraseAlertIt );
 		}
 		else
 		{
-			++it;
+			++alertIt;
 		}
 	}
 
 	// Clear retaliation targets that are dead, invalid, or stale (cluster
 	// alert expired — no damage received recently).  Also clear per-unit
 	// retaliation targets that referenced the removed target.
-	for ( std::map<AsciiString, ObjectID>::iterator it = m_clusterRetaliationTargetIds.begin(); it != m_clusterRetaliationTargetIds.end(); )
+	for ( std::map<AsciiString, ObjectID>::iterator retaliationIt = m_clusterRetaliationTargetIds.begin(); retaliationIt != m_clusterRetaliationTargetIds.end(); )
 	{
-		Object* target = TheGameLogic->findObjectByID( it->second );
+		Object* target = TheGameLogic->findObjectByID( (ObjectID)retaliationIt->second );
 		const Bool isDead = ( target == NULL || target->isEffectivelyDead() );
-		const Bool isStale = !isClusterTemporarilyAlerted( it->first );
+		const Bool isStale = !isClusterTemporarilyAlerted( retaliationIt->first );
 		if ( isDead || isStale )
 		{
-			const ObjectID removedId = it->second;
-			for ( size_t u = 0; u < m_spawnedUnitRetaliationTargetIds.size(); ++u )
+			const ObjectID removedId = (ObjectID)retaliationIt->second;
+			for ( size_t u = 0; u < m_spawnedUnits.size(); ++u )
 			{
-				if ( m_spawnedUnitRetaliationTargetIds[u] == removedId )
-					m_spawnedUnitRetaliationTargetIds[u] = INVALID_ID;
+				if ( m_spawnedUnits[u].retaliationTargetId == removedId )
+					m_spawnedUnits[u].retaliationTargetId = INVALID_ID;
 			}
-			it = m_clusterRetaliationTargetIds.erase( it );
+			std::map<AsciiString, ObjectID>::iterator eraseRetaliationIt = retaliationIt;
+			++retaliationIt;
+			m_clusterRetaliationTargetIds.erase( eraseRetaliationIt );
 		}
 		else
-			++it;
+			++retaliationIt;
 	}
 }
 
@@ -2734,12 +3161,13 @@ void UnlockableCheckSpawner::triggerClusterRetreat( const AsciiString& clusterId
 
 	for ( size_t j = 0; j < m_spawnedUnits.size(); ++j )
 	{
-		Object* other = m_spawnedUnits[j];
+		SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[j];
+		Object* other = resolveSpawnedUnitObject( j );
 		if ( other == NULL || other->isEffectivelyDead() || other->isDestroyed() )
 			continue;
-		if ( j >= m_spawnedUnitClusterIds.size() || m_spawnedUnitClusterIds[j] != clusterId )
+		if ( entry.clusterId != clusterId )
 			continue;
-		if ( m_spawnedUnitRetreatActive[j] )
+		if ( entry.retreatActive )
 			continue;
 
 		// Artillery never retreats — it stays deployed and fires from its guard position.
@@ -2757,16 +3185,13 @@ void UnlockableCheckSpawner::triggerClusterRetreat( const AsciiString& clusterId
 		if ( otherAI == NULL )
 			continue;
 
-		m_spawnedUnitRetreatActive[j] = TRUE;
-		if ( j < m_spawnedUnitRetaliationTargetIds.size() )
-			m_spawnedUnitRetaliationTargetIds[j] = INVALID_ID;
+		entry.retreatActive = TRUE;
+		entry.retaliationTargetId = INVALID_ID;
 		otherAI->setAttitude( ATTITUDE_NORMAL );
 		otherAI->setCurrentVictim( NULL );
 		applyRetreatSpeedBoost( other, j );
-		if ( j < m_spawnedUnitGuardPos.size() )
-			otherAI->aiMoveToPosition( &m_spawnedUnitGuardPos[j], CMD_FROM_SCRIPT );
-		if ( j < m_spawnedUnitLastAggroTargetIds.size() )
-			m_spawnedUnitLastAggroTargetIds[j] = INVALID_ID;
+		otherAI->aiMoveToPosition( &entry.guardPos, CMD_FROM_SCRIPT );
+		entry.lastAggroTargetId = INVALID_ID;
 	}
 }
 
@@ -2821,7 +3246,7 @@ Bool UnlockableCheckSpawner::isSafeSupportAttackTarget( const Object* source, co
 	const Real friendlySafetyRadiusSqr = friendlySafetyRadius * friendlySafetyRadius;
 	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
 	{
-		Object* friendly = m_spawnedUnits[i];
+		Object* friendly = resolveSpawnedUnitObject( i );
 		if ( friendly == NULL || friendly == source || friendly == target )
 			continue;
 		if ( friendly->isEffectivelyDead() || friendly->isDestroyed() )
@@ -2953,7 +3378,8 @@ Bool UnlockableCheckSpawner::isCrusherChaseTemplate( const AsciiString& canonica
 		|| canonicalTemplateName.compareNoCase( "ChinaTankBattleMaster" ) == 0
 		|| canonicalTemplateName.compareNoCase( "ChinaTankGattling" ) == 0
 		|| canonicalTemplateName.compareNoCase( "ChinaTankDragon" ) == 0
-		|| canonicalTemplateName.compareNoCase( "ChinaTankOverlord" ) == 0;
+		|| canonicalTemplateName.compareNoCase( "ChinaTankOverlord" ) == 0
+		|| canonicalTemplateName.compareNoCase( "ChinaTankEmperor" ) == 0;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2969,10 +3395,63 @@ Bool UnlockableCheckSpawner::isSupportAttackTemplate( const AsciiString& canonic
 Bool UnlockableCheckSpawner::isArtillerySupportTemplate( const AsciiString& canonicalTemplateName ) const
 {
 	return canonicalTemplateName.compareNoCase( "ChinaVehicleNukeLauncher" ) == 0
-		|| canonicalTemplateName.compareNoCase( "ChinaVehicleInfernoCannon" ) == 0;
+		|| canonicalTemplateName.compareNoCase( "ChinaVehicleInfernoCannon" ) == 0
+		|| canonicalTemplateName.compareNoCase( "AmericaVehicleTomahawk" ) == 0
+		|| canonicalTemplateName.compareNoCase( "GLAVehicleScudLauncher" ) == 0;
 }
 
 // ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::prepareCampTeams( const MapConfig& config, Bool loadingSaveGame )
+{
+	// Legacy demo configurations keep their existing creation path.
+	if ( !config.usesSlotData || !TheAPCampSetup->ready() )
+		return;
+	Team* ownerTeam = getEnemyTeam( config );
+	if ( !ownerTeam )
+		throw SC_INVALID_DATA;
+	for ( size_t i = 0; i < config.clusterIds.size(); ++i )
+	{
+		if ( loadingSaveGame )
+		{
+			// Runtime garrison teams can own IDs below the camp teams. Creating
+			// singleton instances now would steal those saved IDs before TeamFactory
+			// restores them. Prepare the prototype only; native xfer creates instances.
+			const AsciiString name = buildSpawnedClusterTeamName( config.clusterIds[i] );
+			if ( !TheTeamFactory->findTeamPrototype( name ) )
+			{
+				Player* owner = ownerTeam->getControllingPlayer();
+				if ( !owner || config.clusterIds[i].isEmpty() )
+					throw SC_INVALID_DATA;
+				Dict dict;
+				TheTeamFactory->initTeam( name, KEYNAME( owner->getPlayerNameKey() ), TRUE, &dict, FALSE );
+			}
+			continue;
+		}
+		Team* campTeam = getOrCreateClusterTeam( config.clusterIds[i], ownerTeam );
+		if ( !campTeam || campTeam == ownerTeam )
+			throw SC_INVALID_DATA;
+	}
+}
+
+void UnlockableCheckSpawner::finishSaveGameLoad()
+{
+	if ( !m_enabled || !m_hasCurrentMapConfig )
+		return;
+	// runAfterMapLoad has cleared tracking, but has not created replacement units.
+	// Do not reset setup, grant upgrades, heal, rescale, or issue AI orders here.
+	if ( !m_spawnedUnits.empty() )
+		return;
+	for ( size_t i = 0; i < m_currentMapConfig.clusterIds.size(); ++i )
+	{
+		const AsciiString& id = m_currentMapConfig.clusterIds[i];
+		Team* team = TheTeamFactory->findTeam( buildSpawnedClusterTeamName( id ) );
+		if ( team ) m_clusterTeamIds[id] = team->getID();
+	}
+	rebuildRuntimeStateFromLoadedObjects( m_currentMapConfig );
+	DEBUG_LOG(("[Archipelago] Restored save-game tracking: %d roots, %d completed checks",
+		(Int)m_spawnedUnits.size(), (Int)m_unlockedCheckIds.size()));
+}
+
 Team* UnlockableCheckSpawner::getOrCreateClusterTeam( const AsciiString& clusterId, Team* fallbackTeam )
 {
 	if ( clusterId.isEmpty() || fallbackTeam == NULL || TheTeamFactory == NULL )
@@ -3016,20 +3495,62 @@ Bool UnlockableCheckSpawner::isSpawnedUnit( const Object* obj ) const
 	return ( obj != NULL && m_enabled && findSpawnedUnitIndex( obj ) >= 0 ) ? TRUE : FALSE;
 }
 
-// ------------------------------------------------------------------------------------------------
-Bool UnlockableCheckSpawner::isSpawnedUnitInForcedRetreat( const Object* obj ) const
+void UnlockableCheckSpawner::forgetCampObject(const Object* obj)
 {
-	if ( obj == NULL || !m_enabled )
-		return FALSE;
-	Int index = findSpawnedUnitIndex( obj );
-	if ( index < 0 || (size_t)index >= m_spawnedUnitRetreatActive.size() )
-		return FALSE;
-	return m_spawnedUnitRetreatActive[(size_t)index];
+	if (obj == NULL) return;
+	const ObjectID objId = obj->getID();
+	if (objId == INVALID_ID) return;
+	for (size_t i = 0; i < m_spawnedUnits.size(); ++i)
+		if (m_spawnedUnits[i].objectId == objId) m_spawnedUnits[i].objectId = INVALID_ID;
+}
+
+void UnlockableCheckSpawner::clearTrackingWithoutDestroy()
+{
+	m_spawnedUnits.clear();
+	m_pendingLoadedUnitStates.clear();
+	m_clusterAlertUntilFrames.clear();
+	m_clusterAlertThreatPositions.clear();
+	m_clusterRetaliationTargetIds.clear();
+	m_clusterTeamIds.clear();
 }
 
 // ------------------------------------------------------------------------------------------------
-GuardMode UnlockableCheckSpawner::getGuardModeForUnit( const Object* ) const
+Bool UnlockableCheckSpawner::isSpawnedArtilleryUnit( const Object* obj ) const
 {
+	return TheAPCombatBehavior->isFixedArtillery(obj);
+}
+Bool UnlockableCheckSpawner::isArchivedRangedGuardBehaviorEnabled() const
+{
+	return !(TheArchipelagoState && TheArchipelagoState->hasVerifiedSlotData()
+		&& TheArchipelagoState->getSlotData()->isFoundry());
+}
+AsciiString UnlockableCheckSpawner::getCampTier( const Object* obj ) const
+{
+	const ArchipelagoSlotCluster* camp = TheAPCampSetup->cluster(obj);
+	if (camp) return camp->tier;
+	const Int index = findSpawnedUnitIndex(obj);
+	if (index < 0 || (size_t)index >= m_spawnedUnits.size()) return AsciiString::TheEmptyString;
+	const Int cluster = findConfiguredClusterIndex(m_currentMapConfig, m_spawnedUnits[(size_t)index].clusterId);
+	return cluster >= 0 && (size_t)cluster < m_currentMapConfig.clusterTiers.size()
+		? m_currentMapConfig.clusterTiers[cluster] : AsciiString::TheEmptyString;
+}
+
+Bool UnlockableCheckSpawner::isSpawnedUnitInForcedRetreat( const Object* obj ) const
+{
+	if (TheAPCampSetup->isReturningChild(obj)) return TRUE;
+	if ( obj == NULL || !m_enabled )
+		return FALSE;
+	Int index = findSpawnedUnitIndex( obj );
+	if ( index < 0 || (size_t)index >= m_spawnedUnits.size() )
+		return FALSE;
+	return m_spawnedUnits[(size_t)index].retreatActive;
+}
+
+// ------------------------------------------------------------------------------------------------
+GuardMode UnlockableCheckSpawner::getGuardModeForUnit( const Object* obj ) const
+{
+	if (TheAPCampSetup->owns(obj))
+		return TheAPCombatBehavior->isFixedArtillery(obj) ? GUARDMODE_GUARD_WITHOUT_PURSUIT : GUARDMODE_NORMAL;
 	// All spawned units use GUARD_WITHOUT_PURSUIT so the engine's guard
 	// machine never chases targets outside the guard area.  Pursuit caused
 	// a retreat-chase loop: unit pursues target → exits guard radius →
@@ -3040,14 +3561,14 @@ GuardMode UnlockableCheckSpawner::getGuardModeForUnit( const Object* ) const
 // ------------------------------------------------------------------------------------------------
 const Coord3D* UnlockableCheckSpawner::getGuardPositionForUnit( const Object* obj ) const
 {
-	if ( !obj || !m_enabled || m_spawnedUnits.empty() || m_spawnedUnitGuardPos.size() != m_spawnedUnits.size() )
+	const ArchipelagoSlotCluster* camp = TheAPCampSetup->cluster(obj);
+	if (camp) return &camp->center;
+	if ( !obj || !m_enabled || m_spawnedUnits.empty() )
 		return nullptr;
-	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
-	{
-		if ( m_spawnedUnits[i] == obj )
-			return &m_spawnedUnitGuardPos[i];
-	}
-	return nullptr;
+	const Int index = findSpawnedUnitIndex( obj );
+	if ( index < 0 || (size_t)index >= m_spawnedUnits.size() )
+		return nullptr;
+	return &m_spawnedUnits[(size_t)index].guardPos;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3092,9 +3613,9 @@ Bool UnlockableCheckSpawner::applyProtectionToDamage( Object* target, DamageInfo
 	AsciiString damageLabel;
 	Real bestMultiplier = 1.0f;
 
-	for ( size_t i = 0; i < m_protectionRules.size(); ++i )
+	for ( size_t damageProtectionRuleIndex = 0; damageProtectionRuleIndex < m_protectionRules.size(); ++damageProtectionRuleIndex )
 	{
-		const ProtectionRule& rule = m_protectionRules[i];
+		const ProtectionRule& rule = m_protectionRules[damageProtectionRuleIndex];
 		AsciiString matchedLabel;
 		if ( !evaluateProtectionRuleMatch(
 			rule,
@@ -3249,9 +3770,9 @@ Bool UnlockableCheckSpawner::isProtectionActionImmune(
 		weaponLabels.push_back( weaponName );
 	appendDerivedSpecialPowerLabels( specialPowerName, specialPowerLabels );
 
-	for ( size_t i = 0; i < m_protectionRules.size(); ++i )
+	for ( size_t actionProtectionRuleIndex = 0; actionProtectionRuleIndex < m_protectionRules.size(); ++actionProtectionRuleIndex )
 	{
-		const ProtectionRule& rule = m_protectionRules[i];
+		const ProtectionRule& rule = m_protectionRules[actionProtectionRuleIndex];
 		if ( rule.effectKind != PROTECTION_EFFECT_IMMUNITY )
 			continue;
 
@@ -3303,14 +3824,44 @@ Bool UnlockableCheckSpawner::isProtectionDisabledTypeImmune( const Object* targe
 }
 
 // ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::shouldIssueAggroCommand( size_t index, const Object* target, UnsignedInt frame, UnsignedInt throttleFrames ) const
+{
+	if ( index >= m_spawnedUnits.size() )
+		return TRUE;
+
+	const ObjectID targetId = target ? target->getID() : INVALID_ID;
+	if ( m_spawnedUnits[index].lastAggroTargetId != targetId )
+		return TRUE;
+
+	return ( frame - m_spawnedUnits[index].lastAggroCommandFrame ) >= throttleFrames;
+}
+
+// ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::markAggroCommandIssued( size_t index, const Object* target, UnsignedInt frame )
+{
+	if ( index >= m_spawnedUnits.size() )
+		return;
+	m_spawnedUnits[index].lastAggroCommandFrame = frame;
+	m_spawnedUnits[index].lastAggroTargetId = target ? target->getID() : INVALID_ID;
+}
+
+// ------------------------------------------------------------------------------------------------
 void UnlockableCheckSpawner::update()
 {
+	TheAPCampSetup->update();
 	if ( !m_enabled || !TheGameLogic )
 		return;
 
 	// Flag all AI commands issued during this update as spawner-originated so
 	// isAllowedToRespondToAiCommands can distinguish them from map scripts.
-	m_spawnerCommandInProgress = TRUE;
+	// RAII guard guarantees reset on every early return or exception path.
+	struct SpawnerCommandGuard
+	{
+		Bool& flag;
+		Bool prev;
+		explicit SpawnerCommandGuard(Bool& f) : flag(f), prev(f) { flag = TRUE; }
+		~SpawnerCommandGuard() { flag = prev; }
+	} spawnerCommandGuard(m_spawnerCommandInProgress);
 
 	UnsignedInt frame = TheGameLogic->getFrame();
 
@@ -3374,67 +3925,36 @@ void UnlockableCheckSpawner::update()
 		s_rainbowColor.blue  = ( b - 0.5f ) * ( kTintStrength * 2.0f );
 	}
 
-	auto shouldIssueAggroCommand = [&]( size_t index, Object* target, UnsignedInt throttleFrames = kSpawnedUnitAggroCommandThrottleFrames ) -> Bool
-	{
-		if ( index >= m_spawnedUnitLastAggroCommandFrames.size() || index >= m_spawnedUnitLastAggroTargetIds.size() )
-			return TRUE;
-
-		const ObjectID targetId = target ? target->getID() : INVALID_ID;
-		if ( m_spawnedUnitLastAggroTargetIds[index] != targetId )
-			return TRUE;
-
-		return ( frame - m_spawnedUnitLastAggroCommandFrames[index] ) >= throttleFrames;
-	};
-
-	auto markAggroCommandIssued = [&]( size_t index, Object* target ) -> void
-	{
-		if ( index >= m_spawnedUnitLastAggroCommandFrames.size() || index >= m_spawnedUnitLastAggroTargetIds.size() )
-			return;
-		m_spawnedUnitLastAggroCommandFrames[index] = frame;
-		m_spawnedUnitLastAggroTargetIds[index] = target ? target->getID() : INVALID_ID;
-	};
-
 	for ( size_t i = 0; i < m_spawnedUnits.size(); )
 	{
-		Object* obj = m_spawnedUnits[i];
+		SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[i];
+		Object* obj = resolveSpawnedUnitObject( i );
 		if ( !obj || obj->isEffectivelyDead() )
 		{
 			if ( obj )
 				restoreRetreatSpeedBoost( obj, i );
 
 			// Undo our reveal before removing (must do or spawn spot stays revealed)
-			if ( localMask && ThePartitionManager && i < m_spawnedUnitLastRevealPos.size() && i < m_spawnedUnitHasRevealed.size() && m_spawnedUnitHasRevealed[i] )
+			if ( localMask && ThePartitionManager && entry.hasRevealed )
 			{
-				const Coord3D& last = m_spawnedUnitLastRevealPos[i];
+				const Coord3D& last = entry.lastRevealPos;
 				ThePartitionManager->undoShroudReveal( last.x, last.y, 50.0f, localMask );
 			}
 			m_spawnedUnits.erase( m_spawnedUnits.begin() + (Int)i );
-			m_spawnedUnitLastRevealPos.erase( m_spawnedUnitLastRevealPos.begin() + (Int)i );
-			m_spawnedUnitGuardPos.erase( m_spawnedUnitGuardPos.begin() + (Int)i );
-			m_spawnedUnitClusterIds.erase( m_spawnedUnitClusterIds.begin() + (Int)i );
-			m_spawnedUnitHasRevealed.erase( m_spawnedUnitHasRevealed.begin() + (Int)i );
-			m_spawnedUnitBaseVisionRanges.erase( m_spawnedUnitBaseVisionRanges.begin() + (Int)i );
-			m_spawnedUnitBaselineMaxHP.erase( m_spawnedUnitBaselineMaxHP.begin() + (Int)i );
-			m_spawnedUnitLastObservedDamageFrames.erase( m_spawnedUnitLastObservedDamageFrames.begin() + (Int)i );
-			m_spawnedUnitAlertUntilFrames.erase( m_spawnedUnitAlertUntilFrames.begin() + (Int)i );
-			m_spawnedUnitRetreatActive.erase( m_spawnedUnitRetreatActive.begin() + (Int)i );
-			m_spawnedUnitLastAggroCommandFrames.erase( m_spawnedUnitLastAggroCommandFrames.begin() + (Int)i );
-			m_spawnedUnitLastAggroTargetIds.erase( m_spawnedUnitLastAggroTargetIds.begin() + (Int)i );
-			m_spawnedUnitRetaliationTargetIds.erase( m_spawnedUnitRetaliationTargetIds.begin() + (Int)i );
 			continue;
 		}
 
 		// Shroud: always undo at last before revealing at current (prevents stacking, reveal follows unit)
 		const Real kRevealRadius = 50.0f;
-		if ( localMask && ThePartitionManager && i < m_spawnedUnitLastRevealPos.size() && i < m_spawnedUnitHasRevealed.size() )
+		if ( localMask && ThePartitionManager )
 		{
 			const Coord3D* pos = obj->getPosition();
-			Coord3D& last = m_spawnedUnitLastRevealPos[i];
-			if ( m_spawnedUnitHasRevealed[i] )
+			Coord3D& last = entry.lastRevealPos;
+			if ( entry.hasRevealed )
 				ThePartitionManager->undoShroudReveal( last.x, last.y, kRevealRadius, localMask );
 			ThePartitionManager->doShroudReveal( pos->x, pos->y, kRevealRadius, localMask );
 			last = *pos;
-			m_spawnedUnitHasRevealed[i] = TRUE;
+			entry.hasRevealed = TRUE;
 		}
 
 		// Rainbow tint (re-apply every frame; Drawable update may clear it)
@@ -3452,6 +3972,13 @@ void UnlockableCheckSpawner::update()
 			(UnsignedByte)( mg * 255.0f ),
 			(UnsignedByte)( mb * 255.0f ),
 			255 );
+		if ( IsAPLogicMapRadarColorsEnabled() && TheAPCampSetup && TheAPCampSetup->owns( obj ) )
+		{
+			const ArchipelagoSlotCluster* radarCamp = TheAPCampSetup->cluster( obj );
+			Color logicCol = mapColor;
+			if ( radarCamp && APLogicMapLookupCampRadarColor( radarCamp->clusterKey, &logicCol ) )
+				mapColor = logicCol;
+		}
 		obj->setCustomIndicatorColor( mapColor );
 		if ( TheRadar )
 		{
@@ -3460,14 +3987,111 @@ void UnlockableCheckSpawner::update()
 				ro->setColor( mapColor );
 		}
 
+		if (TheAPCampSetup->owns(obj))
+		{
+			const ArchipelagoSlotCluster* camp = TheAPCampSetup->cluster(obj);
+			// Let the retail AIGuardMachine own target choice, approach, firing,
+			// crushing, deploy transitions, and return-to-post behavior. The only
+			// movement command here is a last-resort leash if an external effect
+			// pushes a unit beyond its authored maximum chase radius.
+			{
+				AIUpdateInterface* ai = obj->getAIUpdateInterface();
+				if ( ai != NULL )
+				{
+					const Coord3D& guardPos = entry.guardPos;
+					const Coord3D* curPos = obj->getPosition();
+					const Real dx = curPos->x - guardPos.x;
+					const Real dy = curPos->y - guardPos.y;
+					const Real distSqr = dx * dx + dy * dy;
+					const Real unitMaxChaseRadius = camp->maxChaseRadius;
+					const Real unitDefendRadius = camp->defendRadius;
+					const Real maxChaseSqr = unitMaxChaseRadius > 0.0f
+						? unitMaxChaseRadius * unitMaxChaseRadius
+						: 0.0f;
+					const Real defendSqr = unitDefendRadius > 0.0f
+						? unitDefendRadius * unitDefendRadius
+						: 0.0f;
+					Bool returningToGuard = entry.retreatActive;
+
+					const ThingTemplate* tmpl = obj->getTemplate();
+					const AsciiString canonicalName = tmpl
+						? getCanonicalSpawnTemplateName( tmpl->getName() )
+						: AsciiString::TheEmptyString;
+					const Bool isArtillery = isArtillerySupportTemplate( canonicalName );
+					const AsciiString& clusterId = entry.clusterId;
+					const Real configuredBaseVision = entry.baseVisionRange > 0.0f
+						? entry.baseVisionRange
+						: obj->getVisionRange();
+					const Real normalVision = isArtillery
+						? kSpawnedArtilleryVisionRange
+						: std::max( configuredBaseVision, kSpawnedUnitBaseVisionRange );
+					const Real desiredVision = isClusterTemporarilyAlerted( clusterId ) && !returningToGuard
+						? std::max( normalVision, kSpawnedUnitThreatResponseVisionRange )
+						: normalVision;
+					if ( obj->getVisionRange() != desiredVision )
+						obj->setVisionRange( desiredVision );
+
+					// A no-pursuit artillery guard may keep an attack goal after that
+					// target crosses inside its minimum range. Drop only that stale goal
+					// and let the retail guard scan choose another legal target.
+					if ( isArtillery && !returningToGuard )
+					{
+						Object* artilleryTarget = ai->getCurrentVictim();
+						if ( artilleryTarget == NULL )
+							artilleryTarget = ai->getGoalObject();
+						if ( artilleryTarget != NULL
+							&& !artilleryTarget->isEffectivelyDead()
+							&& !artilleryTarget->isDestroyed()
+							&& ( !canSpawnedUnitFireAtTarget( obj, artilleryTarget )
+								|| !isSafeSupportAttackTarget( obj, artilleryTarget, canonicalName ) ) )
+						{
+							ai->setCurrentVictim( NULL );
+							if ( obj->getTeam() != NULL )
+								obj->getTeam()->setTeamTargetObject( NULL );
+							ai->setAttitude( ATTITUDE_NORMAL );
+							ai->aiGuardPosition( &guardPos, getGuardModeForUnit( obj ), CMD_FROM_SCRIPT );
+						}
+					}
+
+					const Bool ignoreGuardLeash = FALSE;
+					if ( !ignoreGuardLeash && !returningToGuard && maxChaseSqr > 0.0f && distSqr > maxChaseSqr )
+					{
+						entry.retreatActive = TRUE;
+						returningToGuard = TRUE;
+						ai->setCurrentVictim( NULL );
+						ai->setAttitude( ATTITUDE_NORMAL );
+						ai->aiMoveToPosition( &guardPos, CMD_FROM_SCRIPT );
+					}
+					else if ( returningToGuard && ( defendSqr <= 0.0f || distSqr <= defendSqr ) )
+					{
+						entry.retreatActive = FALSE;
+						ai->setAttitude( ATTITUDE_NORMAL );
+						ai->aiGuardPosition( &guardPos, getGuardModeForUnit( obj ), CMD_FROM_SCRIPT );
+					}
+					else if ( returningToGuard && ai->isIdle() && ( frame % 15u ) == 0u )
+					{
+						ai->setCurrentVictim( NULL );
+						ai->setAttitude( ATTITUDE_NORMAL );
+						ai->aiMoveToPosition( &guardPos, CMD_FROM_SCRIPT );
+					}
+
+					Locomotor* loco = ai->getCurLocomotor();
+					if ( loco != NULL )
+						loco->setSpeedMultiplier( kSpawnedUnitBaseSpeedScalar );
+				}
+			}
+
+			++i;
+			continue;
+		}
+
 		// --- Per-unit state machine: GUARDING / RETALIATING / RETREATING ---
-		if ( i < m_spawnedUnitGuardPos.size() && i < m_spawnedUnitRetaliationTargetIds.size() )
 		{
 			AIUpdateInterface* ai = obj->getAIUpdateInterface();
 			if ( ai )
 			{
 				const Coord3D* curPos = obj->getPosition();
-				const Coord3D& guardPos = m_spawnedUnitGuardPos[i];
+				const Coord3D& guardPos = entry.guardPos;
 				const Real dx = curPos->x - guardPos.x;
 				const Real dy = curPos->y - guardPos.y;
 				const Real distSqr = dx * dx + dy * dy;
@@ -3478,7 +4102,7 @@ void UnlockableCheckSpawner::update()
 				const Bool isArtillery = isArtillerySupportTemplate( canonicalName );
 
 				// --- Cluster retaliation target lookup ---
-				const AsciiString& clusterId = ( i < m_spawnedUnitClusterIds.size() ) ? m_spawnedUnitClusterIds[i] : AsciiString::TheEmptyString;
+				const AsciiString& clusterId = entry.clusterId;
 				Object* clusterRetaliationTarget = NULL;
 				if ( clusterId.isNotEmpty() )
 				{
@@ -3501,7 +4125,7 @@ void UnlockableCheckSpawner::update()
 					|| distSqr <= ( defendSqr > 0.0f ? defendSqr : maxChaseSqr );
 
 				// --- Per-unit retaliation target lifecycle ---
-				ObjectID& unitRetaliationId = m_spawnedUnitRetaliationTargetIds[i];
+				ObjectID& unitRetaliationId = entry.retaliationTargetId;
 
 				// Clear stale per-unit target.
 				if ( unitRetaliationId != INVALID_ID )
@@ -3514,14 +4138,13 @@ void UnlockableCheckSpawner::update()
 				// Post-retreat cooldown: blocks both cluster propagation AND
 				// direct-hit retaliation movement for a few seconds after retreat
 				// so the unit holds position and fires defensively.
-				const Bool inCooldown = ( i < m_spawnedUnitRetreatCooldownUntil.size()
-					&& m_spawnedUnitRetreatCooldownUntil[i] > frame );
+				const Bool inCooldown = ( entry.retreatCooldownUntil > frame );
 
 				// Suppress retaliation while retreating: the unit must reach its
 				// guard radius before it can engage again.  Clear any target that
 				// was set by the damage pipeline during retreat, and skip cluster
 				// propagation entirely.
-				if ( m_spawnedUnitRetreatActive[i] )
+				if ( entry.retreatActive )
 				{
 					unitRetaliationId = INVALID_ID;
 				}
@@ -3542,7 +4165,7 @@ void UnlockableCheckSpawner::update()
 				if ( !isArtillery )
 				{
 					// ==================== RETREATING ====================
-					if ( m_spawnedUnitRetreatActive[i] )
+					if ( entry.retreatActive )
 					{
 						applyRetreatRepair( obj );
 
@@ -3555,23 +4178,25 @@ void UnlockableCheckSpawner::update()
 							// re-issue guard, and start a cooldown to prevent immediate
 							// re-engagement from stale cluster retaliation targets.
 							restoreRetreatSpeedBoost( obj, i );
-							m_spawnedUnitRetreatActive[i] = FALSE;
+							entry.retreatActive = FALSE;
 							unitRetaliationId = INVALID_ID;
 							isRetaliating = FALSE;
-							if ( i < m_spawnedUnitRetaliationTargetIds.size() )
-								m_spawnedUnitRetaliationTargetIds[i] = INVALID_ID;
-							if ( i < m_spawnedUnitRetreatCooldownUntil.size() )
-								m_spawnedUnitRetreatCooldownUntil[i] = frame + kSpawnedUnitPostRetreatCooldownFrames;
+							entry.retaliationTargetId = INVALID_ID;
+							entry.retreatCooldownUntil = frame + kSpawnedUnitPostRetreatCooldownFrames;
 							ai->setAttitude( ATTITUDE_NORMAL );
 							ai->setCurrentVictim( NULL );
 							ai->aiGuardPosition( &guardPos, getGuardModeForUnit( obj ), CMD_FROM_SCRIPT );
-							if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-								m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+							entry.lastAggroTargetId = INVALID_ID;
+						}
+						else if ( ai->isIdle() && ( frame % 15u ) == 0u )
+						{
+							ai->setCurrentVictim( NULL );
+							ai->aiMoveToPosition( &guardPos, CMD_FROM_SCRIPT );
 						}
 					}
 
 					// ==================== RETALIATING ====================
-					if ( !m_spawnedUnitRetreatActive[i] && isRetaliating )
+					if ( !entry.retreatActive && isRetaliating )
 					{
 						Object* retaliationTarget = TheGameLogic->findObjectByID( unitRetaliationId );
 						if ( retaliationTarget == NULL || retaliationTarget->isEffectivelyDead() )
@@ -3583,17 +4208,15 @@ void UnlockableCheckSpawner::update()
 							if ( insideGuardRadius )
 							{
 								ai->aiGuardPosition( &guardPos, getGuardModeForUnit( obj ), CMD_FROM_SCRIPT );
-								if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-									m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+								entry.lastAggroTargetId = INVALID_ID;
 							}
 							else
 							{
-								m_spawnedUnitRetreatActive[i] = TRUE;
+								entry.retreatActive = TRUE;
 								ai->setCurrentVictim( NULL );
 								applyRetreatSpeedBoost( obj, i );
 								ai->aiMoveToPosition( &guardPos, CMD_FROM_SCRIPT );
-								if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-									m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+								entry.lastAggroTargetId = INVALID_ID;
 							}
 						}
 						else if ( maxChaseSqr > 0.0f && distSqr > maxChaseSqr )
@@ -3601,13 +4224,12 @@ void UnlockableCheckSpawner::update()
 							// Outside chase radius — forced cluster-wide retreat.
 							unitRetaliationId = INVALID_ID;
 							isRetaliating = FALSE;
-							m_spawnedUnitRetreatActive[i] = TRUE;
+							entry.retreatActive = TRUE;
 							ai->setAttitude( ATTITUDE_NORMAL );
 							ai->setCurrentVictim( NULL );
 							applyRetreatSpeedBoost( obj, i );
 							ai->aiMoveToPosition( &guardPos, CMD_FROM_SCRIPT );
-							if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-								m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+							entry.lastAggroTargetId = INVALID_ID;
 							triggerClusterRetreat( clusterId );
 						}
 						else
@@ -3620,7 +4242,7 @@ void UnlockableCheckSpawner::update()
 								ai->setAttitude( ATTITUDE_AGGRESSIVE );
 								ai->setCurrentVictim( retaliationTarget );
 							}
-							else if ( shouldIssueAggroCommand( i, retaliationTarget, kSpawnedUnitRetaliationThrottleFrames ) )
+							else if ( shouldIssueAggroCommand( i, retaliationTarget, frame, kSpawnedUnitRetaliationThrottleFrames ) )
 							{
 								// Normal retaliation: attack-move toward the target.
 								const Coord3D* targetPos = retaliationTarget->getPosition();
@@ -3629,23 +4251,22 @@ void UnlockableCheckSpawner::update()
 									ai->aiAttackMoveToPosition( targetPos, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT );
 								else
 									ai->aiForceAttackObject( retaliationTarget, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT );
-								markAggroCommandIssued( i, retaliationTarget );
+								markAggroCommandIssued( i, retaliationTarget, frame );
 							}
 						}
 					}
 
 					// ==================== GUARDING (no retaliation, no retreat) ====================
-					if ( !m_spawnedUnitRetreatActive[i] && !isRetaliating )
+					if ( !entry.retreatActive && !isRetaliating )
 					{
 						if ( maxChaseSqr > 0.0f && distSqr > maxChaseSqr )
 						{
 							// Outside chase radius — forced cluster-wide retreat.
-							m_spawnedUnitRetreatActive[i] = TRUE;
+							entry.retreatActive = TRUE;
 							ai->setCurrentVictim( NULL );
 							applyRetreatSpeedBoost( obj, i );
 							ai->aiMoveToPosition( &guardPos, CMD_FROM_SCRIPT );
-							if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-								m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+							entry.lastAggroTargetId = INVALID_ID;
 							triggerClusterRetreat( clusterId );
 						}
 						else if ( !insideGuardRadius )
@@ -3658,8 +4279,7 @@ void UnlockableCheckSpawner::update()
 							ai->setCurrentVictim( NULL );
 							ai->setAttitude( ATTITUDE_NORMAL );
 							ai->aiGuardPosition( &guardPos, getGuardModeForUnit( obj ), CMD_FROM_SCRIPT );
-							if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-								m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+							entry.lastAggroTargetId = INVALID_ID;
 						}
 						else
 						{
@@ -3672,14 +4292,12 @@ void UnlockableCheckSpawner::update()
 							{
 								ai->setCurrentVictim( NULL );
 								ai->aiGuardPosition( &guardPos, getGuardModeForUnit( obj ), CMD_FROM_SCRIPT );
-								if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-									m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+								entry.lastAggroTargetId = INVALID_ID;
 							}
 							else if ( ai->isIdle() )
 							{
 								ai->aiGuardPosition( &guardPos, getGuardModeForUnit( obj ), CMD_FROM_SCRIPT );
-								if ( i < m_spawnedUnitLastAggroTargetIds.size() )
-									m_spawnedUnitLastAggroTargetIds[i] = INVALID_ID;
+								entry.lastAggroTargetId = INVALID_ID;
 							}
 							else
 							{
@@ -3706,7 +4324,7 @@ void UnlockableCheckSpawner::update()
 				Locomotor* loco = ai->getCurLocomotor();
 				if ( loco )
 				{
-					if ( i < m_spawnedUnitRetreatActive.size() && m_spawnedUnitRetreatActive[i] )
+					if ( entry.retreatActive )
 						loco->setSpeedMultiplier( kSpawnedUnitRetreatSpeedScalar );
 					else
 						loco->setSpeedMultiplier( kSpawnedUnitBaseSpeedScalar );
@@ -3724,7 +4342,7 @@ void UnlockableCheckSpawner::update()
 	{
 		for ( size_t s = 0; s < m_spawnedUnits.size(); ++s )
 		{
-			Object* unit = m_spawnedUnits[s];
+			Object* unit = resolveSpawnedUnitObject( s );
 			if ( unit == NULL || unit->isEffectivelyDead() )
 				continue;
 			const Player* owner = unit->getControllingPlayer();
@@ -3754,7 +4372,7 @@ void UnlockableCheckSpawner::update()
 		}
 	}
 
-	m_spawnerCommandInProgress = FALSE;
+	// spawnerCommandGuard resets m_spawnerCommandInProgress on scope exit.
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3770,13 +4388,15 @@ void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Boo
 	if ( std::find( m_currentMapAllCheckIds.begin(), m_currentMapAllCheckIds.end(), checkId ) == m_currentMapAllCheckIds.end() )
 		return;
 
+	const Int tierCashPayout = ArchipelagoState::getCheckKillCashPayoutForTier( getCampTier( victim ) );
+
 	if ( !isNewCheck )
 	{
 		m_unlockedCheckIds.insert( checkId );
-		if ( m_repeatLocalRewardsForCompletedChecks && TheArchipelagoState )
+		if ( !m_currentMapUsesSlotData && m_repeatLocalRewardsForCompletedChecks && TheArchipelagoState )
 		{
 			AsciiString rewardGroupId = getAssignedRewardGroupIdForCheck( checkId );
-			ArchipelagoState::UnlockItemOutcome replayOutcome = TheArchipelagoState->replayConfiguredCheckReward( checkId, rewardGroupId, TRUE );
+			ArchipelagoState::UnlockItemOutcome replayOutcome = TheArchipelagoState->replayConfiguredCheckReward( checkId, rewardGroupId, TRUE, tierCashPayout );
 			Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
 			if ( localPlayer && replayOutcome.cashAward > 0 )
 				localPlayer->getMoney()->deposit( replayOutcome.cashAward );
@@ -3797,12 +4417,30 @@ void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Boo
 	if ( !TheArchipelagoState )
 		return;
 
+	if ( m_currentMapUsesSlotData )
+	{
+		Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+		if ( localPlayer && tierCashPayout > 0 )
+			localPlayer->getMoney()->deposit( tierCashPayout );
+		if ( TheInGameUI && tierCashPayout > 0 )
+		{
+			UnicodeString msg;
+			msg.format( L"Archipelago: Check completed (+$%d)", tierCashPayout );
+			TheInGameUI->messageNoFormat( msg );
+		}
+		DEBUG_LOG( ( "[Archipelago] Seeded check %s recorded (cash=%d, tier=%s); AP bridge handles item reward",
+			checkId.str(),
+			tierCashPayout,
+			getCampTier( victim ).str() ) );
+		return;
+	}
+
 	AsciiString rewardGroupId = getAssignedRewardGroupIdForCheck( checkId );
 	ArchipelagoState::UnlockItemOutcome outcome;
 	if ( rewardGroupId.isNotEmpty() )
-		outcome = TheArchipelagoState->applyConfiguredCheckReward( checkId, rewardGroupId, TRUE );
+		outcome = TheArchipelagoState->applyConfiguredCheckReward( checkId, rewardGroupId, TRUE, tierCashPayout );
 	else
-		outcome = TheArchipelagoState->consumeLocalFallbackUnlockItem( checkId, TRUE );
+		outcome = TheArchipelagoState->consumeLocalFallbackUnlockItem( checkId, TRUE, tierCashPayout );
 	Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
 	if ( localPlayer && outcome.cashAward > 0 )
 		localPlayer->getMoney()->deposit( outcome.cashAward );
@@ -3838,13 +4476,14 @@ void UnlockableCheckSpawner::clearSpawnedUnitsOnly( void )
 
 	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
 	{
-		Object* obj = m_spawnedUnits[i];
+		const SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[i];
+		Object* obj = resolveSpawnedUnitObject( i );
 		if ( obj != NULL )
 		{
 			restoreRetreatSpeedBoost( obj, i );
-			if ( localMask && ThePartitionManager && i < m_spawnedUnitLastRevealPos.size() && i < m_spawnedUnitHasRevealed.size() && m_spawnedUnitHasRevealed[i] )
+			if ( localMask && ThePartitionManager && entry.hasRevealed )
 			{
-				const Coord3D& last = m_spawnedUnitLastRevealPos[i];
+				const Coord3D& last = entry.lastRevealPos;
 				ThePartitionManager->undoShroudReveal( last.x, last.y, 50.0f, localMask );
 			}
 			if ( TheGameLogic )
@@ -3853,19 +4492,6 @@ void UnlockableCheckSpawner::clearSpawnedUnitsOnly( void )
 	}
 
 	m_spawnedUnits.clear();
-	m_spawnedUnitLastRevealPos.clear();
-	m_spawnedUnitGuardPos.clear();
-	m_spawnedUnitClusterIds.clear();
-	m_spawnedUnitHasRevealed.clear();
-	m_spawnedUnitBaseVisionRanges.clear();
-	m_spawnedUnitBaselineMaxHP.clear();
-	m_spawnedUnitLastObservedDamageFrames.clear();
-	m_spawnedUnitAlertUntilFrames.clear();
-	m_spawnedUnitRetreatActive.clear();
-	m_spawnedUnitRetreatCooldownUntil.clear();
-	m_spawnedUnitLastAggroCommandFrames.clear();
-	m_spawnedUnitLastAggroTargetIds.clear();
-	m_spawnedUnitRetaliationTargetIds.clear();
 	m_clusterAlertUntilFrames.clear();
 	m_clusterAlertThreatPositions.clear();
 	m_clusterRetaliationTargetIds.clear();
@@ -3917,9 +4543,9 @@ AsciiString UnlockableCheckSpawner::pickWeightedClusterTemplate( const MapConfig
 		return AsciiString::TheEmptyString;
 
 	Real totalWeight = 0.0f;
-	for ( size_t i = 0; i < templates->size(); ++i )
+	for ( size_t weightIndex = 0; weightIndex < templates->size(); ++weightIndex )
 	{
-		const Real weight = ( weights != NULL && i < weights->size() && (*weights)[i] > 0.0f ) ? (*weights)[i] : 1.0f;
+		const Real weight = ( weights != NULL && weightIndex < weights->size() && (*weights)[weightIndex] > 0.0f ) ? (*weights)[weightIndex] : 1.0f;
 		totalWeight += weight;
 	}
 
@@ -3928,12 +4554,12 @@ AsciiString UnlockableCheckSpawner::pickWeightedClusterTemplate( const MapConfig
 
 	const Real target = ( (Real)( hashVal % 100000u ) / 100000.0f ) * totalWeight;
 	Real cumulative = 0.0f;
-	for ( size_t i = 0; i < templates->size(); ++i )
+	for ( size_t pickIndex = 0; pickIndex < templates->size(); ++pickIndex )
 	{
-		const Real weight = ( weights != NULL && i < weights->size() && (*weights)[i] > 0.0f ) ? (*weights)[i] : 1.0f;
+		const Real weight = ( weights != NULL && pickIndex < weights->size() && (*weights)[pickIndex] > 0.0f ) ? (*weights)[pickIndex] : 1.0f;
 		cumulative += weight;
 		if ( target <= cumulative )
-			return (*templates)[i];
+			return (*templates)[pickIndex];
 	}
 
 	return templates->back();
@@ -3948,9 +4574,9 @@ void UnlockableCheckSpawner::reportDebugStatus( void ) const
 	Int aliveCount = 0;
 	Int deadCount = 0;
 	Int inertCount = 0;
-	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
+	for ( size_t spawnedStatusIndex = 0; spawnedStatusIndex < m_spawnedUnits.size(); ++spawnedStatusIndex )
 	{
-		const Object* obj = m_spawnedUnits[i];
+		const Object* obj = resolveSpawnedUnitObject( spawnedStatusIndex );
 		if ( obj == NULL )
 		{
 			++deadCount;
@@ -3997,17 +4623,17 @@ void UnlockableCheckSpawner::reportDebugStatus( void ) const
 		(Int)m_recentProtectionEvents.size() );
 	TheInGameUI->messageNoFormat( protection );
 
-	for ( size_t i = 0; i < m_protectionUnresolvedLabels.size() && i < 3; ++i )
+	for ( size_t unresolvedIndex = 0; unresolvedIndex < m_protectionUnresolvedLabels.size() && unresolvedIndex < 3; ++unresolvedIndex )
 	{
 		UnicodeString unresolved;
-		unresolved.format( L"[ARCHIPELAGO] Protection unresolved: %hs", m_protectionUnresolvedLabels[i].str() );
+		unresolved.format( L"[ARCHIPELAGO] Protection unresolved: %hs", m_protectionUnresolvedLabels[unresolvedIndex].str() );
 		TheInGameUI->messageNoFormat( unresolved );
 	}
 
 	size_t firstRecentEvent = m_recentProtectionEvents.size() > 3 ? m_recentProtectionEvents.size() - 3 : 0;
-	for ( size_t i = m_recentProtectionEvents.size(); i > firstRecentEvent; --i )
+	for ( size_t recentEventIndex = m_recentProtectionEvents.size(); recentEventIndex > firstRecentEvent; --recentEventIndex )
 	{
-		const ProtectionEvent& event = m_recentProtectionEvents[i - 1];
+		const ProtectionEvent& event = m_recentProtectionEvents[recentEventIndex - 1];
 		UnicodeString eventLine;
 		eventLine.format(
 			L"[ARCHIPELAGO] Protection hit: %hs via %hs [%hs] %.1f->%.1f",
@@ -4026,9 +4652,9 @@ void UnlockableCheckSpawner::reportDebugStatus( void ) const
 	TheInGameUI->messageNoFormat( damageTraceSummary );
 
 	size_t firstDmgEvent = m_recentSpawnedDamageEvents.size() > 3 ? m_recentSpawnedDamageEvents.size() - 3 : 0;
-	for ( size_t i = m_recentSpawnedDamageEvents.size(); i > firstDmgEvent; --i )
+	for ( size_t damageEventIndex = m_recentSpawnedDamageEvents.size(); damageEventIndex > firstDmgEvent; --damageEventIndex )
 	{
-		const SpawnedDamageTraceEvent& evt = m_recentSpawnedDamageEvents[i - 1];
+		const SpawnedDamageTraceEvent& evt = m_recentSpawnedDamageEvents[damageEventIndex - 1];
 		UnicodeString dmgLine;
 		dmgLine.format(
 			L"[ARCHIPELAGO] Dmg[%d]: %hs<-%hs %hs %.1f->%.1f hp=%.0f/%.0f bypass=%d prot=%d x%.2f",
@@ -4046,9 +4672,10 @@ void UnlockableCheckSpawner::reportDebugStatus( void ) const
 		TheInGameUI->messageNoFormat( dmgLine );
 	}
 
-	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
+	for ( size_t spawnedDetailIndex = 0; spawnedDetailIndex < m_spawnedUnits.size(); ++spawnedDetailIndex )
 	{
-		const Object* obj = m_spawnedUnits[i];
+		const SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[spawnedDetailIndex];
+		const Object* obj = resolveSpawnedUnitObject( spawnedDetailIndex );
 		if ( obj == NULL )
 			continue;
 		AsciiString checkId = obj->getArchipelagoCheckId();
@@ -4060,39 +4687,41 @@ void UnlockableCheckSpawner::reportDebugStatus( void ) const
 			checkId.str(),
 			rewardLabel.isNotEmpty() ? rewardLabel.str() : "<unassigned>",
 			stateLabel,
-			i < m_spawnedUnitClusterIds.size() && m_spawnedUnitClusterIds[i].isNotEmpty() ? m_spawnedUnitClusterIds[i].str() : "<none>",
-			i < m_spawnedUnitGuardPos.size() ? m_spawnedUnitGuardPos[i].x : 0.0f,
-			i < m_spawnedUnitGuardPos.size() ? m_spawnedUnitGuardPos[i].y : 0.0f );
+			entry.clusterId.isNotEmpty() ? entry.clusterId.str() : "<none>",
+			entry.guardPos.x,
+			entry.guardPos.y );
 		TheInGameUI->messageNoFormat( line );
 	}
 }
 
+// ------------------------------------------------------------------------------------------------
+const char* UnlockableCheckSpawner::getProtectionMatchKindLabel( ProtectionMatchKind kind ) const
+{
+	switch ( kind )
+	{
+		case PROTECTION_MATCH_SPECIAL_POWER: return "special_power";
+		case PROTECTION_MATCH_WEAPON: return "weapon";
+		case PROTECTION_MATCH_OBJECT: return "object";
+		case PROTECTION_MATCH_DAMAGE_TYPE: return "damage_type";
+		case PROTECTION_MATCH_DISABLED_TYPE: return "disabled_type";
+		case PROTECTION_MATCH_ACTION_TYPE: return "action_type";
+	}
+	return "unknown";
+}
+
+// ------------------------------------------------------------------------------------------------
+const char* UnlockableCheckSpawner::getProtectionEffectKindLabel( ProtectionEffectKind kind ) const
+{
+	switch ( kind )
+	{
+		case PROTECTION_EFFECT_DAMAGE_MULTIPLIER: return "damage_multiplier";
+		case PROTECTION_EFFECT_IMMUNITY: return "immunity";
+	}
+	return "unknown";
+}
+
 void UnlockableCheckSpawner::dumpDebugState( void ) const
 {
-	auto getMatchKindLabel = []( ProtectionMatchKind kind ) -> const char*
-	{
-		switch ( kind )
-		{
-			case PROTECTION_MATCH_SPECIAL_POWER: return "special_power";
-			case PROTECTION_MATCH_WEAPON: return "weapon";
-			case PROTECTION_MATCH_OBJECT: return "object";
-			case PROTECTION_MATCH_DAMAGE_TYPE: return "damage_type";
-			case PROTECTION_MATCH_DISABLED_TYPE: return "disabled_type";
-			case PROTECTION_MATCH_ACTION_TYPE: return "action_type";
-		}
-		return "unknown";
-	};
-
-	auto getEffectKindLabel = []( ProtectionEffectKind kind ) -> const char*
-	{
-		switch ( kind )
-		{
-			case PROTECTION_EFFECT_DAMAGE_MULTIPLIER: return "damage_multiplier";
-			case PROTECTION_EFFECT_IMMUNITY: return "immunity";
-		}
-		return "unknown";
-	};
-
 	AsciiString path;
 	if ( TheGlobalData != NULL )
 	{
@@ -4121,20 +4750,20 @@ void UnlockableCheckSpawner::dumpDebugState( void ) const
 	file << "    \"valid\": " << ( m_protectionRegistryValid ? "true" : "false" ) << ",\n";
 	file << "    \"ruleCount\": " << (Int)m_protectionRules.size() << ",\n";
 	file << "    \"unresolvedLabels\": [\n";
-	for ( size_t i = 0; i < m_protectionUnresolvedLabels.size(); ++i )
+	for ( size_t unresolvedDumpIndex = 0; unresolvedDumpIndex < m_protectionUnresolvedLabels.size(); ++unresolvedDumpIndex )
 	{
 		file << "      \"";
-		writeEscapedJsonString( file, m_protectionUnresolvedLabels[i].str() );
+		writeEscapedJsonString( file, m_protectionUnresolvedLabels[unresolvedDumpIndex].str() );
 		file << "\"";
-		if ( i + 1 < m_protectionUnresolvedLabels.size() )
+		if ( unresolvedDumpIndex + 1 < m_protectionUnresolvedLabels.size() )
 			file << ",";
 		file << "\n";
 	}
 	file << "    ],\n";
 	file << "    \"rules\": [\n";
-	for ( size_t i = 0; i < m_protectionRules.size(); ++i )
+	for ( size_t protectionRuleIndex = 0; protectionRuleIndex < m_protectionRules.size(); ++protectionRuleIndex )
 	{
-		const ProtectionRule& rule = m_protectionRules[i];
+		const ProtectionRule& rule = m_protectionRules[protectionRuleIndex];
 		file << "      {\n";
 		file << "        \"bucket\": \"";
 		writeEscapedJsonString( file, rule.bucket.str() );
@@ -4145,8 +4774,8 @@ void UnlockableCheckSpawner::dumpDebugState( void ) const
 		file << "        \"playerCategory\": \"";
 		writeEscapedJsonString( file, rule.playerCategory.str() );
 		file << "\",\n";
-		file << "        \"matchKind\": \"" << getMatchKindLabel( rule.matchKind ) << "\",\n";
-		file << "        \"effectKind\": \"" << getEffectKindLabel( rule.effectKind ) << "\",\n";
+		file << "        \"matchKind\": \"" << getProtectionMatchKindLabel( rule.matchKind ) << "\",\n";
+		file << "        \"effectKind\": \"" << getProtectionEffectKindLabel( rule.effectKind ) << "\",\n";
 		file << "        \"damageMultiplier\": " << rule.damageMultiplier << ",\n";
 		file << "        \"notes\": \"";
 		writeEscapedJsonString( file, rule.notes.str() );
@@ -4162,16 +4791,16 @@ void UnlockableCheckSpawner::dumpDebugState( void ) const
 		}
 		file << "]\n";
 		file << "      }";
-		if ( i + 1 < m_protectionRules.size() )
+		if ( protectionRuleIndex + 1 < m_protectionRules.size() )
 			file << ",";
 		file << "\n";
 	}
 	file << "    ]\n";
 	file << "  },\n";
 	file << "  \"recentProtectionEvents\": [\n";
-	for ( size_t i = 0; i < m_recentProtectionEvents.size(); ++i )
+	for ( size_t protectionEventIndex = 0; protectionEventIndex < m_recentProtectionEvents.size(); ++protectionEventIndex )
 	{
-		const ProtectionEvent& event = m_recentProtectionEvents[i];
+		const ProtectionEvent& event = m_recentProtectionEvents[protectionEventIndex];
 		file << "    {\n";
 		file << "      \"frame\": " << event.frame << ",\n";
 		file << "      \"targetId\": " << event.targetId << ",\n";
@@ -4203,15 +4832,15 @@ void UnlockableCheckSpawner::dumpDebugState( void ) const
 		file << "      \"incomingDamageAmount\": " << event.incomingDamageAmount << ",\n";
 		file << "      \"appliedDamageAmount\": " << event.appliedDamageAmount << "\n";
 		file << "    }";
-		if ( i + 1 < m_recentProtectionEvents.size() )
+		if ( protectionEventIndex + 1 < m_recentProtectionEvents.size() )
 			file << ",";
 		file << "\n";
 	}
 	file << "  ],\n";
 	file << "  \"recentSpawnedDamageEvents\": [\n";
-	for ( size_t i = 0; i < m_recentSpawnedDamageEvents.size(); ++i )
+	for ( size_t damageTraceIndex = 0; damageTraceIndex < m_recentSpawnedDamageEvents.size(); ++damageTraceIndex )
 	{
-		const SpawnedDamageTraceEvent& evt = m_recentSpawnedDamageEvents[i];
+		const SpawnedDamageTraceEvent& evt = m_recentSpawnedDamageEvents[damageTraceIndex];
 		file << "    {\n";
 		file << "      \"frame\": " << evt.frame << ",\n";
 		file << "      \"targetId\": " << evt.targetId << ",\n";
@@ -4254,19 +4883,20 @@ void UnlockableCheckSpawner::dumpDebugState( void ) const
 		file << "      \"protectionMultiplierApplied\": " << evt.protectionMultiplierApplied << ",\n";
 		file << "      \"bypassedObjectFilter\": " << ( evt.bypassedObjectFilter ? "true" : "false" ) << "\n";
 		file << "    }";
-		if ( i + 1 < m_recentSpawnedDamageEvents.size() )
+		if ( damageTraceIndex + 1 < m_recentSpawnedDamageEvents.size() )
 			file << ",";
 		file << "\n";
 	}
 	file << "  ],\n";
 	file << "  \"units\": [\n";
 
-	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
+	for ( size_t spawnedDumpIndex = 0; spawnedDumpIndex < m_spawnedUnits.size(); ++spawnedDumpIndex )
 	{
-		const Object* obj = m_spawnedUnits[i];
+		const SpawnedUnitRuntimeEntry& entry = m_spawnedUnits[spawnedDumpIndex];
+		const Object* obj = resolveSpawnedUnitObject( spawnedDumpIndex );
 		file << "    {\n";
-		file << "      \"index\": " << (Int)i << ",\n";
-		file << "      \"objectId\": " << ( obj ? obj->getID() : 0 ) << ",\n";
+		file << "      \"index\": " << (Int)spawnedDumpIndex << ",\n";
+		file << "      \"objectId\": " << ( obj ? obj->getID() : entry.objectId ) << ",\n";
 		file << "      \"template\": \"";
 		if ( obj != NULL && obj->getTemplate() != NULL )
 			writeEscapedJsonString( file, obj->getTemplate()->getName().str() );
@@ -4284,8 +4914,7 @@ void UnlockableCheckSpawner::dumpDebugState( void ) const
 			writeEscapedJsonString( file, getRewardLabelForCheckId( obj->getArchipelagoCheckId() ).str() );
 		file << "\",\n";
 		file << "      \"clusterId\": \"";
-		if ( i < m_spawnedUnitClusterIds.size() )
-			writeEscapedJsonString( file, m_spawnedUnitClusterIds[i].str() );
+		writeEscapedJsonString( file, entry.clusterId.str() );
 		file << "\",\n";
 		file << "      \"alive\": " << ( obj != NULL && !obj->isEffectivelyDead() && !obj->isDestroyed() ? "true" : "false" ) << ",\n";
 		file << "      \"inert\": " << ( obj != NULL && obj->isKindOf( KINDOF_INERT ) ? "true" : "false" ) << ",\n";
@@ -4305,19 +4934,12 @@ void UnlockableCheckSpawner::dumpDebugState( void ) const
 			file << "null,\n";
 		}
 		file << "      \"guardPosition\": ";
-		if ( i < m_spawnedUnitGuardPos.size() )
-		{
-			file << "{ \"x\": " << m_spawnedUnitGuardPos[i].x
-				<< ", \"y\": " << m_spawnedUnitGuardPos[i].y
-				<< ", \"z\": " << m_spawnedUnitGuardPos[i].z << " }";
-		}
-		else
-		{
-			file << "null";
-		}
+		file << "{ \"x\": " << entry.guardPos.x
+			<< ", \"y\": " << entry.guardPos.y
+			<< ", \"z\": " << entry.guardPos.z << " }";
 		file << "\n";
 		file << "    }";
-		if ( i + 1 < m_spawnedUnits.size() )
+		if ( spawnedDumpIndex + 1 < m_spawnedUnits.size() )
 			file << ",";
 		file << "\n";
 	}
@@ -4341,7 +4963,7 @@ void UnlockableCheckSpawner::tagBuildingsForMap( const AsciiString& mapName, con
 		return;
 
 	// Collect objects matching each template
-	std::vector<std::vector<Object*>> byTemplate( config.buildingTemplates.size() );
+	std::vector<std::vector<Object*> > byTemplate( config.buildingTemplates.size() );
 	for ( Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
 	{
 		if ( obj->isEffectivelyDead() )
@@ -4404,4 +5026,38 @@ AsciiString UnlockableCheckSpawner::getRewardLabelForCheckId( const AsciiString&
 	if ( group == NULL )
 		return groupId;
 	return group->displayName.isNotEmpty() ? group->displayName : group->groupName;
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool UnlockableCheckSpawner::getCampAliveStats( const AsciiString& clusterKey, Int* outAlive, Int* outTotal, Int* outAvgHpPct ) const
+{
+	if ( clusterKey.isEmpty() || !TheAPCampSetup )
+		return FALSE;
+	Int alive = 0;
+	Int total = 0;
+	Real hpFracSum = 0.0f;
+	for ( size_t i = 0; i < m_spawnedUnits.size(); ++i )
+	{
+		const Object* obj = resolveSpawnedUnitObject( i );
+		if ( !obj || obj->isDestroyed() || obj->isEffectivelyDead() )
+			continue;
+		if ( !TheAPCampSetup->owns( obj ) )
+			continue;
+		const ArchipelagoSlotCluster* camp = TheAPCampSetup->cluster( obj );
+		if ( !camp || camp->clusterKey.compareNoCase( clusterKey ) != 0 )
+			continue;
+		total = static_cast<Int>( camp->units.size() );
+		alive++;
+		const BodyModuleInterface* body = obj->getBodyModule();
+		if ( body && body->getMaxHealth() > 0.0f )
+			hpFracSum += body->getHealth() / body->getMaxHealth();
+		else
+			hpFracSum += 1.0f;
+	}
+	if ( total == 0 && alive == 0 )
+		return FALSE;
+	if ( outAlive ) *outAlive = alive;
+	if ( outTotal ) *outTotal = total > alive ? total : alive;
+	if ( outAvgHpPct ) *outAvgHpPct = alive > 0 ? static_cast<Int>( ( hpFracSum / alive ) * 100.0f + 0.5f ) : 0;
+	return TRUE;
 }

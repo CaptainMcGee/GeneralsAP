@@ -1,0 +1,167 @@
+// Recording fixture only: actual parser and extracted admission statements.
+// No game services, graphics, audio, network or process-launch code.
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/APMapNames.h"
+#include <iostream>
+#include <stdexcept>
+
+using namespace ArchipelagoProgress;
+using Bool = bool;
+const int GAME_SINGLE_PLAYER = 1, GAME_SKIRMISH = 2, SC_INVALID_DATA = 3;
+#define DEBUG_LOG(x) ((void)0)
+struct AsciiString {
+    std::string value;
+    AsciiString(const char* s = "") : value(s) {}
+    const char* str() const { return value.c_str(); }
+    bool isEmpty() const { return value.empty(); }
+    bool operator<(const AsciiString& b) const { return value < b.value; }
+    bool operator!=(const AsciiString& b) const { return value != b.value; }
+};
+struct ArchipelagoSlotMap { AsciiString mapLeafName = "GC_ChinaBoss"; };
+struct SlotData {
+    APMissionEntry::Policy policy;
+    const APMissionEntry::Policy& getMissionEntryPolicy()const{return policy;}
+    bool loaded = true, selected = true;
+    AsciiString seed = "seed", slot = "Tester";
+    ArchipelagoSlotMap boss;
+    bool isLoaded() const { return loaded; }
+    const AsciiString& getSeedId() const { return seed; }
+    const AsciiString& getSlotName() const { return slot; }
+    const ArchipelagoSlotMap* findMapByKey(const char* key) const { return selected && std::string(key) == "boss" ? &boss : NULL; }
+};
+struct ArchipelagoState {
+    APMissionEntry::Policy m_missionEntryPolicy;
+    bool hasMissionEntryPolicy() const { return false; }
+    bool canEnterChallengeMapAsGeneral(const AsciiString&,int)const{return false;}
+    bool m_slotDataReferencePresent = true, m_persistenceBlocked = false, m_persistenceDirty = false, m_slotDataLoadFailed = false;
+    AsciiString m_progressSeedId = "seed", m_progressSlotName = "Tester";
+    std::set<AsciiString> m_receivedVictoryMedals;
+    SlotData m_slotData;
+    bool canEnterChallengeMap(const AsciiString& mapPath) const;
+    bool mergeMedals(const std::set<AsciiString>& medals) {
+        bool changed = false;
+        /* MEDAL_MERGE */
+        return changed;
+    }
+};
+/* STATE_ADMISSION */
+ArchipelagoState* TheArchipelagoState = NULL;
+struct SaveGameInfo{AsciiString campaignSide="CHALLENGE_0";};
+struct GameState {SaveGameInfo saved;SaveGameInfo* getSaveGameInfo(){return &saved;} AsciiString pristine = "Maps/GC_ChinaBoss/GC_ChinaBoss.map"; AsciiString getPristineMapName() const { return pristine; } };
+struct GlobalData { AsciiString m_mapName = "Maps/GC_ChinaBoss/GC_ChinaBoss.map"; };
+struct Shell { int shown = 0; void showShell() { ++shown; } };
+GameState* TheGameState = NULL;
+GlobalData* TheGlobalData = NULL;
+Shell* TheShell = NULL;
+using Int=int;
+struct GameSlot{int getPlayerTemplate()const{return -1;}};
+struct GameInfo{int getLocalSlotNum()const{return -1;}const GameSlot* getConstSlot(int)const{return NULL;}};
+struct PlayerTemplate{AsciiString getName()const{return "";}};
+struct PlayerTemplateStore{int getPlayerTemplateCount()const{return 0;}const PlayerTemplate* getNthPlayerTemplate(int)const{return NULL;}};
+GameInfo* TheGameInfo=NULL;PlayerTemplateStore* ThePlayerTemplateStore=NULL;
+GameInfo* TheChallengeGameInfo=NULL;
+struct Campaign{AsciiString m_name="CHALLENGE_0";};
+struct CampaignManager{Campaign* getCurrentCampaign(){return NULL;}};
+CampaignManager* TheCampaignManager=NULL;
+struct GameLogic {
+    int m_gameMode = GAME_SINGLE_PLAYER, loads = 0, cleared = 0;
+    bool m_startNewGame = true, loadingMap = true, score = false;
+    void setLoadingMap(bool v) { loadingMap = v; }
+    void clearGameData(bool v) { ++cleared; score = v; }
+    void start(bool loadingSaveGame) {
+        /* STARTUP_ADMISSION */
+        ++loads; // Native terrain/object work would start after admission.
+    }
+};
+int checks = 0;
+void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); ++checks; }
+JsonValue json(const std::string& text) { JsonValue v; std::string error; if (!JsonParser(text).parse(v, error)) throw std::runtime_error(error); return v; }
+
+int main(int argc, char** argv) {
+    try {
+        check(argc == 2, "isolated evidence path required");
+        std::string error;
+        JsonValue saved = json(R"({"version":5,"seedId":"seed","slotName":"Tester","lastImportedSessionNonce":"old",
+"lastAppliedReceivedItemSequence":-1,"unlockedUnits":[],"unlockedBuildings":[],"unlockedGroupIds":[],
+"unlockedGenerals":[0],"startingGenerals":[0],"completedLocations":[],"completedChecks":[],"capturedBuildingState":[],"supplyPileState":[],
+"sessionOptions":{"startingCashBonus":0,"productionMultiplier":1,"disableZoomLimit":false,"starterGenerals":[0]},
+"missionStartOptionsApplied":false,"localFallbackUnlockSeed":1,"localFallbackConsumedCount":0})");
+        const JsonValue all = json(R"(["air_force","laser","superweapon","tank","nuke","stealth","toxin"])");
+        std::set<std::string> medals = {"tank"};
+        check(validateProgress(saved, true, error), "legacy version-5 save rejected");
+        check(readVictoryMedals(saved, medals, error) && medals.empty(), "legacy omission invented medals");
+        saved.objectValue["receivedVictoryMedals"] = all;
+        check(validateProgress(saved, true, error), "medal save rejected");
+        check(readVictoryMedals(saved, medals, error) && hasAllVictoryMedals(medals), "seven medals not recognized");
+        JsonValue inbound = saved;
+        inbound.objectValue["bridgeVersion"] = json("1");
+        inbound.objectValue["slotDataVersion"] = json("3");
+        inbound.objectValue["slotDataPath"] = json("\"Seed-Slot-Data.json\"");
+        inbound.objectValue["slotDataHash"] = json("\"hash\"");
+        inbound.objectValue["sessionNonce"] = json("\"new\"");
+        inbound.objectValue["receivedItems"] = json("[]");
+        JsonValue parsed; std::vector<Receipt> receipts;
+        check(parseInbound(jsonText(inbound), parsed, receipts, error), "new bridge inbound rejected");
+        check(receipts.empty() && parsed.get("completedChecks")->arrayValue.empty(), "medals became grants or completed checks");
+        const std::string before = jsonText(parsed);
+        const char* bad[] = {"null", "true", "0", "{}", "\"tank\"", "[null]", "[3]", "[\"Tank\"]", "[\"boss\"]", "[\"tank\",\"tank\"]", "[\"unknown\"]", "[\"tank\\u0000\"]", "[\"air_force\",\"laser\",\"superweapon\",\"tank\",\"nuke\",\"stealth\",\"toxin\",\"boss\"]"};
+        for (const char* value : bad) {
+            JsonValue broken = inbound; broken.objectValue["receivedVictoryMedals"] = json(value);
+            check(!parseInbound(jsonText(broken), parsed, receipts, error), "invalid medal inbound admitted");
+            check(jsonText(parsed) == before && receipts.empty(), "invalid inbound mutated output");
+            JsonValue brokenSave = saved; brokenSave.objectValue["receivedVictoryMedals"] = json(value);
+            check(!stageSave(jsonText(brokenSave), Identity("seed", "Tester"), parsed, error) && jsonText(parsed) == before, "invalid medal save mutated output");
+        }
+        check(!admitIdentity(Identity("seed", "Tester"), Identity("other", "Tester"), false, error), "cross-seed medals admitted");
+        check(!admitIdentity(Identity("seed", "Tester"), Identity("seed", "Other"), false, error), "cross-slot medals admitted");
+        check(commitSave(argv[1], jsonText(saved), error), "save commit failed");
+        JsonValue restored;
+        check(loadSave(argv[1], Identity("seed", "Tester"), restored, error) && jsonText(restored) == jsonText(saved), "medal reload changed data");
+        check(!loadSave(argv[1], Identity("other", "Tester"), restored, error) && jsonText(restored) == jsonText(saved), "cross-seed reload changed medals");
+        ArchipelagoState state;
+        TheArchipelagoState = &state;
+        std::set<AsciiString> owned;
+        check(readVictoryMedals(saved, owned, error) && state.mergeMedals(owned), "native merge lost medals");
+        check(!state.mergeMedals(owned) && !state.mergeMedals({}) && state.m_receivedVictoryMedals.size() == 7, "replay or old bridge erased/duplicated medals");
+        check(state.canEnterChallengeMap("Maps/GC_ChinaBoss/GC_ChinaBoss.map"), "complete AP admission refused");
+        check(state.canEnterChallengeMap("MAPS\\GC_BossGeneral\\GC_BOSSGENERAL.MAP"), "legacy Boss leaf rejected");
+        for (const AsciiString& medal : owned) {
+            state.m_receivedVictoryMedals.erase(medal);
+            check(!state.canEnterChallengeMap("GC_ChinaBoss"), "one missing medal still admitted Boss");
+            state.m_receivedVictoryMedals.insert(medal);
+        }
+        state.m_slotData.selected = false; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "unselected Boss admitted"); state.m_slotData.selected = true;
+        state.m_slotData.boss.mapLeafName = "GC_TankGeneral"; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "wrong selected map admitted"); state.m_slotData.boss.mapLeafName = "GC_ChinaBoss";
+        state.m_slotData.loaded = false; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "unverified Boss admitted"); state.m_slotData.loaded = true;
+        state.m_slotData.seed = "other"; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "wrong-seed slot data admitted"); state.m_slotData.seed = "seed";
+        state.m_slotData.slot = "Other"; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "wrong-slot slot data admitted"); state.m_slotData.slot = "Tester";
+        state.m_persistenceBlocked = true; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "blocked progress admitted"); state.m_persistenceBlocked = false;
+        state.m_persistenceDirty = true; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "uncommitted progress admitted"); state.m_persistenceDirty = false;
+        state.m_slotDataLoadFailed = true; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "failed slot data admitted"); state.m_slotDataLoadFailed = false;
+        state.m_receivedVictoryMedals.clear();
+        check(state.canEnterChallengeMap("GC_TankGeneral"), "non-Boss admission changed");
+        state.m_slotDataReferencePresent = false; state.m_progressSeedId = ""; state.m_progressSlotName = "";
+        check(state.canEnterChallengeMap("GC_ChinaBoss"), "retail admission changed");
+        state.m_persistenceBlocked = true; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "rejected save fell back to retail"); state.m_persistenceBlocked = false;
+        state.m_persistenceDirty = true; check(!state.canEnterChallengeMap("GC_ChinaBoss"), "unsaved profile fell back to retail"); state.m_persistenceDirty = false;
+        state.m_receivedVictoryMedals.insert("tank"); check(!state.canEnterChallengeMap("GC_ChinaBoss"), "unbound medals leaked into retail admission");
+        state = ArchipelagoState(); state.mergeMedals(owned);
+        GlobalData global; GameState game; Shell shell;
+        TheGlobalData = &global; TheGameState = &game; TheShell = &shell;
+        GameLogic allowed; allowed.start(false); check(allowed.loads == 1 && allowed.cleared == 0, "admitted startup changed");
+        state.m_receivedVictoryMedals.erase("tank");
+        GameLogic denied; denied.start(false);
+        check(denied.loads == 0 && denied.cleared == 1 && !denied.score && !denied.loadingMap && !denied.m_startNewGame && shell.shown == 1, "refusal loaded objects or reported victory");
+        global.m_mapName = "Save/scratch.map";
+        GameLogic savedDenied;
+        try { savedDenied.start(true); throw std::runtime_error("Boss save bypassed admission"); }
+        catch (int code) { check(code == SC_INVALID_DATA && savedDenied.loads == 0 && savedDenied.cleared == 0, "save rejection did not use existing load-error path"); }
+        game.pristine = "Maps/GC_TankGeneral/GC_TankGeneral.map";
+        GameLogic tankSave; tankSave.start(true); check(tankSave.loads == 1, "non-Boss save changed");
+        global.m_mapName = "GC_ChinaBoss";
+        GameLogic skirmish; skirmish.m_gameMode = GAME_SKIRMISH; skirmish.start(false); check(skirmish.loads == 1, "skirmish gated");
+        TheArchipelagoState = NULL;
+        GameLogic retail; retail.start(false); check(retail.loads == 1, "non-AP startup changed");
+        std::cout << "PASS " << checks << " native medal/admission assertions\n";
+    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

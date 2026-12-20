@@ -9,7 +9,9 @@
     "ChinaInfantryRedguard",
     "Infa_ChinaInfantryMiniGunner",
     "GLAInfantryWorker",
-    "GLAInfantryRebel",
+    "GLAInfantryRebel"
+  ],
+  "upgrades": [
     "Upgrade_GLABombTruckBioBomb",
     "Upgrade_GLABombTruckHighExplosiveBomb"
   ],

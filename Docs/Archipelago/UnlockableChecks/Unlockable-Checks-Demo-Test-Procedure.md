@@ -63,14 +63,14 @@ Edit `Data/INI/UnlockableChecksDemo.ini`:
 [USA01]
 Seed = 42
 UnitWaypoints = Player_1_Start
-UnitTemplates = Tank_ChinaTankOverlord,Tank_ChinaTankGattling,Tank_ChinaTankBattleMaster
+UnitTemplates = Tank_ChinaTankEmperor,Tank_ChinaTankGattling,Tank_ChinaTankBattleMaster
 UnitCheckIds = kill_usa_superweapon_1_overlord
 EnemyTeam = player2
 ```
 
 - **Seed**: Change to get different unit types (e.g. 12345 vs 42).
 - **UnitWaypoints**: Must match waypoints in the map. Use `Player_2_Start` for enemy base.
-- **UnitTemplates**: Valid template names from the game (e.g. `ChinaOverlord`, `ChinaGattlingTank`).
+- **UnitTemplates**: Valid template names from the game (e.g. `Tank_ChinaTankEmperor`, `Tank_ChinaTankGattling`).
 - **UnitCheckIds**: Check IDs shown in the tooltip. No suffix when there is only one check of that type.
 
 ---

@@ -240,6 +240,12 @@ public:
 	/// Archipelago/unlockable check ID - shown in tooltip when unit is selected. Used for kill-based unlock checks.
 	inline const AsciiString& getArchipelagoCheckId() const { return m_archipelagoCheckId; }
 	inline void setArchipelagoCheckId( const AsciiString& id ) { m_archipelagoCheckId = id; }
+	const AsciiString& getAPCampRoot() const { return m_apCampRoot; }
+	Int getAPCampOwner() const { return m_apCampOwner; }
+	Bool isAPCampSetupApplied() const { return m_apCampSetupApplied; }
+	void markAPCampSetupApplied() { m_apCampSetupApplied = TRUE; }
+	void setAPCampRoot(const AsciiString& key, Int owner) { m_apCampRoot = key; m_apCampOwner = owner; }
+	void clearAPCampRoot() { m_apCampRoot.clear(); m_apCampOwner = -1; m_apCampSetupApplied = FALSE; }
 	AsciiString getArchipelagoSpecialPowerContext() const;
 	void setArchipelagoSpecialPowerContext( const AsciiString& name, UnsignedInt durationFrames = 300u );
 	void clearArchipelagoSpecialPowerContext();
@@ -346,6 +352,9 @@ public:
 	inline void clearStatus( ObjectStatusMaskType objectStatus ) { setStatus( objectStatus, false ); }
 	void updateUpgradeModules();	///< We need to go through our Upgrade Modules and see which should be activated
 	const UpgradeMaskType& getObjectCompletedUpgradeMask() const { return m_objectUpgradesCompleted; } ///< Upgrades I complete locally
+	Int getAPFreeAddonOwner() const { return m_apFreeAddonOwner; }
+	Int getAPFreeAddonChoice() const { return m_apFreeAddonChoice; }
+	void setAPFreeAddonChoice(Int owner, Int choice) { m_apFreeAddonOwner = owner; m_apFreeAddonChoice = choice; }
 
 	//This function sucks.
 	//It was added for objects that can disguise as other objects and contain upgraded subobject overrides.
@@ -711,6 +720,9 @@ private:
 	Drawable*			m_drawable;									///< drawable (if any) for this object
 	AsciiString		m_name;										///< internal name
 	AsciiString		m_archipelagoCheckId;				///< check ID for unlockable kills; shown in tooltip when selected
+	AsciiString m_apCampRoot; ///< Saved lineage; children never receive a kill-check ID.
+	Int m_apCampOwner;
+	Bool m_apCampSetupApplied;
 	AsciiString   m_archipelagoSpecialPowerContext; ///< transient special-power context for Archipelago damage matching
 	UnsignedInt   m_archipelagoSpecialPowerContextExpireFrame; ///< frame when the transient context expires
 	Bool          m_archipelagoDamageTraceActive; ///< set TRUE during Object::attemptDamage for spawned-unit bypass detection
@@ -830,6 +842,10 @@ private:
 	Byte													m_numTriggerAreasActive;
 	Bool													m_singleUseCommandUsed;
 	Bool													m_isReceivingDifficultyBonus;
+
+	// Kept at the end so existing object field offsets are unchanged.
+	Int m_apFreeAddonOwner;
+	Int m_apFreeAddonChoice;
 
 };
 

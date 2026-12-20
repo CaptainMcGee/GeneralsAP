@@ -430,6 +430,7 @@ typedef struct _PushButtonData
 	Color colorBorder;			///< The color for the border around the button
 	void *userData;					///< random additional data we can set
 	const Image *overlayImage; ///< An overlay image (like a veterancy symbol)
+	Bool archipelagoLocked;
 	AsciiString altSound;		///< use an alternative sound if one is set
 } PushButtonData;
 

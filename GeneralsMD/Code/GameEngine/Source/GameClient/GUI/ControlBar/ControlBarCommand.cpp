@@ -39,6 +39,7 @@
 #include "Common/SpecialPower.h"
 #include "Common/Upgrade.h"
 #include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/UnlockRegistry.h"
 #include "Common/BuildAssistant.h"
 #include "GameLogic/GameLogic.h"
 #include "GameClient/Image.h"
@@ -67,48 +68,6 @@
 static GameWindow *commandWindows[ MAX_COMMANDS_PER_SET ];
 Bool commandWindowsInitialized = FALSE;
 static Color BuildClockColor = GameMakeColor(0,0,0,100);
-static Bool s_warnedMissingArchipelagoLock = FALSE;
-static const Image *s_cachedArchipelagoLockImage = NULL;
-
-static const Image *getArchipelagoLockImage()
-{
-	if (s_cachedArchipelagoLockImage)
-		return s_cachedArchipelagoLockImage;
-
-	if (!TheMappedImageCollection)
-		return NULL;
-
-	const Image *image = TheMappedImageCollection->findImageByName("ArchipelagoLock");
-	if (image)
-	{
-		s_cachedArchipelagoLockImage = image;
-		return image;
-	}
-
-	// Create a fallback mapped image entry programmatically.
-	Image *newImage = newInstance(Image);
-	newImage->setName("ArchipelagoLock");
-	newImage->setFilename("ArchipelagoLock.tga");
-	newImage->setTextureWidth(32);
-	newImage->setTextureHeight(64);
-
-	Region2D uv;
-	uv.lo.x = 0.0f;
-	uv.lo.y = 0.0f;
-	uv.hi.x = 1.0f;
-	uv.hi.y = 1.0f;
-	newImage->setUV(&uv);
-
-	ICoord2D size;
-	size.x = 32;
-	size.y = 64;
-	newImage->setImageSize(&size);
-
-	TheMappedImageCollection->addImage(newImage);
-	s_cachedArchipelagoLockImage = newImage;
-	return newImage;
-}
-
 static Bool isArchipelagoDefaultLockedCommand(const CommandButton *command, const Object *obj)
 {
 	if (command == NULL)
@@ -117,6 +76,12 @@ static Bool isArchipelagoDefaultLockedCommand(const CommandButton *command, cons
 	const AsciiString &commandName = command->getName();
 	if (commandName.compareNoCase("Command_CombatDrop") == 0)
 		return (TheArchipelagoState == NULL) || !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop");
+	if (TheArchipelagoState != NULL && TheUnlockRegistry != NULL
+		&& TheUnlockRegistry->findGroupForTemplate(commandName) != NULL
+		&& !TheArchipelagoState->isUnitUnlocked(commandName))
+	{
+		return TRUE;
+	}
 
 	const UpgradeTemplate *upgrade = command->getUpgradeTemplate();
 	if (upgrade != NULL)
@@ -126,6 +91,12 @@ static Bool isArchipelagoDefaultLockedCommand(const CommandButton *command, cons
 		{
 			// Capture starts locked, but can be unlocked by Archipelago item.
 			return (TheArchipelagoState == NULL) || !TheArchipelagoState->isUnitUnlocked(upgradeName);
+		}
+
+		if (TheArchipelagoState != NULL && obj != NULL
+			&& TheArchipelagoState->isUpgradeBuildBlockedForPlayer(obj->getControllingPlayer(), upgrade))
+		{
+			return TRUE;
 		}
 
 		if (obj != NULL && obj->getTemplate() != NULL)
@@ -281,6 +252,7 @@ void ControlBar::doTransportInventoryUI( Object *transport, const CommandSet *co
 
 			//Clear any potential veterancy rank, or else we'll see it when it's empty!
 			GadgetButtonDrawOverlayImage( m_commandWindows[ i ], nullptr );
+			GadgetButtonSetArchipelagoLocked( m_commandWindows[ i ], FALSE );
 
 			//Unmanned vehicles don't have any commands available -- in fact they are hidden!
  			if( transport->isDisabledByType( DISABLED_UNMANNED ) )
@@ -960,17 +932,7 @@ void ControlBar::updateContextCommand( void )
 			GadgetButtonDrawOverlayImage( win, image );
 		}
 
-		if (isArchipelagoLocked || isArchipelagoDefaultLocked)
-		{
-			const Image *lockImage = getArchipelagoLockImage();
-			if (!lockImage && !s_warnedMissingArchipelagoLock && TheInGameUI)
-			{
-				TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] ArchipelagoLock image not found");
-				s_warnedMissingArchipelagoLock = TRUE;
-			}
-			if (lockImage)
-				GadgetButtonDrawOverlayImage( win, lockImage );
-		}
+		GadgetButtonSetArchipelagoLocked( win, isArchipelagoLocked || isArchipelagoDefaultLocked );
 
 		//
 		// for check-like commands we will keep the push button "pushed" or "unpushed" depending
@@ -1190,10 +1152,25 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 		}
  	}
 
-	if (TheArchipelagoState != NULL && isArchipelagoDefaultLockedCommand(command, obj))
+	const Bool freeObjectChoice = TheArchipelagoState && command->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE
+		&& TheArchipelagoState->isFreeUpgradeChoiceAvailable(obj, command->getUpgradeTemplate());
+	const Bool freeDroneReplacement = TheArchipelagoState && obj && command->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE
+		&& TheArchipelagoState->isFreeDroneReplacementAllowed(obj, command->getUpgradeTemplate());
+	if (TheArchipelagoState != NULL && !freeObjectChoice && !freeDroneReplacement && isArchipelagoDefaultLockedCommand(command, obj))
 	{
 		return COMMAND_RESTRICTED;
 	}
+	if (TheArchipelagoState != NULL && obj != NULL
+		&& (command->getCommandType() == GUI_COMMAND_UNIT_BUILD || command->getCommandType() == GUI_COMMAND_DOZER_CONSTRUCT)
+		&& command->getThingTemplate() != NULL
+		&& TheArchipelagoState->isTemplateBuildBlockedForPlayer(obj->getControllingPlayer(), command->getThingTemplate()))
+	{
+		return COMMAND_RESTRICTED;
+	}
+	if (TheArchipelagoState && obj && !freeObjectChoice && !freeDroneReplacement
+		&& (command->getCommandType() == GUI_COMMAND_PLAYER_UPGRADE || command->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE)
+		&& TheArchipelagoState->isUpgradeBuildBlockedForPlayer(
+		obj->getControllingPlayer(), command->getUpgradeTemplate())) return COMMAND_RESTRICTED;
 
 	// if the command requires an upgrade and we don't have it we can't do it
 	if( BitIsSet( command->getOptions(), NEED_UPGRADE ) )
@@ -1302,6 +1279,8 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 
 			// return whether or not the player can build this thing
 			//NOTE: Player::canBuild() only checks prerequisites!
+			if( TheArchipelagoState && TheArchipelagoState->isIndividualUnitPurchaseBlocked( player, command->getThingTemplate() ) )
+				return COMMAND_RESTRICTED;
 			if( player->canBuild( command->getThingTemplate() ) == FALSE )
 				return COMMAND_RESTRICTED;
 
@@ -1367,7 +1346,7 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 					obj->affectedByUpgrade( command->getUpgradeTemplate() ) == FALSE )
 				return COMMAND_CANT_AFFORD;//COMMAND_RESTRICTED;
 
-			if( TheUpgradeCenter->canAffordUpgrade( player, command->getUpgradeTemplate() ) == FALSE )
+			if( !freeObjectChoice && TheUpgradeCenter->canAffordUpgrade( player, command->getUpgradeTemplate() ) == FALSE )
 				return COMMAND_RESTRICTED;//COMMAND_CANT_AFFORD;
 
 			for( size_t i = 0; i < command->getScienceVec().size(); i++ )

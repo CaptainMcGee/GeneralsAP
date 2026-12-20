@@ -42,16 +42,24 @@ jobs:
 
       - name: Resolve release tag
         id: tag
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ -n "${{ inputs.release_tag }}" ]; then
-            tag="${{ inputs.release_tag }}"
+          if [ -n "$INPUT_RELEASE_TAG" ]; then
+            tag="$INPUT_RELEASE_TAG"
           else
             tag="$(python scripts/archipelago_vendor_sync.py --print-latest-tag)"
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag<<EOF_TAG"
+            printf '%s\n' "$tag"
+            echo "EOF_TAG"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Skip if vendor metadata already matches
         id: metadata
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           current_tag="$(python - <<'PY'
 import json
@@ -64,7 +72,7 @@ else:
     print(data.get('upstream', {}).get('current_release_tag', ''))
 PY
 )"
-          if [ "$current_tag" = "${{ steps.tag.outputs.tag }}" ]; then
+          if [ "$current_tag" = "$RELEASE_TAG" ]; then
             echo "already_current=true" >> "$GITHUB_OUTPUT"
           else
             echo "already_current=false" >> "$GITHUB_OUTPUT"
@@ -73,8 +81,10 @@ PY
       - name: Create sync branch
         if: steps.metadata.outputs.already_current != 'true'
         id: branch
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          safe_tag="$(printf '%s' '${{ steps.tag.outputs.tag }}' | tr -c 'A-Za-z0-9._-' '-')"
+          safe_tag="$(printf '%s' "$RELEASE_TAG" | tr -c 'A-Za-z0-9._-' '-')"
           branch="codex/archipelago-sync-$safe_tag"
           suffix=1
           while git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1 || git show-ref --verify --quiet "refs/heads/$branch"; do
@@ -86,35 +96,45 @@ PY
 
       - name: Sync vendor release
         if: steps.metadata.outputs.already_current != 'true'
-        run: python scripts/archipelago_vendor_sync.py --tag "${{ steps.tag.outputs.tag }}"
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: python scripts/archipelago_vendor_sync.py --tag "$RELEASE_TAG"
 
       - name: Commit vendor refresh
         if: steps.metadata.outputs.already_current != 'true'
+        id: commit
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           git add vendor/archipelago/upstream
           git add vendor/archipelago/vendor.json
           if git diff --cached --quiet; then
             echo "No Archipelago vendor changes detected after sync."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git commit -m "vendor(archipelago): import upstream ${{ steps.tag.outputs.tag }}"
+          git commit -m "vendor(archipelago): import upstream $RELEASE_TAG"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Push sync branch
-        if: steps.metadata.outputs.already_current != 'true'
-        run: git push origin "${{ steps.branch.outputs.branch }}"
+        if: steps.metadata.outputs.already_current != 'true' && steps.commit.outputs.changed == 'true'
+        env:
+          BRANCH_NAME: ${{ steps.branch.outputs.branch }}
+        run: git push origin "$BRANCH_NAME"
 
       - name: Create Pull Request
-        if: inputs.create_pr != false && steps.metadata.outputs.already_current != 'true'
+        if: inputs.create_pr != false && steps.metadata.outputs.already_current != 'true' && steps.commit.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ steps.branch.outputs.branch }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           gh pr create \
             --base main \
-            --head "${{ steps.branch.outputs.branch }}" \
-            --title "Sync Archipelago release ${{ steps.tag.outputs.tag }}" \
+            --head "$BRANCH_NAME" \
+            --title "Sync Archipelago release $RELEASE_TAG" \
             --body "Managed Archipelago vendor sync from [ArchipelagoMW/Archipelago](https://github.com/ArchipelagoMW/Archipelago).
 
-This refresh imports the upstream release into \
-`vendor/archipelago/upstream`, then validates that the GeneralsAP overlay/patch lane still materializes cleanly.
+This refresh imports the upstream release into \`vendor/archipelago/upstream\`, then validates that the GeneralsAP overlay/patch lane still materializes cleanly.
 
 See [Archipelago-Vendor-Sync.md](Docs/Archipelago/Operations/Archipelago-Vendor-Sync.md) for the maintenance model."

@@ -7024,7 +7024,9 @@ void ScriptEngine::executeScript( Script *pScript )
 			if (pScript->getAction()) {
 				// Script Debug window
 				_appendMessage(pScript->getName());
+				setCurrentScriptName(pScript->getName());
 				executeActions(pScript->getAction());
+				setCurrentScriptName(AsciiString::TheEmptyString);
 			}
 
 			if (pScript->isOneShot()) {

@@ -44,6 +44,8 @@
 #include "GameLogic/Module/PointDefenseLaserUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Weapon.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
+#include "GameLogic/APCombatBehavior.h"
 
 
 
@@ -161,6 +163,18 @@ void PointDefenseLaserUpdate::fireWhenReady()
 
 	//Track our target
 	Object *target = TheGameLogic->findObjectByID( m_bestTargetID );
+	const Bool immediateRetarget = TheUnlockableCheckSpawner != nullptr
+		&& TheAPCombatBehavior->isCampPaladinPointDefense( getObject(), data->m_weaponTemplate->getName() );
+	// Losing a tracked rocket must not postpone acquisition until the periodic scan.
+	// Reacquire during recovery without resetting or bypassing the shot timer.
+	if( immediateRetarget && m_bestTargetID != INVALID_ID
+		&& ( target == nullptr || target->isEffectivelyDead() || target->isDestroyed() ) )
+	{
+		m_bestTargetID = INVALID_ID;
+		m_inRange = false;
+		target = scanClosestTarget();
+		m_nextScanFrames = data->m_scanFrames;
+	}
 	if( target )
 	{
 		WeaponBonus bonus;
@@ -213,6 +227,7 @@ void PointDefenseLaserUpdate::fireWhenReady()
 		{
 			if( !target->isEffectivelyDead() )
 			{
+				const Bool projectileTarget = target->isKindOf( KINDOF_PROJECTILE );
 				Weapon* w = TheWeaponStore->allocateNewWeapon( wt, TERTIARY_WEAPON );
 				w->loadAmmoNow( getObject() );
 				w->fireWeapon( getObject(), target );
@@ -220,10 +235,27 @@ void PointDefenseLaserUpdate::fireWhenReady()
 
 				// And now that we have shot, set our internal reload timer.
 				m_nextShotAvailableInFrames = wt->getDelayBetweenShots( bonus );
+				const UnsignedInt baseRecovery = m_nextShotAvailableInFrames;
+				if( TheUnlockableCheckSpawner != nullptr )
+					m_nextShotAvailableInFrames = TheAPCombatBehavior->getPointDefenseRecoveryFrames(
+						getObject(), wt->getName(), baseRecovery );
+				if( TheAPCombatBehavior != nullptr && m_nextShotAvailableInFrames != baseRecovery )
+				{
+					TheAPCombatBehavior->recordPaladinPointDefenseRecovery( baseRecovery, m_nextShotAvailableInFrames );
+					TheAPCombatBehavior->recordPaladinInterception( getObject(), projectileTarget, target->isEffectivelyDead() );
+				}
 			}
 
 			if( target->isEffectivelyDead() )
 			{
+				if( immediateRetarget )
+				{
+					m_bestTargetID = INVALID_ID;
+					m_inRange = false;
+					scanClosestTarget();
+					m_nextScanFrames = data->m_scanFrames;
+					return; // At most one shot per update; recovery still applies.
+				}
 				m_nextScanFrames = GameLogicRandomValue( 0, 3 );
 				m_bestTargetID = INVALID_ID;
 				if( !m_nextScanFrames )
@@ -242,6 +274,8 @@ Object* PointDefenseLaserUpdate::scanClosestTarget()
 {
 	const PointDefenseLaserUpdateModuleData *data = getPointDefenseLaserUpdateModuleData();
 	Object *me = getObject();
+	const Bool immediateRetarget = TheUnlockableCheckSpawner != nullptr
+		&& TheAPCombatBehavior->isCampPaladinPointDefense( me, data->m_weaponTemplate->getName() );
 	Object *bestTargetOutOfRange[2] = { nullptr, nullptr };
 	Object *bestTargetInRange[2] = { nullptr, nullptr };
 	Real closestDist[2];
@@ -256,6 +290,8 @@ Object* PointDefenseLaserUpdate::scanClosestTarget()
 
 	for( Object *other = iter->first(); other; other = iter->next() )
 	{
+		if( immediateRetarget && ( other->isEffectivelyDead() || other->isDestroyed() ) )
+			continue;
 		if( other->isAnyKindOf( data->m_primaryTargetKindOf ) )
 		{
 			//Primary target type

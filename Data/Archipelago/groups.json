@@ -225,8 +225,6 @@
     "faction": "Shared",
     "units": [],
     "buildings": [
-      "AmericaPowerPlant",
-      "ChinaPowerPlant",
       "ChinaSpeakerTower"
     ]
   },
@@ -256,6 +254,7 @@
     "display_name": "Infantry Vehicles",
     "faction": "Shared",
     "units": [
+      "AFG_AmericaVehicleChinook",
       "AmericaVehicleHumvee",
       "AmericaVehicleMedic",
       "ChinaVehicleListeningOutpost",
@@ -323,12 +322,8 @@
       "AmericaTankAvenger",
       "AmericaTankAvengerLaserTurret",
       "AmericaTankMicrowave",
-      "AmericaVehicleChinook",
-      "AmericaVehicleDozer",
       "ChinaTankDragon",
       "ChinaTankECM",
-      "ChinaVehicleDozer",
-      "ChinaVehicleSupplyTruck",
       "GLAVehicleBombTruck",
       "GLAVehicleDozer",
       "GLAVehicleToxinTruck"
@@ -348,8 +343,7 @@
       "GLAInfantryHijacker",
       "GLAInfantryJarmenKell",
       "GLAInfantrySaboteur",
-      "GLAInfantryTerrorist",
-      "GLAInfantryWorker"
+      "GLAInfantryTerrorist"
     ],
     "buildings": []
   },

@@ -124,6 +124,7 @@ public:
 
 	void init();
 	Campaign *getCurrentCampaign();		///< Returns a point to the current Campaign
+	const Campaign* findCampaign( const AsciiString& name ) const;
 	Mission *getCurrentMission();			///< Returns a point to the current mission
 	Mission *gotoNextMission();				///< Set the next mission as the current Mission, and returns a point to it
 	void setCampaignAndMission( AsciiString campaign, AsciiString mission );		///< Sets the campaign and Mission we're on

@@ -1,0 +1,216 @@
+#include "GameLogic/TankOpeningObservation.h"
+#include "GameLogic/APMapNames.h"
+#include <filesystem>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+
+using Int = int;
+using UnsignedInt = unsigned;
+struct Text {
+    std::string value;
+    Text(const char* text="") : value(text) {}
+    const char* str() const { return value.c_str(); }
+    void clear() { value.clear(); }
+    bool isEmpty() const { return value.empty(); }
+    void validate() const {}
+    int compareNoCase(const char*) const;
+    bool operator==(const Text& other) const { return value == other.value; }
+    bool operator==(const char* other) const { return value == other; }
+    bool operator<(const Text& other) const { return value < other.value; }
+};
+/* ACTUAL_NAME_COMPARISON */
+struct Money { unsigned cash=3000; unsigned countMoney() const { return cash; } };
+struct Wallet { bool openingApplied=true; };
+struct Template { Text name="FactionAmericaAirForceGeneral"; Text getName() const { return name; } };
+struct Player {
+    Money money; Wallet wallet; Template playerTemplate;
+    Money* getMoney() { return &money; }
+    Wallet& getAPRewardWallet() { return wallet; }
+    Template* getPlayerTemplate() { return &playerTemplate; }
+};
+struct PlayerList { Player* local=nullptr; Player* getLocalPlayer() { return local; } };
+struct Campaign { Text m_name="challenge_0"; bool challenge=true; bool isChallengeCampaign() const { return challenge; } };
+struct Mission { Text m_name="mission04", m_mapName="Maps\\GC_TankGeneral\\GC_TankGeneral.map"; };
+struct CampaignManager {
+    Campaign campaign; Mission mission;
+    Campaign* getCurrentCampaign() { return &campaign; }
+    Mission* getCurrentMission() { return &mission; }
+    Text getCurrentMap() { return mission.m_mapName; }
+};
+struct Object {
+    unsigned id=1; Player* owner=nullptr; Object* next=nullptr; Template objectTemplate;
+    Object* getNextObject() { return next; }
+    Player* getControllingPlayer() { return owner; }
+    unsigned getID() const { return id; }
+    Template* getTemplate() { return &objectTemplate; }
+};
+constexpr int GAME_SINGLE_PLAYER=1;
+struct GameLogic {
+    unsigned frame=8; int mode=GAME_SINGLE_PLAYER; Object* first=nullptr;
+    int getGameMode() const { return mode; }
+    unsigned getFrame() const { return frame; }
+    Object* getFirstObject() { return first; }
+};
+struct Xfer {};
+enum SnapshotType { SNAPSHOT_DEEPCRC_LOGICONLY=1 };
+constexpr int SAVE_FILE_TYPE_NORMAL=0;
+struct SaveGameInfo {
+    Text description,missionMapName,pristineMapName="Maps\\GC_TankGeneral\\GC_TankGeneral.map";
+    int saveFileType=0;
+};
+struct GameState {
+    SaveGameInfo info; unsigned checksumWrites=0;
+    Text getPristineMapName() const { return info.pristineMapName; }
+    SaveGameInfo* getSaveGameInfo() { return &info; }
+    void xferSaveData(Xfer*,SnapshotType) { ++checksumWrites; }
+    void friend_xferSaveDataForCRC(Xfer*,SnapshotType);
+};
+#define DEBUG_LOG(x) ((void)0)
+/* ACTUAL_CRC_METADATA */
+struct Policy { int initialCash=3000; Text id="policy"; };
+struct Slot {
+    Text seed="OFFLINE-TANK-MISSION04-fixture",slot="TankSliceReview",nonce="opening-fixture-not-live",
+        source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        profile="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    Policy policy; bool loaded=true,foundry=true;
+    bool isLoaded() const { return loaded; }
+    bool isFoundry() const { return foundry; }
+    Text getSeedId() const { return seed; }
+    Text getSlotName() const { return slot; }
+    Text getSessionNonce() const { return nonce; }
+    Text getSourceHash() const { return source; }
+    Text getCombatProfileHash() const { return profile; }
+    const Policy& getMoneyPolicy() const { return policy; }
+};
+struct ArchipelagoState {
+    bool m_initialized=true,m_slotDataLoadFailed=false,m_persistenceBlocked=false;
+    Policy m_moneyPolicy; Slot m_slotData;
+    Text m_progressSeedId="OFFLINE-TANK-MISSION04-fixture",m_progressSlotName="TankSliceReview",m_bridgeDirectoryPath;
+    unsigned m_lastAppliedReceivedItemSequence=7;
+    std::set<Text> m_unlockedGroupIds={"Shared_Dozer","Shared_Power"};
+    void recordTankOpening(const char*,Player* = nullptr,Int = 0,const char* = "") noexcept;
+};
+static PlayerList* ThePlayerList;
+static CampaignManager* TheCampaignManager;
+static GameLogic* TheGameLogic;
+static GameState* TheGameState;
+static TankOpeningObservation* activeObserver;
+#define g_tankOpeningObservation (*activeObserver)
+static void escapeJsonString(std::ostream& out,const char* text) {
+    for (;*text;++text) { if (*text=='"' || *text=='\\') out << '\\'; out << *text; }
+}
+/* ACTUAL_OBSERVER */
+static unsigned checks=0;
+static void require(bool value,const char* message) { ++checks; if(!value) throw std::runtime_error(message); }
+static std::string read(const std::filesystem::path& path) {
+    std::ifstream file(path,std::ios::binary); return {std::istreambuf_iterator<char>(file),{}};
+}
+static int run(const std::filesystem::path& root) {
+    require(!std::filesystem::exists(root),"fresh output only"); std::filesystem::create_directory(root);
+    for (int test=0;test<36;++test) {
+        auto path=root/std::to_string(test); std::filesystem::create_directory(path);
+        std::ofstream(path/"TankOpeningObservation.json") << "{\"schemaVersion\":1,\"enabled\":true,\"runId\":\"0123456789abcdef0123456789abcdef\","
+            "\"caseId\":\"opening-fixture\",\"seedId\":\"OFFLINE-TANK-MISSION04-fixture\",\"slotName\":\"TankSliceReview\","
+            "\"sessionNonce\":\"opening-fixture-not-live\","
+            "\"sourceHash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
+            "\"combatProfileHash\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}";
+        TankOpeningObservation observer; activeObserver=&observer;
+        Player player,foreign; PlayerList players; players.local=&player; ThePlayerList=&players;
+        CampaignManager campaign; TheCampaignManager=&campaign;
+        GameLogic logic; TheGameLogic=&logic; GameState game; TheGameState=&game;
+        Object one,two,enemy; one.owner=two.owner=&player; enemy.owner=&foreign;
+        one.objectTemplate.name="Dozer"; two.objectTemplate.name="CommandCenter"; two.id=2; enemy.id=3;
+        one.next=&two;two.next=&enemy;logic.first=&one;
+        ArchipelagoState state;state.m_bridgeDirectoryPath.value=path.string()+"\\";
+        if(test==1) state.m_initialized=false;
+        if(test==2) state.m_persistenceBlocked=true;
+        if(test==3) state.m_moneyPolicy.initialCash=5000;
+        if(test==4) state.m_progressSeedId="other";
+        if(test==5) player.playerTemplate.name="FactionChinaTankGeneral";
+        if(test==6) game.info.pristineMapName="Maps/GC_LaserGeneral/GC_LaserGeneral.map";
+        if(test==7) campaign.mission.m_name="Mission01";
+        if(test==8) state.m_slotDataLoadFailed=true;
+        if(test==9) state.m_slotData.foundry=false;
+        if(test==10) logic.mode=99;
+        if(test==11) state.m_slotData.policy.id="other";
+        if(test==15) {
+            Xfer checksum; game.friend_xferSaveDataForCRC(&checksum,SNAPSHOT_DEEPCRC_LOGICONLY);
+            require(game.info.pristineMapName.isEmpty() && game.checksumWrites==1,
+                "actual checksum path clears save metadata without changing campaign map");
+        }
+        if(test==17) campaign.mission.m_mapName="";
+        if(test==18) campaign.mission.m_mapName="Maps/GC_LaserGeneral/GC_LaserGeneral.map";
+        if(test==19) TheGameState=nullptr;
+        if(test==20) campaign.campaign.challenge=false;
+        if(test==21) campaign.campaign.m_name="CHALLENGE_3";
+        if(test==22) TheCampaignManager=nullptr;
+        if(test==25) { campaign.campaign.m_name="CHALLENGE_0"; campaign.mission.m_name="Mission04"; }
+        if(test==26) { campaign.campaign.m_name="ChAlLeNgE_0"; campaign.mission.m_name="MiSsIoN04"; }
+        if(test==27) campaign.campaign.m_name="challenge_3";
+        if(test==28) campaign.mission.m_name="mission01";
+        if(test==29) campaign.campaign.m_name="challenge_0_extra";
+        if(test==30) campaign.mission.m_name="mission040";
+        if(test==31) campaign.campaign.m_name="";
+        if(test==32) campaign.mission.m_name="";
+        state.recordTankOpening("opening_money",test==12?&foreign:&player,3000,
+            test==13?"later story money":"Give_Player $_NORM");
+        if((test>0 && test<14) || (test>=17 && test<=22) || (test>=27 && test<=32)) {
+            require(observer.sequence()==0,"wrong context/script/player must not create evidence");
+            if(test>=27) require(!std::filesystem::exists(path/"TankOpeningObservation.ndjson"),
+                "wrong campaign/mission must not open an evidence stream");
+            continue;
+        }
+        require(observer.sequence()==1,"reviewed actual opening emits one row");
+        state.recordTankOpening("opening_money",&player,3000,"Give_Player $_NORM");
+        require(observer.sequence()==1,"duplicate opening omitted");
+        if(test==14) {
+            state.m_slotData.source="changed";state.recordTankOpening("supply_delivery",&player,100);
+            require(!observer.active(),"changed source fails stream");continue;
+        }
+        if(test==23 || test==24 || test==33 || test==34) {
+            if(test==23) campaign.mission.m_mapName="Maps/GC_LaserGeneral/GC_LaserGeneral.map";
+            if(test==24) game.info.pristineMapName="Maps/GC_LaserGeneral/GC_LaserGeneral.map";
+            if(test==33) campaign.campaign.m_name="challenge_3";
+            if(test==34) campaign.mission.m_name="mission01";
+            state.recordTankOpening("supply_delivery",&player,100);
+            require(!observer.active() && observer.sequence()==1,"map drift seals evidence without a new row");
+            observer.finish();
+            require(read(path/"TankOpeningObservation.status.json").find("\"failed\":true")!=std::string::npos,
+                "changed map cannot be accepted as successful evidence");
+            continue;
+        }
+        if(test==16) {
+            Xfer checksum; game.friend_xferSaveDataForCRC(&checksum,SNAPSHOT_DEEPCRC_LOGICONLY);
+            require(game.info.pristineMapName.isEmpty(),"checksum clears metadata after opening too");
+        }
+        logic.frame=100;player.money.cash=3100;state.recordTankOpening("supply_delivery",&player,100);
+        logic.frame=110;
+        if(test==35) { campaign.campaign.m_name="CHALLENGE_0"; campaign.mission.m_name="Mission04"; }
+        state.recordTankOpening("before_save",nullptr,0,"00000001.sav");
+        state.recordTankOpening("save_complete",nullptr,0,"00000001.sav");
+        logic.frame=150;state.recordTankOpening("before_load",nullptr,0,"00000001.sav");
+        if(test==35) { campaign.campaign.m_name="challenge_0"; campaign.mission.m_name="mission04"; }
+        logic.frame=110;state.recordTankOpening("load_complete",nullptr,0,"00000001.sav");
+        logic.frame=180;player.money.cash=3200;state.recordTankOpening("supply_delivery",&player,100);
+        require(observer.sequence()==7,"passive save/load sequence continues across frame rewind");observer.finish();
+        std::istringstream lines(read(path/"TankOpeningObservation.ndjson"));std::string row;unsigned sequence=0;
+        while(std::getline(lines,row)) {
+            ArchipelagoJson::JsonValue doc;std::string error;
+            require(ArchipelagoJson::JsonParser(row).parse(doc,error),"actual serializer produces complete JSON");
+            require(doc.get("sequence")->numberValue==sequence++,"monotonic row sequence");
+            require(doc.get("units")->arrayValue.size()==2,"only exact local owned units recorded");
+            require(doc.get("units")->arrayValue[0].get("id")->numberValue==1,"object identity recorded");
+            require(doc.get("units")->arrayValue[1].get("template")->stringValue=="CommandCenter","template identity recorded");
+            require(doc.get("unlockedGroups")->arrayValue.size()==2,"permission snapshot recorded");
+            require(doc.get("lastReceiptSequence")->numberValue==7,"receipt position recorded");
+        }
+        require(player.money.cash==3200 && state.m_lastAppliedReceivedItemSequence==7
+            && one.next==&two && two.next==&enemy,"observation leaves money, receipts and units unchanged");
+    }
+    std::cout << checks << " actual observer-function checks passed with inert game services.\n";return 0;
+}
+int main(int argc,char** argv) {
+    try { if(argc!=2)throw std::runtime_error("output path required");return run(argv[1]); }
+    catch(const std::exception& error) { std::cerr<<error.what()<<'\n';return 1; }
+}

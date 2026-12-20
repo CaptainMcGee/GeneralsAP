@@ -21,7 +21,12 @@ DEFAULT_WORKTREE = REPO_ROOT / "build" / "archipelago" / "archipelago-worktree"
 DEFAULT_UPSTREAM_REPO = "ArchipelagoMW/Archipelago"
 
 
-def run_command(args: list[str], cwd: Path | None = None, capture_output: bool = False) -> str:
+def run_command(
+    args: list[str],
+    cwd: Path | None = None,
+    capture_output: bool = False,
+    strip: bool = True,
+) -> str:
     result = subprocess.run(
         args,
         cwd=str(cwd) if cwd else None,
@@ -38,7 +43,9 @@ def run_command(args: list[str], cwd: Path | None = None, capture_output: bool =
         if stderr:
             message += f"\nSTDERR:\n{stderr}"
         raise RuntimeError(message)
-    return result.stdout.strip() if capture_output else ""
+    if not capture_output:
+        return ""
+    return result.stdout.strip() if strip else result.stdout
 
 
 def utc_now_iso() -> str:
@@ -129,6 +136,10 @@ def copy_overlay(target_root: Path) -> list[str]:
         relative = path.relative_to(VENDOR_OVERLAY)
         if relative == Path("README.md"):
             continue
+        if any(part in ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache") for part in relative.parts):
+            continue
+        if path.suffix in (".pyc", ".pyo"):
+            continue
         destination = target_root / relative
         if path.is_dir():
             destination.mkdir(parents=True, exist_ok=True)
@@ -169,7 +180,12 @@ def materialize_vendor_worktree(output_root: Path = DEFAULT_WORKTREE, clean: boo
     if clean and output_root.exists():
         shutil.rmtree(output_root)
     output_root.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(VENDOR_UPSTREAM, output_root, dirs_exist_ok=not clean)
+    shutil.copytree(
+        VENDOR_UPSTREAM,
+        output_root,
+        dirs_exist_ok=not clean,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache", ".mypy_cache", ".ruff_cache"),
+    )
     copied_overlay = copy_overlay(output_root)
     applied_patches = apply_patches(output_root)
     metadata = load_vendor_metadata()

@@ -6,9 +6,9 @@ Player-known entries: 41
 
 Bucket counts:
 - zero_damage: 9
-- reduced_damage_95_fighters: 13
+- reduced_damage_90_fighters: 13
 - reduced_damage_75_fields: 4
-- reduced_damage_75_artillery: 10
+- reduced_damage_90_artillery: 10
 - reduced_damage_98_general_powers: 27
 - reduced_damage_75_helicopters: 4
 - immunities: 24
@@ -100,31 +100,31 @@ Resolved rules:
   note: Missile launch weapon.
 - [zero_damage] Neutron Missile (True Superweapons) :: object -> NeutronMissile :: damage x0.00
   note: Projectile object.
-- [reduced_damage_95_fighters] Raptor (Fighter Aircraft) :: object -> AmericaJetRaptor, AirF_AmericaJetRaptor, Lazr_AmericaJetRaptor, SupW_AmericaJetRaptor, CINE_AmericaJetRaptor, RaptorJetMissile :: damage x0.10
+- [reduced_damage_90_fighters] Raptor (Fighter Aircraft) :: object -> AmericaJetRaptor, AirF_AmericaJetRaptor, Lazr_AmericaJetRaptor, SupW_AmericaJetRaptor, CINE_AmericaJetRaptor, RaptorJetMissile :: damage x0.10
   note: Base Raptor object, general variants, and missile.
-- [reduced_damage_95_fighters] Raptor (Fighter Aircraft) :: weapon -> RaptorJetMissileWeapon :: damage x0.10
+- [reduced_damage_90_fighters] Raptor (Fighter Aircraft) :: weapon -> RaptorJetMissileWeapon :: damage x0.10
   note: Covers base Raptor missile. King Raptor upgrade weapon name unknown until tracer run confirms it.
-- [reduced_damage_95_fighters] King Raptor (Fighter Aircraft) :: object -> AmericaJetRaptor, AirF_AmericaJetRaptor, Lazr_AmericaJetRaptor, SupW_AmericaJetRaptor, CINE_AmericaJetRaptor, RaptorJetMissile :: damage x0.10
+- [reduced_damage_90_fighters] King Raptor (Fighter Aircraft) :: object -> AmericaJetRaptor, AirF_AmericaJetRaptor, Lazr_AmericaJetRaptor, SupW_AmericaJetRaptor, CINE_AmericaJetRaptor, RaptorJetMissile :: damage x0.10
   note: King Raptor reuses the base AmericaJetRaptor template. Object match covers all general variants.
-- [reduced_damage_95_fighters] Stealth Fighter (Fighter Aircraft) :: object -> AmericaJetStealthFighter, AirF_AmericaJetStealthFighter, Lazr_AmericaJetStealthFighter, SupW_AmericaJetStealthFighter, CINE_AmericaJetStealthFighter, CINE_AmericaJetStealthFighterUSA08, StealthJetMissile :: damage x0.10
+- [reduced_damage_90_fighters] Stealth Fighter (Fighter Aircraft) :: object -> AmericaJetStealthFighter, AirF_AmericaJetStealthFighter, Lazr_AmericaJetStealthFighter, SupW_AmericaJetStealthFighter, CINE_AmericaJetStealthFighter, CINE_AmericaJetStealthFighterUSA08, StealthJetMissile :: damage x0.10
   note: Covers playable, general variant, and cinematic variants.
-- [reduced_damage_95_fighters] Stealth Fighter (Fighter Aircraft) :: weapon -> StealthJetMissileWeapon, CINE_StealthJetMissileWeapon :: damage x0.10
+- [reduced_damage_90_fighters] Stealth Fighter (Fighter Aircraft) :: weapon -> StealthJetMissileWeapon, CINE_StealthJetMissileWeapon :: damage x0.10
   note: Covers standard missile loads. Upgraded variant weapon name unknown until tracer run confirms it.
-- [reduced_damage_95_fighters] Aurora Bomber (Fighter Aircraft) :: object -> AmericaJetAurora, AuroraBomb :: damage x0.10
+- [reduced_damage_90_fighters] Aurora Bomber (Fighter Aircraft) :: object -> AmericaJetAurora, AuroraBomb :: damage x0.10
   note: Aurora bomber and dropped bomb object.
-- [reduced_damage_95_fighters] Aurora Bomber (Fighter Aircraft) :: weapon -> AuroraBombWeapon :: damage x0.10
+- [reduced_damage_90_fighters] Aurora Bomber (Fighter Aircraft) :: weapon -> AuroraBombWeapon :: damage x0.10
   note: Direct Aurora bomb impact only.
-- [reduced_damage_95_fighters] Aurora Alpha (Fighter Aircraft) :: weapon -> AuroraBombWeapon :: damage x0.10
+- [reduced_damage_90_fighters] Aurora Alpha (Fighter Aircraft) :: weapon -> AuroraBombWeapon :: damage x0.10
   note: Local data reuses the Aurora bomb weapon for the upgraded variant.
-- [reduced_damage_95_fighters] Superweapon Aurora variant (Fighter Aircraft) :: object -> AmericaJetAurora, SupW_AmericaJetAurora :: damage x0.10
+- [reduced_damage_90_fighters] Superweapon Aurora variant (Fighter Aircraft) :: object -> AmericaJetAurora, SupW_AmericaJetAurora :: damage x0.10
   note: Covers the base and SupW-variant Aurora bomber aircraft templates.
-- [reduced_damage_95_fighters] MiG (Fighter Aircraft) :: object -> ChinaJetMIG, ChinaJetMIGNapalmStriker, ChinaJetMIG_CinematicVersion, NapalmMissile :: damage x0.10
+- [reduced_damage_90_fighters] MiG (Fighter Aircraft) :: object -> ChinaJetMIG, ChinaJetMIGNapalmStriker, ChinaJetMIG_CinematicVersion, NapalmMissile :: damage x0.10
   note: MiG bomber variants and missile payload.
-- [reduced_damage_95_fighters] MiG (Fighter Aircraft) :: weapon -> NapalmMissileWeapon, BlackNapalmMissileWeapon :: damage x0.10
+- [reduced_damage_90_fighters] MiG (Fighter Aircraft) :: weapon -> NapalmMissileWeapon, BlackNapalmMissileWeapon :: damage x0.10
   note: Base and Black Napalm missile loads.
-- [reduced_damage_95_fighters] Nuke MiG (Fighter Aircraft) :: object -> ChinaJetMIG, ChinaJetMIGNapalmStriker :: damage x0.10
+- [reduced_damage_90_fighters] Nuke MiG (Fighter Aircraft) :: object -> ChinaJetMIG, ChinaJetMIGNapalmStriker :: damage x0.10
   note: Local data does not expose a separate Nuke MiG template name.
-- [reduced_damage_95_fighters] Black Napalm MiG (Fighter Aircraft) :: weapon -> BlackNapalmMissileWeapon :: damage x0.10
+- [reduced_damage_90_fighters] Black Napalm MiG (Fighter Aircraft) :: weapon -> BlackNapalmMissileWeapon :: damage x0.10
   note: Upgraded MiG bomber missile load.
 - [reduced_damage_75_fields] Ground toxin fields (Ground Fields) :: object -> PoisonFieldAnthraxBomb :: damage x0.25
   note: Lingering Anthrax Bomb field object only.
@@ -134,25 +134,25 @@ Resolved rules:
   note: Lingering radiation field objects only.
 - [reduced_damage_75_fields] Ground radiation fields (Ground Fields) :: weapon -> LargeRadiationFieldWeapon, MediumRadiationFieldWeapon, SmallRadiationFieldWeapon, NukeRadiationFieldWeapon :: damage x0.25
   note: Lingering radiation field damage only, not the original payload impact.
-- [reduced_damage_75_artillery] Tomahawk (Artillery Projectiles) :: object -> TomahawkMissile :: damage x0.10
+- [reduced_damage_90_artillery] Tomahawk (Artillery Projectiles) :: object -> TomahawkMissile :: damage x0.10
   note: Tomahawk launcher missile projectile.
-- [reduced_damage_75_artillery] Tomahawk (Artillery Projectiles) :: weapon -> TomahawkMissileWeapon :: damage x0.10
+- [reduced_damage_90_artillery] Tomahawk (Artillery Projectiles) :: weapon -> TomahawkMissileWeapon :: damage x0.10
   note: Tomahawk launcher missile weapon.
-- [reduced_damage_75_artillery] Crusader/Paladin shells (Artillery Projectiles) :: object -> GenericTankShell :: damage x0.10
+- [reduced_damage_90_artillery] Crusader/Paladin shells (Artillery Projectiles) :: object -> GenericTankShell :: damage x0.10
   note: Shared tank shell projectile used by Crusader and Paladin.
-- [reduced_damage_75_artillery] Crusader/Paladin shells (Artillery Projectiles) :: weapon -> CrusaderTankGun, PaladinTankGun :: damage x0.10
+- [reduced_damage_90_artillery] Crusader/Paladin shells (Artillery Projectiles) :: weapon -> CrusaderTankGun, PaladinTankGun :: damage x0.10
   note: Crusader and Paladin main gun weapons.
-- [reduced_damage_75_artillery] Humvee missile (Artillery Projectiles) :: object -> HumveeMissile :: damage x0.10
+- [reduced_damage_90_artillery] Humvee missile (Artillery Projectiles) :: object -> HumveeMissile :: damage x0.10
   note: Humvee TOW missile projectile.
-- [reduced_damage_75_artillery] Humvee missile (Artillery Projectiles) :: weapon -> HumveeMissileWeapon :: damage x0.10
+- [reduced_damage_90_artillery] Humvee missile (Artillery Projectiles) :: weapon -> HumveeMissileWeapon :: damage x0.10
   note: Humvee TOW missile weapon.
-- [reduced_damage_75_artillery] Inferno Cannon (Artillery Projectiles) :: object -> InfernoTankShell, InfernoTankShellUpgraded :: damage x0.10
+- [reduced_damage_90_artillery] Inferno Cannon (Artillery Projectiles) :: object -> InfernoTankShell, InfernoTankShellUpgraded :: damage x0.10
   note: Inferno Cannon shell objects, base and upgraded.
-- [reduced_damage_75_artillery] Inferno Cannon (Artillery Projectiles) :: weapon -> InfernoCannonGun, InfernoCannonGunUpgraded :: damage x0.10
+- [reduced_damage_90_artillery] Inferno Cannon (Artillery Projectiles) :: weapon -> InfernoCannonGun, InfernoCannonGunUpgraded :: damage x0.10
   note: Inferno Cannon weapons, base and upgraded.
-- [reduced_damage_75_artillery] Nuke Cannon (Artillery Projectiles) :: object -> NukeCannonShell :: damage x0.10
+- [reduced_damage_90_artillery] Nuke Cannon (Artillery Projectiles) :: object -> NukeCannonShell :: damage x0.10
   note: Nuke Cannon shell projectile.
-- [reduced_damage_75_artillery] Nuke Cannon (Artillery Projectiles) :: weapon -> NukeCannonGun :: damage x0.10
+- [reduced_damage_90_artillery] Nuke Cannon (Artillery Projectiles) :: weapon -> NukeCannonGun :: damage x0.10
   note: Nuke Cannon gun weapon.
 - [reduced_damage_98_general_powers] Daisy Cutter (General Powers) :: special_power -> SPECIAL_DAISY_CUTTER, AIRF_SPECIAL_DAISY_CUTTER, SuperweaponDaisyCutter :: damage x0.02
   note: Treat as a general power, not a true superweapon.

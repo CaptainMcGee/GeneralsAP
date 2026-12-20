@@ -52,6 +52,7 @@
 #include "Common/KindOf.h"
 #include "Common/MissionStats.h"
 #include "Common/Money.h"
+#include "GameLogic/APRewardFunds.h"
 #include "Common/Science.h"
 #include "Common/UnicodeString.h"
 #include "Common/NameKeyGenerator.h"
@@ -235,6 +236,12 @@ public:
 	/// return the Player's Money sub-object
 	Money *getMoney() { return &m_money; }
 	const Money *getMoney() const { return &m_money; }
+	APRewardFunds::WalletState& getAPRewardWallet() { return m_apRewardWallet; }
+	void xferAPRewardWallet(Xfer* xfer);
+    AsciiString m_apSupplySeed, m_apSupplySlot, m_apSupplyPolicy, m_apSupplyMap;
+    UnsignedInt m_apSupplyCarry;
+    std::set<int> m_apSupplyReserveApplied;
+    void xferAPSupplyEconomy(Xfer* xfer);
 
 	UnsignedInt getSupplyBoxValue();///< Many things can affect the value of a crate, but at heart it is a GlobalData ratio.
 
@@ -749,6 +756,7 @@ private:
 	AsciiString									m_baseSide;											///< the base side, GLA, USA, or China
 	PlayerType									m_playerType;									///< human/computer control
 	Money												m_money;											///< Player's current wealth
+	APRewardFunds::WalletState m_apRewardWallet; ///< Saved on the same timeline as money.
 	Upgrade*										m_upgradeList;								///< list of all upgrades this player has
 	Int													m_radarCount;									///< # of facilities that have a radar under the players control
 	Int													m_disableProofRadarCount;			///< # of disable proof radars.  A disable proof one will be in both refcounts

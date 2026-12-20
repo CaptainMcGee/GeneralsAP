@@ -1,0 +1,102 @@
+#define _WIN32_WINNT 0x0601
+#include "GameLogic/APPrivateBridgeMenu.h"
+#include <iostream>
+#include <stdexcept>
+
+typedef bool Bool;
+struct AsciiString
+{
+    std::string text;
+    AsciiString(const char* value = "") : text(value) {}
+    const char* str() const { return text.c_str(); }
+    void concat(const char* value) { text += value; }
+};
+struct UnicodeString
+{
+    std::wstring text;
+    UnicodeString(const wchar_t* value = L"") : text(value) {}
+    const wchar_t* str() const { return text.c_str(); }
+    int getLength() const { return static_cast<int>(text.size()); }
+    static const UnicodeString TheEmptyString;
+};
+const UnicodeString UnicodeString::TheEmptyString;
+struct GameWindow { UnicodeString text; bool enabled; void winEnable(bool value) { enabled = value; } };
+static std::map<std::string, GameWindow> fields;
+static int reads = 0;
+static GameWindow* findWindow(const char* name)
+{ auto it = fields.find(name); return it == fields.end() ? NULL : &it->second; }
+static UnicodeString GadgetTextEntryGetText(GameWindow* field) { ++reads; return field->text; }
+static void GadgetTextEntrySetText(GameWindow* field, const UnicodeString& text) { field->text = text; }
+static std::string status;
+static void setStaticText(const char*, const char* value) { status = value; }
+struct GlobalData { AsciiString user; AsciiString getPath_UserData() const { return user; } };
+static GlobalData* TheGlobalData;
+struct ArchipelagoSlotData
+{
+    AsciiString getSeedId() const { return AsciiString(); }
+    AsciiString getSessionNonce() const { return AsciiString(); }
+    AsciiString getSourceHash() const { return AsciiString(); }
+    AsciiString getCombatProfileHash() const { return AsciiString(); }
+};
+struct Store { const ArchipelagoSlotData* getMissionSelectionSlotData() const { return NULL; } };
+static Store* TheArchipelagoState = NULL;
+static bool fixtureActions = false;
+struct InertWorker
+{
+    bool busy = false;
+    int starts = 0;
+    APPrivateBridge::Worker::Task last;
+    bool start(APPrivateBridge::Worker::Task&& task)
+    {
+        ++starts;
+        if (busy) { if (!task.frame.empty()) SecureZeroMemory(&task.frame[0], task.frame.size()); task.frame.clear(); return false; }
+        busy = true; last = std::move(task); return true;
+    }
+};
+static InertWorker s_privateWorker;
+static std::string s_privateInstance;
+/* ACTUAL_FUNCTIONS */
+
+static void check(bool value, const char* why) { if (!value) throw std::runtime_error(why); }
+int main(int argc, char** argv)
+{
+    try
+    {
+        check(argc == 2, "Explicit synthetic UserData required");
+        GlobalData global; global.user = AsciiString(argv[1]); TheGlobalData = &global;
+        const char* names[] = { "EditHost", "EditPort", "EditSlot", "EditPassword" };
+        for (auto name : names) fields[std::string("APConnect.wnd:") + name] = GameWindow();
+        initializePrivateEntries();
+        for (auto& field : fields) check(!field.second.enabled && field.second.text.text.empty(), "Disabled initialization");
+        fields["APConnect.wnd:EditPassword"].text = UnicodeString(L"SYNTHETIC-ONLY");
+        requestPrivateConnection(); check(reads == 0 && s_privateWorker.starts == 0, "Gate bypassed");
+        fixtureActions = true;
+        fields["APConnect.wnd:EditHost"].text = UnicodeString(L"127.0.0.1");
+        fields["APConnect.wnd:EditPort"].text = UnicodeString(L"1");
+        fields["APConnect.wnd:EditSlot"].text = UnicodeString(L"Synthetic");
+        requestPrivateConnection();
+        check(s_privateWorker.starts == 1 && status == "Connecting", "Valid request not handed off");
+        check(fields["APConnect.wnd:EditPassword"].text.text.empty(), "Password widget retained");
+        check(s_privateWorker.last.dependencies.size() == 3, "Managed dependency pins absent");
+        auto& frame = s_privateWorker.last.frame;
+        ArchipelagoJson::JsonValue json; std::string error;
+        check(frame.size() > 4 && ArchipelagoJson::JsonParser(std::string(frame.begin()+4, frame.end())).parse(json,error), "Frame malformed");
+        check(json.get("password")->stringValue == "SYNTHETIC-ONLY", "Secret changed in transit");
+        check(json.get("endpoint")->stringValue == "ws://127.0.0.1:1/", "Endpoint changed");
+        check(json.get("slotName")->stringValue == "Synthetic" && s_privateInstance.size() == 32, "Slot/instance lost");
+        std::string instance = s_privateInstance;
+        fields["APConnect.wnd:EditPassword"].text = UnicodeString(L"SYNTHETIC-ONLY");
+        fields["APConnect.wnd:EditPort"].text = UnicodeString(L"70000");
+        requestPrivateConnection();
+        check(s_privateWorker.starts == 1 && fields["APConnect.wnd:EditPassword"].text.text.empty(), "Invalid port reached worker or retained password");
+        fields["APConnect.wnd:EditPort"].text = UnicodeString(L"1");
+        requestPrivateConnection();
+        check(s_privateWorker.starts == 2 && s_privateInstance == instance, "Duplicate replaced owner identity");
+        global.user = AsciiString("C:\\unprovisioned\\UserData\\");
+        requestPrivateConnection(); check(s_privateWorker.starts == 2, "Missing profile reached worker");
+        if (!frame.empty()) SecureZeroMemory(&frame[0], frame.size());
+        std::cout << "Actual input handlers: disabled gate, initialization, frame/pins, password clearing, invalid port, duplicate identity and missing profile passed\n";
+        return 0;
+    }
+    catch(const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

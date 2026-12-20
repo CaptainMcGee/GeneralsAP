@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass
@@ -19,13 +20,14 @@ DEFAULT_REPORT = REPO_ROOT / "Data" / "Archipelago" / "generated_challenge_unit_
 
 BUCKETS = (
     "zero_damage",
-    "reduced_damage_95_fighters",
+    "reduced_damage_90_fighters",
     "reduced_damage_75_fields",
-    "reduced_damage_75_artillery",
+    "reduced_damage_90_artillery",
     "reduced_damage_98_general_powers",
     "reduced_damage_75_helicopters",
     "immunities",
 )
+REDUCED_BUCKET_PCT_RE = re.compile(r"^reduced_damage_(\d+)_")
 REQUIRED_ENTRY_KEYS = ("player_name", "player_category", "match_kind", "internal_labels", "effect")
 VALID_MATCH_KINDS = frozenset(
     {
@@ -140,9 +142,32 @@ def parse_effect(raw: str) -> tuple[str, float | None]:
         multiplier = float(raw[len(prefix) :])
     except ValueError as exc:
         raise ValidationError(f"Invalid damage multiplier effect: {raw}") from exc
-    if multiplier < 0.0 or multiplier > 1.0:
+    if not math.isfinite(multiplier) or multiplier < 0.0 or multiplier > 1.0:
         raise ValidationError(f"Damage multiplier out of range: {raw}")
     return ("damage_multiplier", multiplier)
+
+
+def validate_bucket_effect_parity(bucket: str, effect_kind: str, damage_multiplier: float | None, index: int) -> None:
+    """Enforce exact parity between protection bucket name and encoded effect/multiplier (CRIT-13 / MED-11)."""
+    if bucket == "immunities":
+        if effect_kind != "immunity":
+            raise ValidationError(f"Bucket {bucket!r} entry {index} must use effect 'immunity'")
+        return
+    if effect_kind != "damage_multiplier" or damage_multiplier is None:
+        raise ValidationError(f"Bucket {bucket!r} entry {index} must use a finite damage_multiplier effect")
+    if bucket == "zero_damage":
+        if abs(damage_multiplier) > 1e-9:
+            raise ValidationError(f"Bucket {bucket!r} entry {index} must use damage_multiplier:0.0 (got {damage_multiplier})")
+        return
+    match = REDUCED_BUCKET_PCT_RE.match(bucket)
+    if match:
+        expected_reduction_pct = int(match.group(1))
+        actual_reduction_pct = round((1.0 - damage_multiplier) * 100.0)
+        if actual_reduction_pct != expected_reduction_pct:
+            raise ValidationError(
+                f"Bucket {bucket!r} entry {index} implies {expected_reduction_pct}% reduction "
+                f"(multiplier {(100 - expected_reduction_pct) / 100.0:.2f}) but encodes {damage_multiplier}"
+            )
 
 
 def load_entries(config_path: Path) -> list[ProtectionEntry]:
@@ -180,6 +205,7 @@ def load_entries(config_path: Path) -> list[ProtectionEntry]:
                     f"{config_path} bucket {bucket!r} entry {index} must declare non-empty internal labels"
                 )
             effect_kind, damage_multiplier = parse_effect(str(entry["effect"]).strip())
+            validate_bucket_effect_parity(bucket, effect_kind, damage_multiplier, index)
             notes = normalize_notes(str(entry.get("notes", "")).strip())
             player_name = str(entry["player_name"]).strip()
             if player_name:

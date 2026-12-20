@@ -1,0 +1,421 @@
+{
+  "schemaVersion": 1,
+  "comment": "Hot-reloadable visual theme for GeneralsAP In-Game Logic Map (F5 or save to reload). Zero Hour Classic Remastered (v9): airy translucent smoked console glass across panels, sub-cards, gates, and rows so background colors stay subtle and the 3D battlefield breathes through; machined gunmetal-steel bezels; lifted non-highlighted Trebuchet MS Bold + Generals typography so inactive/locked labels stay crisp and comfortable to read.",
+  "meta": {
+    "themeName": "Zero Hour Classic Remastered (v9)",
+    "author": "GeneralsAP Zero Hour translucency & legibility pass 2026-12-08"
+  },
+  "labels": {
+    "title": "AP LOGIC MAP",
+    "subtitleShell": "",
+    "subtitleOverlay": "PAUSED  [F9]",
+    "whatIfBannerPrefix": "WHAT-IF",
+    "waterBarrierLabel": "WATER CROSS"
+  },
+  "typography": {
+    "fontFamily": "Trebuchet MS",
+    "titleFontFamily": "Trebuchet MS",
+    "fontScale": 1.0,
+    "minFontPx": 16,
+    "titlePt1080": 32,
+    "headingPt1080": 27,
+    "bodyPt1080": 22,
+    "smallPt1080": 19,
+    "microPt1080": 17,
+    "headingFontFamily": "Trebuchet MS"
+  },
+  "layout": {
+    "outerMarginPx1080": 28,
+    "headerHeightPx1080": 78,
+    "generalStripHeightPx1080": 0,
+    "whatIfBarHeightPx1080": 0,
+    "panelGapPx1080": 12,
+    "inspectorWidthFraction": 0.42,
+    "cardGapPx1080": 10,
+    "borderWidth": 2.0,
+    "accentStripeHeight": 0,
+    "cornerTickLength": 14,
+    "chamferPx1080": 8,
+    "chamferSmallPx1080": 4,
+    "glintLengthPx1080": 0
+  },
+  "pins": {
+    "overviewRadiusPx1080": 9,
+    "mapBaseRadiusPx1080": 21,
+    "mapSelectedRadiusPx1080": 27,
+    "ringSegments": 40,
+    "unitPipSizePx1080": 8,
+    "unitPipGapPx1080": 3,
+    "showLeashRingsByDefault": true,
+    "showLabelsOnMap": false,
+    "showUnitPipsOnMap": true
+  },
+  "colors": {
+    "backdropShell": [
+      4,
+      6,
+      9,
+      44
+    ],
+    "backdropOverlay": [
+      4,
+      6,
+      9,
+      64
+    ],
+    "panelBg": [
+      10,
+      13,
+      18,
+      148
+    ],
+    "panelBgAlt": [
+      12,
+      16,
+      22,
+      118
+    ],
+    "panelHeaderBg": [
+      9,
+      12,
+      17,
+      168
+    ],
+    "panelBorder": [
+      102,
+      118,
+      140,
+      215
+    ],
+    "panelBorderStrong": [
+      152,
+      172,
+      198,
+      240
+    ],
+    "cornerTick": [
+      220,
+      242,
+      128,
+      255
+    ],
+    "mapFrameBg": [
+      6,
+      8,
+      12,
+      152
+    ],
+    "textPrimary": [
+      228,
+      234,
+      242,
+      255
+    ],
+    "textSecondary": [
+      192,
+      202,
+      216,
+      255
+    ],
+    "textMuted": [
+      154,
+      166,
+      184,
+      255
+    ],
+    "textShadow": [
+      0,
+      0,
+      0,
+      235
+    ],
+    "tabBg": [
+      16,
+      20,
+      28,
+      146
+    ],
+    "tabBgActive": [
+      38,
+      56,
+      92,
+      172
+    ],
+    "tabBorderActive": [
+      152,
+      176,
+      208,
+      242
+    ],
+    "buttonBg": [
+      18,
+      22,
+      30,
+      150
+    ],
+    "buttonBgHover": [
+      40,
+      58,
+      96,
+      176
+    ],
+    "buttonLaunchBg": [
+      22,
+      58,
+      38,
+      162
+    ],
+    "buttonLaunchHover": [
+      30,
+      82,
+      52,
+      192
+    ],
+    "buttonDisabledBg": [
+      12,
+      15,
+      20,
+      108
+    ],
+    "buttonDangerBg": [
+      78,
+      30,
+      34,
+      162
+    ],
+    "stateGreenStrong": [
+      98,
+      238,
+      142,
+      255
+    ],
+    "stateGreen": [
+      150,
+      218,
+      84,
+      255
+    ],
+    "stateYellow": [
+      246,
+      204,
+      70,
+      255
+    ],
+    "stateRed": [
+      240,
+      102,
+      98,
+      255
+    ],
+    "stateClearedConfirmed": [
+      106,
+      118,
+      130,
+      210
+    ],
+    "stateClearedSaved": [
+      84,
+      182,
+      174,
+      235
+    ],
+    "stateUnknown": [
+      146,
+      154,
+      168,
+      220
+    ],
+    "hintProgression": [
+      184,
+      160,
+      240,
+      255
+    ],
+    "hintUseful": [
+      134,
+      162,
+      244,
+      255
+    ],
+    "hintFiller": [
+      116,
+      220,
+      226,
+      255
+    ],
+    "hintTrap": [
+      248,
+      130,
+      172,
+      255
+    ],
+    "whatIfBorder": [
+      242,
+      180,
+      70,
+      255
+    ],
+    "whatIfAddBg": [
+      54,
+      40,
+      16,
+      156
+    ],
+    "whatIfRemoveBg": [
+      62,
+      24,
+      28,
+      156
+    ],
+    "whatIfFlipRing": [
+      250,
+      232,
+      172,
+      255
+    ],
+    "waterTint": [
+      54,
+      136,
+      174,
+      32
+    ],
+    "waterLine": [
+      114,
+      212,
+      240,
+      235
+    ],
+    "factionUSA": [
+      106,
+      156,
+      230,
+      255
+    ],
+    "factionChina": [
+      228,
+      102,
+      88,
+      255
+    ],
+    "factionGLA": [
+      214,
+      186,
+      88,
+      255
+    ],
+    "factionBoss": [
+      184,
+      140,
+      236,
+      255
+    ],
+    "playerMarker": [
+      100,
+      194,
+      244,
+      255
+    ],
+    "enemyMarker": [
+      164,
+      34,
+      46,
+      240
+    ],
+    "ringSpawn": [
+      245,
+      248,
+      252,
+      175
+    ],
+    "ringDefend": [
+      174,
+      196,
+      228,
+      148
+    ],
+    "ringChase": [
+      150,
+      166,
+      190,
+      92
+    ],
+    "cashBarBg": [
+      10,
+      13,
+      18,
+      175
+    ],
+    "cashBarFill": [
+      86,
+      208,
+      132,
+      255
+    ],
+    "cashBarSimFill": [
+      242,
+      180,
+      70,
+      255
+    ],
+    "cashBarNotch": [
+      234,
+      238,
+      244,
+      232
+    ],
+    "pinHalo": [
+      4,
+      6,
+      10,
+      245
+    ],
+    "pinRim": [
+      234,
+      240,
+      248,
+      255
+    ],
+    "pinGlyph": [
+      8,
+      11,
+      16,
+      255
+    ],
+    "pinLockedFace": [
+      28,
+      13,
+      15,
+      245
+    ],
+    "tagBg": [
+      10,
+      13,
+      19,
+      214
+    ],
+    "gatePassBg": [
+      22,
+      54,
+      38,
+      132
+    ],
+    "gateFailBg": [
+      44,
+      22,
+      25,
+      124
+    ],
+    "zebraA": [
+      14,
+      18,
+      25,
+      108
+    ],
+    "zebraB": [
+      18,
+      23,
+      32,
+      122
+    ]
+  }
+}

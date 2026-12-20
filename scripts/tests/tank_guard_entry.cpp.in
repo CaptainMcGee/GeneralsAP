@@ -1,0 +1,290 @@
+// The marked methods are extracted unchanged from production. Geometry,
+// pathfinding and attack states are stubbed; this is not a game simulation.
+#include <iostream>
+#include <stdexcept>
+#include <map>
+#include "GameLogic/APCombatPolicy.h"
+using Bool = bool;
+using Real = float;
+using ObjectID = unsigned;
+using UnsignedInt = unsigned;
+using StateReturnType = int;
+using StateExitType = int;
+using XferVersion = unsigned;
+constexpr bool TRUE = true, FALSE = false;
+constexpr ObjectID INVALID_ID = 0;
+constexpr int STATE_SUCCESS = 1, STATE_CONTINUE = 0;
+constexpr int GUARDMODE_NORMAL = 0, GUARDMODE_GUARD_WITHOUT_PURSUIT = 1;
+constexpr int AI_VISIONFACTOR_OWNERTYPE = 1, AI_VISIONFACTOR_MOOD = 2;
+template<class T> T sqr(T value) { return value * value; }
+struct Coord3D { Real x = 0, y = 0, z = 0; };
+struct Camp { Coord3D center; Real defendRadius = 375, maxChaseRadius = 500; };
+int warnings = 0, moves = 0, adjusts = 0, randomCalls = 0, finds = 0, attacks = 0, enters = 0, moveExits = 0;
+#define DEBUG_LOG(args) do { ++warnings; } while (0)
+#define newInstance(type) new type
+struct Template { bool enterGuard = false; bool isEnterGuard() { return enterGuard; } } unitTemplate;
+struct UnitAI {
+    bool ground = true;
+    bool isDoingGroundMovement() { return ground; }
+    int getLocomotorSet() { return 0; }
+};
+using AIUpdateInterface = UnitAI;
+struct Object {
+    bool camp = true;
+    Camp* definition = nullptr;
+    Coord3D position;
+    UnitAI ai;
+    Template* getTemplate() { return &unitTemplate; }
+    const Coord3D* getPosition() const { return &position; }
+    UnitAI* getAIUpdateInterface() { return &ai; }
+};
+struct Setup {
+    bool owns(const Object* obj) const { return obj && obj->camp; }
+    const Camp* cluster(const Object* obj) const { return obj ? obj->definition : nullptr; }
+} setup;
+Setup* TheAPCampSetup = &setup;
+class APCombatBehavior {
+public:
+    bool active = true;
+    bool enabled() const { return active; }
+    Bool isCampUnit(const Object* obj) const;
+    Bool isWithinCampDefendRadius(const Object* obj) const;
+    Bool shouldIgnoreDefenderGuardLeash(const Object*) const { return APCombatPolicy::ignoreLeash(APCombatPolicy::Camp); }
+} behavior;
+APCombatBehavior* TheAPCombatBehavior = &behavior;
+/* CAMP_SCOPE */
+/* DEFEND_AREA */
+struct Game {
+    std::map<ObjectID, Object*> objects;
+    unsigned getFrame() { return 11; }
+    Object* findObjectByID(ObjectID id) { ++finds; auto row = objects.find(id); return row == objects.end() ? nullptr : row->second; }
+} game;
+Game* TheGameLogic = &game;
+struct PolygonTrigger {
+    Coord3D center;
+    void getCenterPoint(Coord3D* pos) const { *pos = center; }
+    Real getRadius() const { return 375; }
+};
+struct GuardMachine {
+    ObjectID nemesis = INVALID_ID;
+    Object* guardee = nullptr;
+    Coord3D home;
+    const PolygonTrigger* area = nullptr;
+    Object* goal = nullptr;
+    ObjectID getNemesisID() { return nemesis; }
+    int getGuardMode() { return GUARDMODE_NORMAL; }
+    Object* findTargetToGuardByID() { return guardee; }
+    const Coord3D* getPositionToGuard() { return &home; }
+    const PolygonTrigger* getAreaToGuard() { return area; }
+    void setGoalObject(Object* obj) { goal = obj; }
+};
+struct ExitConditions {
+    enum { ATTACK_ExitIfOutsideRadius = 1, ATTACK_ExitIfExpiredDuration = 2, ATTACK_ExitIfNoUnitFound = 4 };
+    Coord3D m_center;
+    Real m_radiusSqr = 0;
+    int m_conditionsToConsider = 0;
+    unsigned m_attackGiveUpFrame = 0;
+};
+struct AIGuardMachine { static Real getStdGuardRange(const Object*) { return 375; } };
+struct AttackState {
+    GuardMachine* machine;
+    explicit AttackState(GuardMachine* value) : machine(value) {}
+    GuardMachine* getMachine() { return machine; }
+    StateReturnType onEnter() { return STATE_CONTINUE; }
+};
+struct AIAttackState : AttackState {
+    AIAttackState(GuardMachine* value, bool, bool, bool, ExitConditions*) : AttackState(value) { ++attacks; }
+};
+struct AIEnterState : AttackState { explicit AIEnterState(GuardMachine* value) : AttackState(value) { ++enters; } };
+struct AIGuardInnerState {
+    Object* owner;
+    GuardMachine* machine;
+    ExitConditions m_exitConditions;
+    AIAttackState* m_attackState = nullptr;
+    AIEnterState* m_enterState = nullptr;
+    Object* getMachineOwner() { return owner; }
+    GuardMachine* getGuardMachine() { return machine; }
+    GuardMachine* getMachine() { return machine; }
+    StateReturnType onEnter();
+    ~AIGuardInnerState() { delete m_attackState; delete m_enterState; }
+};
+/* INNER_ENTER */
+struct Pathfinder { void adjustDestination(Object*, int, Coord3D*) { ++adjusts; } } pathfinder;
+struct AIData { unsigned m_guardEnemyReturnScanRate = 30, m_guardChaseUnitFrames = 240; } aiData;
+struct AI {
+    AIData* getAiData() { return &aiData; }
+    Pathfinder* pathfinder() { return &::pathfinder; }
+    Real getAdjustedVisionRangeForObject(Object*, int) { return 375; }
+} ai;
+AI* TheAI = &ai;
+unsigned GameLogicRandomValue(unsigned low, unsigned) { ++randomCalls; return low; }
+struct AIGuardOuterState {
+    Object* owner;
+    GuardMachine* machine;
+    ExitConditions m_exitConditions;
+    AIAttackState* m_attackState = nullptr;
+    Object* getMachineOwner() { return owner; }
+    GuardMachine* getGuardMachine() { return machine; }
+    GuardMachine* getMachine() { return machine; }
+    StateReturnType onEnter();
+    ~AIGuardOuterState() { delete m_attackState; }
+};
+/* OUTER_ENTER */
+struct Xfer {
+    bool loading;
+    unsigned version, scanTime;
+    bool started;
+    void xferVersion(unsigned* value, unsigned current) { if (loading) *value = version; else version = current; }
+    void xferBool(bool* value) { if (loading) *value = started; else started = *value; }
+    void xferUnsignedInt(unsigned* value) { if (loading) *value = scanTime; else scanTime = *value; }
+};
+struct AIInternalMoveToState {
+    StateReturnType onEnter() { ++moves; return STATE_CONTINUE; }
+    void onExit(int) { ++moveExits; }
+};
+struct AIGuardReturnState : AIInternalMoveToState {
+    Object* owner;
+    GuardMachine* machine;
+    unsigned m_nextReturnScanTime = 0;
+    Coord3D m_goalPosition;
+    bool adjusted = false;
+    bool m_returnMoveStarted = false;
+    Object* getMachineOwner() { return owner; }
+    GuardMachine* getGuardMachine() { return machine; }
+    void setAdjustsDestination(bool value) { adjusted = value; }
+    StateReturnType onEnter();
+    void onExit(int status);
+    void xfer(Xfer* xfer);
+};
+/* RETURN_ENTER */
+/* RETURN_EXIT */
+/* RETURN_XFER */
+void require(bool value, const char* text) { if (!value) throw std::runtime_error(text); }
+void reset() { warnings = moves = adjusts = randomCalls = finds = attacks = enters = moveExits = 0; }
+int main() {
+    try {
+        Camp camp; camp.center = {1370.59984f, 731.44487f, 0};
+        Object owner; owner.definition = &camp;
+        GuardMachine machine; machine.home = camp.center;
+        int cases = 0;
+        // The default stock guard state begins with no chosen enemy.
+        for (bool entering : {false, true}) {
+            reset(); unitTemplate.enterGuard = entering;
+            AIGuardInnerState state{&owner, &machine};
+            require(state.onEnter() == STATE_SUCCESS, "untargeted initial guard did not complete");
+            require(warnings == 0 && finds == 0 && attacks == 0 && enters == 0,
+                    "untargeted initial guard reported a false warning or created an attack");
+            ++cases;
+        }
+        // A real stale assigned ID remains diagnosable, rather than hidden.
+        for (bool entering : {false, true}) {
+            reset(); unitTemplate.enterGuard = entering; machine.nemesis = 99;
+            AIGuardInnerState state{&owner, &machine};
+            require(state.onEnter() == STATE_SUCCESS && warnings == 1 && attacks == 0 && enters == 0,
+                    "stale assigned target warning was suppressed");
+            ++cases;
+        }
+        Object enemy; game.objects[99] = &enemy;
+        for (bool entering : {false, true}) {
+            reset(); unitTemplate.enterGuard = entering;
+            AIGuardInnerState state{&owner, &machine};
+            require(state.onEnter() == STATE_CONTINUE && warnings == 0 && machine.goal == &enemy,
+                    "valid guard enemy did not enter its native attack/enter state");
+            require(entering ? enters == 1 && attacks == 0 : attacks == 1 && enters == 0,
+                    "guard state type changed");
+            ++cases;
+        }
+        unitTemplate.enterGuard = false;
+        for (ObjectID id : {INVALID_ID, 88u, 99u}) {
+            reset(); machine.nemesis = id;
+            AIGuardOuterState state{&owner, &machine};
+            const auto result = state.onEnter();
+            require(result == (id == 99 ? STATE_CONTINUE : STATE_SUCCESS), "outer guard result changed");
+            require(warnings == (id == 88 ? 1 : 0) && attacks == (id == 99 ? 1 : 0),
+                    "outer guard has false startup warning or lost valid/stale target handling");
+            ++cases;
+        }
+        // The three failed live path origins and the camp center are all
+        // already inside its authored defend area; none needs a center move.
+        const Coord3D positions[] = {{1434.084717f,640.102539f,0}, {1416.364990f,849.559631f,0},
+            {1520.015991f,703.842712f,0}, camp.center, {camp.center.x + 375, camp.center.y, 10000}};
+        for (const auto& position : positions) {
+            reset(); owner.position = position;
+            AIGuardReturnState state; state.owner = &owner; state.machine = &machine;
+            require(state.onEnter() == STATE_SUCCESS && moves == 0 && adjusts == 0 && randomCalls == 0,
+                    "camp already in defend area still attempted a center path");
+            state.onExit(0);
+            require(moveExits == 0, "skipped return ran uninitialized movement cleanup");
+            require(machine.home.x == camp.center.x && machine.home.y == camp.center.y,
+                    "authored guard center changed");
+            ++cases;
+        }
+        // Outside the area, keep the original native return and its destination
+        // adjustment. Do not disable leashes or enlarge a radius to hide errors.
+        owner.position = {camp.center.x + 376, camp.center.y, 0};
+        {
+            reset(); AIGuardReturnState state; state.owner = &owner; state.machine = &machine;
+            require(state.onEnter() == STATE_CONTINUE && moves == 1 && adjusts == 1 && randomCalls == 1,
+                    "outside-area camp lost native return behavior");
+            require(state.m_goalPosition.x == camp.center.x && state.m_goalPosition.y == camp.center.y,
+                    "outside-area return no longer uses the authored center");
+            require(!APCombatPolicy::ignoreLeash(APCombatPolicy::Camp), "AP leash disabled");
+            state.onExit(0);
+            require(moveExits == 1, "normal return lost native movement cleanup");
+            ++cases;
+        }
+        {
+            reset(); AIGuardReturnState state; state.owner = &owner; state.machine = &machine;
+            owner.position = {camp.center.x + 376, camp.center.y, 0};
+            state.onEnter(); state.onExit(0);
+            owner.position = camp.center;
+            require(state.onEnter() == STATE_SUCCESS, "return state could not be reused without moving");
+            state.onExit(0);
+            require(moveExits == 1 && moves == 1, "return reuse kept a stale started-move flag");
+            ++cases;
+        }
+        for (int version : {1, 2, 3}) {
+            reset(); AIGuardReturnState state; state.owner = &owner; state.machine = &machine;
+            Xfer loading{true, version == 1 ? 1u : 2u, 57u, version == 3};
+            state.xfer(&loading);
+            require(state.m_nextReturnScanTime == 57 && state.m_returnMoveStarted == (version != 2),
+                    "guard return snapshot compatibility changed");
+            Xfer saving{false, 0u, 0u, false}; state.xfer(&saving);
+            require(saving.version == 2 && saving.scanTime == 57 && saving.started == (version != 2),
+                    "guard return movement flag did not round-trip");
+            state.onExit(0);
+            require(moveExits == (version != 2 ? 1 : 0), "restored guard return cleanup differs");
+            ++cases;
+        }
+        owner.position = camp.center;
+        for (int mode = 0; mode != 4; ++mode) {
+            reset(); owner.camp = mode != 0; behavior.active = mode != 1;
+            owner.definition = mode == 2 ? nullptr : &camp;
+            camp.defendRadius = mode == 3 ? 0 : 375;
+            AIGuardReturnState state; state.owner = &owner; state.machine = &machine;
+            require(state.onEnter() == STATE_CONTINUE && moves == 1 && adjusts == 1,
+                    "ordinary/player/inactive/missing-area guard return changed");
+            ++cases;
+        }
+        owner.camp = true; behavior.active = true; owner.definition = &camp; camp.defendRadius = 375;
+        require(!behavior.isWithinCampDefendRadius(nullptr), "null owner classified as a camp"); ++cases;
+        Object guardee; guardee.position = {50, 60, 0}; machine.guardee = &guardee; owner.camp = false;
+        {
+            reset(); AIGuardReturnState state; state.owner = &owner; state.machine = &machine;
+            require(state.onEnter() == STATE_CONTINUE && state.m_goalPosition.x == 50 && state.m_goalPosition.y == 60,
+                    "ordinary moving guardee return changed");
+            ++cases;
+        }
+        machine.guardee = nullptr; PolygonTrigger area; area.center = {70, 80, 0}; machine.area = &area;
+        {
+            reset(); AIGuardReturnState state; state.owner = &owner; state.machine = &machine;
+            require(state.onEnter() == STATE_CONTINUE && state.m_goalPosition.x == 70 && state.m_goalPosition.y == 80,
+                    "ordinary polygon guard return changed");
+            ++cases;
+        }
+        std::cout << "PASS " << cases << " production guard entry/return cases\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n'; return 1;
+    }
+}

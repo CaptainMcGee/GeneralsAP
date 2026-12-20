@@ -116,7 +116,7 @@ def default_game_asset_path(relative: Path | str, explicit_root: Path | str | No
 def load_non_spawnable_templates(path: Path | None = None) -> set[str]:
     path = path or DEFAULT_NON_SPAWNABLE
     if not path.exists():
-        return set()
+        raise FileNotFoundError(f"Required non-spawnable template denylist not found: {path}")
     raw = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(raw, list):
         templates = raw

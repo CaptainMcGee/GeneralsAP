@@ -1,0 +1,104 @@
+#include <cstdio>
+#include <map>
+#include <vector>
+#include <string>
+using Bool=bool; using TeamID=unsigned;
+constexpr bool TRUE=true,FALSE=false; constexpr TeamID TEAM_ID_INVALID=0;
+enum SaveCode { SC_INVALID_DATA=3 };
+#define DEBUG_LOG(x) ((void)0)
+#define DEBUG_CRASH(x) ((void)0)
+#define KEYNAME(x) (x)
+struct AsciiString : std::string {
+    using std::string::string;
+    bool isEmpty()const{return empty();}
+};
+struct Dict {};
+struct Player { const char* getPlayerNameKey(){return "Tank";} } player;
+struct Object {};
+struct Team {
+    TeamID id=0; Player* owner=&player; int commands=0;
+    TeamID getID(){return id;}
+    Player* getControllingPlayer(){return owner;}
+    void setControllingPlayer(Player* p){owner=p;}
+    void setTeamTargetObject(Object*){++commands;}
+    void setActive(){}
+};
+struct Factory {
+    std::map<AsciiString,Team> teams; std::map<AsciiString,unsigned> definitions; unsigned prototypes=152;
+    Team* findTeam(const AsciiString& key){auto it=teams.find(key);return it==teams.end()?nullptr:&it->second;}
+    Team* findTeamByID(TeamID id){for(auto& p:teams)if(p.second.id==id)return &p.second;return nullptr;}
+    bool findTeamPrototype(const AsciiString& key){return definitions.count(key)!=0;}
+    void initTeam(const AsciiString& key,const char*,bool,Dict*,bool createSingleton=true){
+        auto id=++prototypes;definitions[key]=id;if(createSingleton)teams[key].id=id;
+    }
+} factory;
+Factory* TheTeamFactory=&factory;
+struct Setup {bool enabled=true;bool ready(){return enabled;}} setup;
+Setup* TheAPCampSetup=&setup;
+AsciiString buildSpawnedClusterTeamName(const AsciiString& id){return id;}
+struct UnlockableCheckSpawner {
+    struct MapConfig {bool usesSlotData=true;std::vector<AsciiString> clusterIds={"c00","c01","c02"};};
+    std::map<AsciiString,TeamID> m_clusterTeamIds;
+    bool m_enabled=true,m_hasCurrentMapConfig=true;
+    std::vector<int> m_spawnedUnits; std::vector<int> savedObjects;
+    std::vector<int> m_unlockedCheckIds;
+    MapConfig m_currentMapConfig;
+    Team base; bool hasOwner=true;int rebuilds=0;
+    Team* getEnemyTeam(const MapConfig&){return hasOwner?&base:nullptr;}
+    void rebuildRuntimeStateFromLoadedObjects(const MapConfig&){++rebuilds;m_spawnedUnits=savedObjects;}
+    void prepareCampTeams(const MapConfig&,Bool loadingSaveGame=FALSE);
+    void finishSaveGameLoad();
+    Team* getOrCreateClusterTeam(const AsciiString&,Team*);
+};
+/* PREPARE */
+/* FINISH */
+/* CREATE */
+void restoreTeamCount(unsigned short prototypeCount) {
+    struct {unsigned size(){return factory.prototypes;}} m_prototypes;
+    /* COUNT_GUARD */
+}
+int main(){
+    int checks=0;
+    auto need=[&](bool ok,const char* name){++checks;if(!ok)std::printf("FAIL %s\n",name);return ok;};
+    auto reset=[&](){factory=Factory{};setup=Setup{};};
+    reset(); bool rejected=false;
+    try{restoreTeamCount(155);}catch(SaveCode e){rejected=e==SC_INVALID_DATA;}
+    if(!need(rejected,"saved 155 prototypes reject unprepared 152"))return 1;
+    UnlockableCheckSpawner s;s.prepareCampTeams(s.m_currentMapConfig);
+    restoreTeamCount(155);
+    if(!need(factory.prototypes==155&&factory.teams.size()==3,"three teams close actual save mismatch"))return 1;
+    if(!need(factory.findTeam("c00")->id==153&&factory.findTeam("c01")->id==154&&factory.findTeam("c02")->id==155,"configured identity order stable"))return 1;
+    s.prepareCampTeams(s.m_currentMapConfig);
+    if(!need(factory.prototypes==155,"preparation is idempotent"))return 1;
+    s.m_unlockedCheckIds={1,2,3};s.prepareCampTeams(s.m_currentMapConfig);
+    if(!need(factory.prototypes==155,"completed checks do not change team identities"))return 1;
+    if(!need(s.m_spawnedUnits.empty()&&s.rebuilds==0,"no units spawned or scanned during map load"))return 1;
+    s.savedObjects={1,2,3,4};s.finishSaveGameLoad();
+    if(!need(s.m_spawnedUnits==s.savedObjects&&s.rebuilds==1,"postprocess reconnects saved roots"))return 1;
+    s.finishSaveGameLoad();
+    if(!need(s.rebuilds==1,"no duplicate root tracking"))return 1;
+    reset();UnlockableCheckSpawner demo;demo.m_currentMapConfig.usesSlotData=false;demo.prepareCampTeams(demo.m_currentMapConfig);
+    if(!need(factory.prototypes==152,"demo creation unchanged"))return 1;
+    setup.enabled=false;demo.m_currentMapConfig.usesSlotData=true;demo.prepareCampTeams(demo.m_currentMapConfig);
+    if(!need(factory.prototypes==152,"unqualified setup untouched"))return 1;
+    setup.enabled=true;demo.hasOwner=false;rejected=false;
+    try{demo.prepareCampTeams(demo.m_currentMapConfig);}catch(SaveCode e){rejected=e==SC_INVALID_DATA;}
+    if(!need(rejected&&factory.prototypes==152,"missing owner rejects without guessing"))return 1;
+    demo.hasOwner=true;demo.m_currentMapConfig.clusterIds={""};rejected=false;
+    try{demo.prepareCampTeams(demo.m_currentMapConfig);}catch(SaveCode e){rejected=e==SC_INVALID_DATA;}
+    if(!need(rejected&&factory.prototypes==152,"invalid camp rejects"))return 1;
+    demo.m_hasCurrentMapConfig=false;demo.savedObjects={1};demo.finishSaveGameLoad();
+    if(!need(demo.m_spawnedUnits.empty()&&demo.rebuilds==0,"unbound save never reconnects"))return 1;
+    reset();s.m_clusterTeamIds.clear();s.prepareCampTeams(s.m_currentMapConfig);rejected=false;
+    try{restoreTeamCount(154);}catch(SaveCode e){rejected=e==SC_INVALID_DATA;}
+    if(!need(rejected,"incompatible saved prototype count still rejects"))return 1;
+    reset();UnlockableCheckSpawner saved;saved.prepareCampTeams(saved.m_currentMapConfig,TRUE);
+    if(!need(factory.prototypes==155&&factory.teams.empty(),"load prepares definitions without taking live team IDs"))return 1;
+    saved.prepareCampTeams(saved.m_currentMapConfig,TRUE);
+    if(!need(factory.prototypes==155&&factory.teams.empty(),"load definition preparation is idempotent"))return 1;
+    factory.teams["c00"].id=15;factory.teams["c01"].id=16;factory.teams["c02"].id=17;
+    saved.savedObjects={403,404};saved.finishSaveGameLoad();
+    if(!need(saved.m_clusterTeamIds["c00"]==15&&saved.m_clusterTeamIds["c01"]==16
+        &&saved.m_clusterTeamIds["c02"]==17,"cache binds native saved team IDs after restoration"))return 1;
+    std::printf("PASS %d extracted native saved-camp assertions; no game or audio\n",checks);
+}

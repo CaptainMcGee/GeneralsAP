@@ -1,0 +1,142 @@
+// Extracted native admission and real progress parser. Console-only, no engine.
+#include "GameLogic/ArchipelagoProgress.h"
+#include "GameLogic/FoundrySlotValidation.h"
+#include <iostream>
+#include <stdexcept>
+#include <filesystem>
+using namespace ArchipelagoProgress;
+using Bool=bool;using Int=int;
+struct AsciiString {
+    std::string value;AsciiString(const char* s=""):value(s){}
+    const char* str()const{return value.c_str();}bool isEmpty()const{return value.empty();}
+    bool operator<(const AsciiString& b)const{return value<b.value;}
+    bool operator!=(const AsciiString& b)const{return value!=b.value;}
+    bool operator==(const AsciiString& b)const{return value==b.value;}
+};
+struct ArchipelagoSlotMap {AsciiString mapLeafName;};
+struct ArchipelagoSlotData {
+    bool loaded=true,selected=true;AsciiString seed="seed",slot="Tester";
+    APMissionEntry::Policy policy;std::map<std::string,ArchipelagoSlotMap> maps;
+    ArchipelagoSlotData(){for(const char* key:{"air_force","laser","superweapon","tank","nuke","stealth","toxin","boss"})maps[key].mapLeafName=APMapNames::retailLeaf(key);}
+    bool isLoaded()const{return loaded;}const AsciiString& getSeedId()const{return seed;}const AsciiString& getSlotName()const{return slot;}
+    const APMissionEntry::Policy& getMissionEntryPolicy()const{return policy;}
+    const ArchipelagoSlotMap* findMapByKey(const char* key)const{auto i=maps.find(key);return selected&&i!=maps.end()?&i->second:NULL;}
+};
+struct ArchipelagoState {
+    bool m_slotDataReferencePresent=true,m_persistenceBlocked=false,m_persistenceDirty=false,m_slotDataLoadFailed=false;
+    AsciiString m_progressSeedId="seed",m_progressSlotName="Tester";
+    std::set<AsciiString> m_receivedVictoryMedals,m_receivedMissionEntries;std::set<int> m_unlockedGenerals;
+    std::set<int> m_startingGenerals{0};
+    APMissionEntry::Policy m_missionEntryPolicy;ArchipelagoSlotData m_slotData;
+    bool isGeneralUnlocked(int g)const{return m_unlockedGenerals.count(g)!=0;}
+    bool hasMissionEntryPolicy()const{return m_missionEntryPolicy.enabled();}
+    /* REWARD_GENERAL_QUERY */
+    bool canEnterChallengeMap(const AsciiString&)const;
+    bool canEnterChallengeMapAsGeneral(const AsciiString&,int)const;
+    const ArchipelagoSlotData* getMissionSelectionSlotData()const;
+};
+/* NATIVE_ADMISSION */
+const int GAME_SINGLE_PLAYER=1,GAME_SKIRMISH=2,SC_INVALID_DATA=3;
+#define DEBUG_LOG(x) ((void)0)
+struct SaveGameInfo{AsciiString campaignSide="CHALLENGE_0";};
+struct GameState{SaveGameInfo info;AsciiString pristine="GC_TankGeneral";SaveGameInfo*getSaveGameInfo(){return &info;}AsciiString getPristineMapName()const{return pristine;}};
+struct GlobalData{AsciiString m_mapName="GC_TankGeneral";};
+struct GameSlot{int player=0;int getPlayerTemplate()const{return player;}};
+struct GameInfo{GameSlot slot;int getLocalSlotNum()const{return 0;}const GameSlot*getConstSlot(int)const{return &slot;}};
+struct PlayerTemplate{AsciiString name="FactionAmericaAirForceGeneral";AsciiString getName()const{return name;}};
+struct PlayerTemplateStore{PlayerTemplate player;int getPlayerTemplateCount()const{return 1;}const PlayerTemplate*getNthPlayerTemplate(int)const{return &player;}};
+struct Campaign{AsciiString m_name="CHALLENGE_0";};
+struct CampaignManager{Campaign campaign;const Campaign*getCurrentCampaign()const{return &campaign;}};
+struct Shell{int shown=0;void showShell(){++shown;}};
+GameState gameState,*TheGameState=&gameState;GlobalData globals,*TheGlobalData=&globals;
+GameInfo gameInfo,*TheChallengeGameInfo=&gameInfo;PlayerTemplateStore store,*ThePlayerTemplateStore=&store;
+CampaignManager manager,*TheCampaignManager=&manager;Shell shell,*TheShell=&shell;ArchipelagoState*TheArchipelagoState=NULL;
+struct GameLogic{int m_gameMode=GAME_SINGLE_PLAYER,loads=0,cleared=0;bool m_startNewGame=true;
+    void setLoadingMap(bool){}void clearGameData(bool){++cleared;}
+    void start(bool loadingSaveGame){/* STARTUP_ADMISSION */ ++loads;}
+};
+int checks=0;
+void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);++checks;}
+JsonValue json(const std::string& s){JsonValue v;std::string e;if(!JsonParser(s).parse(v,e))throw std::runtime_error(e);return v;}
+JsonValue base(){return json(R"({"version":5,"seedId":"seed","slotName":"Tester","lastImportedSessionNonce":"old","sessionNonce":"now",
+"lastAppliedReceivedItemSequence":-1,"unlockedUnits":[],"unlockedBuildings":[],"unlockedGroupIds":[],"unlockedGenerals":[0],"startingGenerals":[0],
+"completedLocations":[],"completedChecks":[],"capturedBuildingState":[],"supplyPileState":[],"seedStarterGenerals":[0],
+"sessionOptions":{"startingCashBonus":0,"productionMultiplier":1,"disableZoomLimit":false,"starterGenerals":[0]},
+"missionStartOptionsApplied":false,"localFallbackUnlockSeed":1,"localFallbackConsumedCount":0,"bridgeVersion":1,"slotDataVersion":3,
+"slotDataPath":"isolated.json","slotDataHash":"hash","receivedItems":[]})");}
+JsonValue policy(const char* mode="shared"){auto p=json(R"({"schemaVersion":1,"mode":"shared","startingGeneral":0,"startingOpponent":"tank","enabledGenerals":[0,1,2,3,4,5,6,7,8]})");p.objectValue["mode"]=json(std::string("\"")+mode+"\"");return p;}
+void admission(ArchipelagoState& s,const JsonValue& frame){
+    std::string error;check(APMissionEntry::read(frame,s.m_missionEntryPolicy,error),"policy read");s.m_slotData.policy=s.m_missionEntryPolicy;
+    check(APMissionEntry::readEntries(frame,s.m_missionEntryPolicy,s.m_receivedMissionEntries,error),"entry snapshot read");intSet(frame,"unlockedGenerals",s.m_unlockedGenerals);
+}
+bool apply(const std::vector<Receipt>& r,int& cursor,ArchipelagoState& s,std::string& error){
+    return applyReceipts(r,cursor,[](const std::string&){return true;},[](const std::string&){return true;},[](const std::string&){return true;},
+        [](const Receipt&){return true;},[](const std::string&){return true;},[](const Receipt&){return true;},[](const Receipt&){return true;},
+        [](const Receipt&){return true;},[](const Receipt&){return true;},[&](const Receipt& e){
+            if(APMissionEntry::itemId(s.m_missionEntryPolicy,e.kind,e.groupId)<0)return false;
+            if(e.kind=="unlock_general")s.m_unlockedGenerals.insert(APMissionEntry::generalIndex(e.groupId));else s.m_receivedMissionEntries.insert(e.groupId.c_str());return true;
+        },error);
+}
+int main(int argc,char** argv){try{
+    std::string error;JsonValue parsed;std::vector<Receipt> receipts;JsonValue b=base();
+    check(validateProgress(b,true,error),"legacy save rejected");check(parseInbound(jsonText(b),parsed,receipts,error),"legacy bridge rejected");
+    b.objectValue["missionEntryPolicy"]=policy();b.objectValue["receivedMissionEntries"]=json("[\"tank\"]");
+    check(parseInbound(jsonText(b),parsed,receipts,error),"starting pair frame rejected");ArchipelagoState s;admission(s,b);
+    check(s.canEnterChallengeMapAsGeneral("GC_TankGeneral",0),"starter pair closed");
+    check(!s.canEnterChallengeMapAsGeneral("GC_TankGeneral",6),"unowned general opened");check(!s.canEnterChallengeMapAsGeneral("GC_LaserGeneral",0),"unowned opponent opened");
+    b.objectValue["unlockedGenerals"]=json("[0,6]");b.objectValue["receivedItems"]=json(R"([{"sequence":2,"kind":"unlock_general","groupId":"toxin","apItemId":270190006}])");
+    check(parseInbound(jsonText(b),parsed,receipts,error),"general receipt rejected");int cursor=-1;check(apply(receipts,cursor,s,error),"general apply");
+    check(s.canEnterChallengeMapAsGeneral("GC_TankGeneral",6),"new general cannot revisit owned map");check(!s.canEnterChallengeMapAsGeneral("GC_ChemGeneral",6),"self map opened");
+    check(s.getRewardGenerals().count(6)&&!s.getRewardGenerals().count(1),"new playable general did not receive own reward context");
+    ArchipelagoState legacy;legacy.m_unlockedGenerals={0,6};check(legacy.getRewardGenerals()==std::set<int>{0},"legacy reward roster changed");
+    check(!s.canEnterChallengeMapAsGeneral("GC_LaserGeneral",6),"general receipt invented opponent");
+    b.objectValue["receivedMissionEntries"]=json("[\"tank\",\"laser\"]");
+    b.objectValue["receivedItems"]=json(R"([{"sequence":2,"kind":"unlock_general","groupId":"toxin","apItemId":270190006},{"sequence":7,"kind":"unlock_entry","groupId":"laser","apItemId":270190101}])");
+    check(parseInbound(jsonText(b),parsed,receipts,error),"opponent receipt rejected");check(apply(receipts,cursor,s,error),"opponent apply");
+    check(s.canEnterChallengeMapAsGeneral("GC_LaserGeneral",0)&&s.canEnterChallengeMapAsGeneral("GC_LaserGeneral",6),"shared entry not shared");
+    auto before=s.m_receivedMissionEntries;check(apply(receipts,cursor,s,error)&&cursor==7&&before==s.m_receivedMissionEntries,"replay changed state");
+    ArchipelagoState reverse;auto starter=base();starter.objectValue["missionEntryPolicy"]=policy();starter.objectValue["receivedMissionEntries"]=json("[\"tank\"]");admission(reverse,starter);
+    auto reversed=receipts;reversed[0].sequence=7;reversed[1].sequence=2;std::reverse(reversed.begin(),reversed.end());int reverseCursor=-1;
+    check(apply(reversed,reverseCursor,reverse,error)&&reverse.m_unlockedGenerals==s.m_unlockedGenerals&&reverse.m_receivedMissionEntries==s.m_receivedMissionEntries,"arrival order changed access");
+    for(const char* value:{"[]","[\"boss\"]","[\"Tank\"]","[\"tank\",\"tank\"]"}){auto bad=b;bad.objectValue["receivedMissionEntries"]=json(value);check(!parseInbound(jsonText(bad),parsed,receipts,error),"invalid entry accepted");}
+    auto forged=b;forged.objectValue["unlockedGenerals"]=json("[0,1,6]");check(!parseInbound(jsonText(forged),parsed,receipts,error),"snapshot invented general");
+    forged=b;forged.objectValue["receivedItems"].arrayValue[0].objectValue["apItemId"]=json("270190005");check(!parseInbound(jsonText(forged),parsed,receipts,error),"wrong receipt ID accepted");
+    forged=b;forged.objectValue["missionEntryPolicy"].objectValue["startingOpponent"]=json("\"air_force\"");check(!parseInbound(jsonText(forged),parsed,receipts,error),"self starter accepted");
+    for(const char* key:{"air_force","laser","superweapon","tank","nuke","stealth"})s.m_receivedVictoryMedals.insert(key);
+    check(!s.canEnterChallengeMapAsGeneral("GC_ChinaBoss",0),"six medals admitted Boss");s.m_receivedVictoryMedals.insert("toxin");check(s.canEnterChallengeMapAsGeneral("GC_ChinaBoss",0),"seven medals refused Boss");
+    check(!s.canEnterChallengeMapAsGeneral("GC_ChinaBoss",1),"Boss admitted unowned general");
+    s.m_persistenceDirty=true;check(!s.canEnterChallengeMapAsGeneral("GC_TankGeneral",0),"dirty persistence opened entry");s.m_persistenceDirty=false;
+    s.m_slotData.seed="other";check(!s.canEnterChallengeMapAsGeneral("GC_TankGeneral",0),"wrong identity opened entry");s.m_slotData.seed="seed";
+    check(!validateProgress(b,true,error),"entry state reused old save version");b.objectValue["version"]=json("12");check(validateProgress(b,true,error),"entry-aware saved state rejected");std::ostringstream saved;APMissionEntry::write(saved,s.m_missionEntryPolicy);
+    auto restored=b;restored.objectValue["missionEntryPolicy"]=*json("{"+saved.str()+"\"end\":0}").get("missionEntryPolicy");ArchipelagoState reload;admission(reload,restored);
+    check(reload.canEnterChallengeMapAsGeneral("GC_LaserGeneral",6),"reload lost receipt access");
+    auto pair=starter;pair.objectValue["missionEntryPolicy"]=policy("pair_specific");pair.objectValue["receivedMissionEntries"]=json("[\"air_force:tank\"]");
+    check(parseInbound(jsonText(pair),parsed,receipts,error),"pair starter rejected");ArchipelagoState paired;admission(paired,pair);paired.m_unlockedGenerals.insert(6);
+    check(paired.canEnterChallengeMapAsGeneral("GC_TankGeneral",0)&&!paired.canEnterChallengeMapAsGeneral("GC_TankGeneral",6),"pair entry leaked across generals");
+    check(APMissionEntry::itemId(paired.m_missionEntryPolicy,"unlock_entry","toxin:tank")==270190251,"pair ID mismatch");
+    int legalRoutes=0;std::set<int> pairIds;
+    for(int g=0;g<9;++g)for(const char* map:{"air_force","laser","superweapon","tank","nuke","stealth","toxin","boss"}){
+        legalRoutes+=APMissionEntry::legal(g,map);int id=APMissionEntry::itemId(paired.m_missionEntryPolicy,"unlock_entry",std::string(APMissionEntry::generalKey(g))+":"+map);
+        if(id>=0)check(pairIds.insert(id).second,"pair item IDs collided");
+    }
+    check(legalRoutes==65&&pairIds.size()==56,"native route/entry roster mismatch");
+    TheArchipelagoState=&s;GameLogic logic;logic.start(false);check(logic.loads==1,"fresh owned selection blocked");
+    store.player.name="FactionAmericaLaserGeneral";manager.campaign.m_name="CHALLENGE_5";logic.start(false);check(logic.loads==1&&logic.cleared==1,"unowned selection reached map loading");
+    logic.start(true);check(logic.loads==2,"saved owned campaign used stale selector general");
+    gameState.info.campaignSide="CHALLENGE_5";bool refused=false;try{logic.start(true);}catch(int code){refused=code==SC_INVALID_DATA;}check(refused&&logic.loads==2,"saved unowned general reached map loading");
+    logic.m_gameMode=GAME_SKIRMISH;logic.start(false);check(logic.loads==3,"unrelated skirmish admission changed");
+    if(argc>=2){std::ifstream file(argv[1]);std::ostringstream text;text<<file.rdbuf();check(file.good()||file.eof(),"external inbound unavailable");check(parseInbound(text.str(),parsed,receipts,error),error.c_str());
+        std::filesystem::path slotPath=stringField(parsed,"slotDataPath");if(slotPath.is_relative())slotPath=std::filesystem::path(argv[1]).parent_path()/slotPath;
+        std::ifstream slotFile(slotPath);std::ostringstream slotText;slotText<<slotFile.rdbuf();JsonValue slot;
+        check(JsonParser(slotText.str()).parse(slot,error)&&FoundrySlotValidation::validate(slot,error),error.c_str());
+        APMissionEntry::Policy slotPolicy,inboundPolicy;check(APMissionEntry::read(slot,slotPolicy,error)&&APMissionEntry::read(parsed,inboundPolicy,error)&&slotPolicy==inboundPolicy,"external slot/inbound entry policy mismatch");
+        check(stringField(slot,"seedId")==stringField(parsed,"seedId")&&stringField(slot,"slotName")==stringField(parsed,"slotName"),"external slot/inbound identity mismatch");
+        auto wrongModel=slot;wrongModel.objectValue["logicModel"].stringValue="generalszh-foundry-starting-reinforcements-v1";check(!FoundrySlotValidation::validate(wrongModel,error),"entry-aware slot accepted old logic model");
+        if(argc==3){std::ifstream negative(argv[2]);std::ostringstream text;text<<negative.rdbuf();JsonValue other;check(JsonParser(text.str()).parse(other,error),"mismatch fixture unreadable");
+            check(!FoundrySlotValidation::validate(other,error),"genuine shared-profile mismatch accepted");}
+        ArchipelagoState actual;admission(actual,parsed);int actualCursor=-1;check(apply(receipts,actualCursor,actual,error),"external receipt apply");
+        const auto& p=actual.m_missionEntryPolicy;check(actual.canEnterChallengeMapAsGeneral(APMapNames::retailLeaf(p.startingOpponent.c_str()),p.startingGeneral),"external starter closed");
+        std::cout<<"EXTERNAL PASS "<<receipts.size()<<" receipts cursor "<<actualCursor<<"\n";
+    }
+    std::cout<<"PASS "<<checks<<" native mission-entry assertions\n";return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL "<<checks<<": "<<e.what()<<"\n";return 1;}}
