@@ -565,6 +565,90 @@ class TestApBalanceSweepHardening(unittest.TestCase):
         self.assertTrue(eco_tp["logicExpectedHold"])
         self.assertEqual(eco_tp["logicVerdictClass"], "TRUE_POSITIVE")
 
+    def test_retail_logic_model_matches_foundry_slot_validation(self) -> None:
+        # Verify promotion_mode -> logicModel mapping in retail mode (initial_cash=None)
+        # matches FoundrySlotValidation.h:83-85 / APFreeUpgradePolicy.h:70-75.
+        af_prof = sweep.GENERAL_PROFILES["air_force"]
+        for promo_mode, expected_model in (
+            ("shuffled_optional", "generalszh-foundry-optional-promotions-v1"),
+            ("shuffled", "generalszh-foundry-free-upgrades-promotions-v3"),
+            ("earned", "generalszh-foundry-free-upgrades-v3"),
+        ):
+            slot, _ = sweep.build_bridge_payloads(
+                gen_prof=af_prof,
+                map_key="air_force",
+                seed_id=f"retail-{promo_mode}",
+                nonce=f"retail-{promo_mode}",
+                unlocked_groups=["Shared_WarFactoriesArmsDealers"],
+                promotion_mode=promo_mode,
+                initial_cash=None,
+                force_v3_free_upgrades=True,
+            )
+            self.assertEqual(slot["version"], 3)
+            self.assertEqual(slot["logicModel"], expected_model)
+            self.assertEqual(slot["promotionPolicy"]["mode"], promo_mode)
+
+        # Verify 04b_ap_hold_mobile_exact, 06b_ap_hold_exact, and 06c_ap_hold_exact_eco
+        # in retail mode (initial_cash=None) across standard maps and superweapon.
+        for gk in ("air_force", "tank", "toxin"):
+            gprof = sweep.GENERAL_PROFILES[gk]
+            kits = {k["id"]: k for k in sweep._kit_defs(gprof)}
+            for mk in ("air_force", "superweapon"):
+                # 04b_ap_hold_mobile_exact
+                k04b = kits["04b_ap_hold_mobile_exact"]
+                groups_04b, _ = sweep._ap_hold_mobile_exact_groups(gprof, mk)
+                slot_04b, _ = sweep.build_bridge_payloads(
+                    gen_prof=gprof,
+                    map_key=mk,
+                    seed_id=f"r04b-{gk}-{mk}",
+                    nonce=f"r04b-{gk}-{mk}",
+                    unlocked_groups=groups_04b,
+                    promotion_mode=k04b.get("promotionMode", "earned"),
+                    initial_cash=None,
+                    extra_free_upgrade_keys=k04b.get("extraFreeUpgradeKeys"),
+                    force_v3_free_upgrades=bool(k04b.get("forceV3FreeUpgrades", False)),
+                )
+                self.assertEqual(slot_04b["version"], 3)
+                self.assertEqual(slot_04b["logicModel"], "generalszh-foundry-free-upgrades-v3")
+
+                # 06b_ap_hold_exact
+                k06b = kits["06b_ap_hold_exact"]
+                slot_06b, _ = sweep.build_bridge_payloads(
+                    gen_prof=gprof,
+                    map_key=mk,
+                    seed_id=f"r06b-{gk}-{mk}",
+                    nonce=f"r06b-{gk}-{mk}",
+                    unlocked_groups=sweep._ap_hold_exact_groups(gprof, mk),
+                    promotion_mode=k06b.get("promotionMode", "earned"),
+                    initial_cash=None,
+                    force_v3_free_upgrades=bool(k06b.get("forceV3FreeUpgrades", False)),
+                )
+                self.assertEqual(slot_06b["version"], 3)
+                self.assertEqual(slot_06b["logicModel"], "generalszh-foundry-free-upgrades-v3")
+
+                # 06c_ap_hold_exact_eco (superweapon disables supply_yield -> free-upgrades-v3;
+                # other maps grant 4x supply_yield -> supply-economy-v2)
+                k06c = kits["06c_ap_hold_exact_eco"]
+                eff_sy = 0 if mk == "superweapon" else int(k06c.get("defaultSupplyYieldCopies", 4))
+                slot_06c, _ = sweep.build_bridge_payloads(
+                    gen_prof=gprof,
+                    map_key=mk,
+                    seed_id=f"r06c-{gk}-{mk}",
+                    nonce=f"r06c-{gk}-{mk}",
+                    unlocked_groups=sweep._ap_hold_exact_groups(gprof, mk),
+                    promotion_mode=k06c.get("promotionMode", "earned"),
+                    initial_cash=None,
+                    supply_yield_copies=eff_sy,
+                    force_v3_free_upgrades=bool(k06c.get("forceV3FreeUpgrades", False)),
+                )
+                self.assertEqual(slot_06c["version"], 3)
+                expected_06c = (
+                    "generalszh-foundry-free-upgrades-v3"
+                    if mk == "superweapon"
+                    else "generalszh-foundry-supply-economy-v2"
+                )
+                self.assertEqual(slot_06c["logicModel"], expected_06c)
+
 
 if __name__ == "__main__":
     unittest.main()

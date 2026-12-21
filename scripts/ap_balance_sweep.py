@@ -1116,7 +1116,12 @@ def build_bridge_payloads(
             slot_payload["startingMoneyPolicy"] = money_policy
             slot_payload["logicModel"] = "generalszh-foundry-shared-cash-v1"
         else:
-            slot_payload["logicModel"] = "generalszh-foundry-optional-promotions-v1"
+            if promotion_mode == "shuffled_optional":
+                slot_payload["logicModel"] = "generalszh-foundry-optional-promotions-v1"
+            elif promotion_mode == "shuffled":
+                slot_payload["logicModel"] = "generalszh-foundry-free-upgrades-promotions-v3"
+            else:
+                slot_payload["logicModel"] = "generalszh-foundry-free-upgrades-v3"
         if has_unit_support or has_supply_econ:
             work_policy = {
                 "schemaVersion": 1,
