@@ -277,12 +277,17 @@ class EconomyManager:
         # Milestone saving: separate single-dock urgency from 2-dock Tier-2 siege buildup so
         # Strategy + AltMoney complete before dry docks starve, and Siege tanks/artillery field
         # before saving $5,000 for a Superweapon.
+        # Guard: NEVER hold save_reserve > 0 while under attack (wave_u > 0), when CC is hurt
+        # (< 90% HP), or when mobile combat force is thin (< 6) — prevents single-dock maps from
+        # starving base/army rebuilds during active waves.
         save_reserve = 0
         veh_combat_cnt = int(ctx.get("veh_combat_cnt", 0))
         ground_siege_cnt = int(ctx.get("ground_siege_cnt", 0))
         mobile_cnt = int(ctx.get("mobile_combat_cnt", ctx["army_cnt"]))
+        cc_hp_pct = float(ctx.get("cc_hp_pct", float((ctx.get("status") or {}).get("commandCenterHpPct", 100.0))))
         single_dock_map = (not supply_2_eligible) and (supply_cnt <= 1)
-        if emergency_reserve == 0 and not is_hold_only and core_defenses_up:
+        safe_to_save = (wave_u == 0) and (cc_hp_pct >= 90.0) and (mobile_cnt >= 6)
+        if emergency_reserve == 0 and not is_hold_only and core_defenses_up and safe_to_save:
             strat_req_g = "Shared_BaseDefenses" if self.faction == "china" else "Shared_StrategyBuildings"
             target_alt = 1 if self.faction == "china" else 3
             hacker_tmpl_m = g.get("hacker", "")
@@ -297,31 +302,25 @@ class EconomyManager:
                 (mobile_cnt >= 12 and (ground_siege_cnt >= 3 or g.get("siege") == g.get("heli")))
                 or cash >= int(g["superweaponCost"] * 0.65)
             )
-            if supply_2_eligible and fac_done and wave_u == 0 and (veh_combat_cnt >= 3 or mobile_cnt >= 6):
+            if supply_2_eligible and fac_done:
                 save_reserve = g["supplyCost"]
             elif (
                 fac_done
                 and strat_cnt == 0
                 and strat_req_g in self.groups
-                and (wave_u == 0 or single_dock_map)
-                and (veh_combat_cnt >= 3 or mobile_cnt >= 6 or (single_dock_map and frame >= 4500))
             ):
                 save_reserve = g["strategyCost"]
             elif (
                 strat_done
                 and "Shared_AltMoneyBuildings" in self.groups
                 and alt_cnt < min(2, target_alt)
-                and (
-                    (single_dock_map and (veh_combat_cnt >= 3 or frame >= 6000))
-                    or (not single_dock_map and wave_u == 0 and siege_ready)
-                )
+                and (single_dock_map or siege_ready)
             ):
                 save_reserve = g["altMoneyCost"]
             elif (
                 strat_done
                 and "Shared_Superweapons" in self.groups
                 and sw_cnt < 1
-                and wave_u == 0
                 and (alt_done or "Shared_AltMoneyBuildings" not in self.groups)
                 and china_hackers_ok
                 and sw_army_ready

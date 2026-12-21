@@ -317,6 +317,254 @@ class TestApBalanceSweepHardening(unittest.TestCase):
             self.assertFalse(row["heldOnly"])
             self.assertFalse(row["holdReach"])
 
+    def test_single_dock_save_reserve_never_starves_under_attack(self) -> None:
+        from ap_bot.config import merge_general_config
+        from ap_bot.economy import EconomyManager
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["stealth"])
+        m = sweep.MAP_PROFILES["laser"]  # single-dock map (secondaryDock > 1550u from pStart)
+        groups = {
+            "Shared_BaseDefenses",
+            "Shared_WarFactoriesArmsDealers",
+            "Shared_StrategyBuildings",
+            "Shared_AltMoneyBuildings",
+        }
+        eco = EconomyManager(g, m, groups, "win_full", "free-v3")
+
+        def make_ctx(*, wave_u: int, cc_hp_pct: float, mobile_cnt: int, strat_done: bool = False) -> dict:
+            structs = {
+                g["supply"]: 1,
+                g["rax"]: 1,
+                g["factory"]: 1,
+                g["defAA"]: 2,
+                g["defSec"]: 1,
+            }
+            if strat_done:
+                structs[g["strategy"]] = 1
+            return {
+                "frame": 6500,
+                "cash": 1800,
+                "initial_cash": 13000,
+                "supply_income": 12000,
+                "cc_cnt": 1,
+                "cc_hp_pct": cc_hp_pct,
+                "builder_cnt": 3,
+                "idle_builders": 2,
+                "harvester_cnt": 3,
+                "army_cnt": mobile_cnt,
+                "veh_combat_cnt": mobile_cnt,
+                "mobile_combat_cnt": mobile_cnt,
+                "ground_siege_cnt": 0,
+                "all_structs": dict(structs),
+                "done_structs": dict(structs),
+                "army_tmpls": {},
+                "has_core_defenses": True,
+                "wave_u": wave_u,
+                "base_anchor": m["pStart"],
+                "emergency_reserve": 0,
+                "save_reserve": 0,
+                "note": lambda _msg: None,
+            }
+
+        # Active wave -> save_reserve MUST be 0 (for both Strategy and AltMoney).
+        for sd in (False, True):
+            ctx_wave = make_ctx(wave_u=4, cc_hp_pct=100.0, mobile_cnt=10, strat_done=sd)
+            eco.maybe_core_infra(ctx_wave)
+            self.assertEqual(ctx_wave["save_reserve"], 0)
+
+        # Damaged CC (< 90%) -> save_reserve MUST be 0 even with wave_u == 0.
+        ctx_dmg = make_ctx(wave_u=0, cc_hp_pct=85.0, mobile_cnt=10, strat_done=False)
+        eco.maybe_core_infra(ctx_dmg)
+        self.assertEqual(ctx_dmg["save_reserve"], 0)
+
+        # Thin mobile force (< 6) -> save_reserve MUST be 0 even at frame >= 6000.
+        ctx_thin = make_ctx(wave_u=0, cc_hp_pct=100.0, mobile_cnt=4, strat_done=True)
+        eco.maybe_core_infra(ctx_thin)
+        self.assertEqual(ctx_thin["save_reserve"], 0)
+
+        # Safe base (wave_u == 0, cc_hp >= 90%, mobile_cnt >= 6) -> saves for Strategy / AltMoney.
+        ctx_safe = make_ctx(wave_u=0, cc_hp_pct=95.0, mobile_cnt=8, strat_done=False)
+        eco.maybe_core_infra(ctx_safe)
+        self.assertEqual(ctx_safe["save_reserve"], g["strategyCost"])
+        ctx_safe_alt = make_ctx(wave_u=0, cc_hp_pct=95.0, mobile_cnt=8, strat_done=True)
+        eco.maybe_core_infra(ctx_safe_alt)
+        self.assertEqual(ctx_safe_alt["save_reserve"], g["altMoneyCost"])
+
+    def test_earned_science_purchasing_and_08_09_promotions_catalog(self) -> None:
+        from ap_bot.air_powers import AirAndPowersManager
+        from ap_bot.config import BOT_EXTRA_GENERAL_DATA, merge_general_config
+        from worlds.generalszh.optional_promotion_catalog import CATALOG
+
+        all_catalog_sciences = {
+            s for fam in CATALOG.get("families", []) for s in fam.get("sciences", [])
+        }
+        for gk, gprof in sweep.GENERAL_PROFILES.items():
+            promos = gprof.get("promotions", [])
+            self.assertGreaterEqual(len(promos), 5, f"{gk} should have populated 08/09 promotions")
+            for pkey in promos:
+                self.assertIn(pkey, sweep.PROMO_ITEM_IDS, f"unknown promo key {pkey}")
+                self.assertIn(pkey, sweep.PROMO_ITEM_NAMES, f"missing itemName for {pkey}")
+            earned_scis = BOT_EXTRA_GENERAL_DATA[gk].get("earnedSciences", [])
+            self.assertGreaterEqual(len(earned_scis), 7, f"{gk} missing earnedSciences")
+            for min_rank, sci_name in earned_scis:
+                self.assertIn(min_rank, (1, 3, 5))
+                self.assertIn(sci_name, all_catalog_sciences, f"unknown earned science {sci_name}")
+
+        # Verify AirAndPowersManager respects promotion_mode, rank_level, and softFailIfUnavailable.
+        g = merge_general_config(sweep.GENERAL_PROFILES["tank"])
+        m = sweep.MAP_PROFILES["laser"]
+        ap_earned = AirAndPowersManager(g, m, "laser", set(), "hold_combined", promotion_mode="earned")
+        ap_shuf = AirAndPowersManager(g, m, "laser", set(), "win_full", promotion_mode="shuffled_optional")
+        notes: list[str] = []
+        ctx = {"frame": 120, "science_points": 1, "rank_level": 1, "note": notes.append}
+        self.assertIsNone(ap_shuf.maybe_purchase_science(ctx))
+        act1 = ap_earned.maybe_purchase_science(ctx)
+        self.assertIsNotNone(act1)
+        self.assertEqual(act1["type"], "upgrade")
+        self.assertEqual(act1["science"], "SCIENCE_BattlemasterTraining")
+        self.assertTrue(act1["softFailIfUnavailable"])
+
+        # Spend all Rank 1 sciences; must NOT attempt Rank 3 science while rank_level == 1.
+        for fstep in (400, 700):
+            ctx["frame"] = fstep
+            self.assertIsNotNone(ap_earned.maybe_purchase_science(ctx))
+        ctx["frame"] = 1000
+        self.assertIsNone(ap_earned.maybe_purchase_science(ctx))
+        # Once rank_level reaches 3, purchases Rank 3 science cleanly.
+        ctx["rank_level"] = 3
+        ctx["frame"] = 1300
+        act3 = ap_earned.maybe_purchase_science(ctx)
+        self.assertIsNotNone(act3)
+        self.assertEqual(act3["science"], "SCIENCE_ArtilleryBarrage1")
+
+    def test_ap_hold_mobile_exact_satisfies_logic_v2_without_base_defenses(self) -> None:
+        kits = {k["id"]: k for k in sweep._kit_defs(sweep.GENERAL_PROFILES["stealth"])}
+        self.assertIn("04b_ap_hold_mobile_exact", kits)
+        self.assertTrue(kits["04b_ap_hold_mobile_exact"]["dynamicMobileHoldGroups"])
+        self.assertTrue(kits["04b_ap_hold_mobile_exact"]["optInOnly"])
+
+        for gk, gprof in sweep.GENERAL_PROFILES.items():
+            for mk in sweep.ALL_MAP_KEYS:
+                groups, fallback = sweep._ap_hold_mobile_exact_groups(gprof, mk)
+                if gprof["faction"] == "china" and mk in ("superweapon", "boss"):
+                    self.assertIn("Shared_BaseDefenses", groups)
+                    self.assertIsNotNone(fallback)
+                else:
+                    self.assertNotIn("Shared_BaseDefenses", groups, f"{gk} vs {mk} unexpectedly used BaseDefenses")
+                    self.assertIsNone(fallback)
+                extra_upgs = ["scout_drones"] if gprof["faction"] == "usa" else []
+                _, inbound = sweep.build_bridge_payloads(
+                    gen_prof=gprof,
+                    map_key=mk,
+                    seed_id=f"mob-{gk}-{mk}",
+                    nonce=f"mob-{gk}-{mk}",
+                    unlocked_groups=groups,
+                    initial_cash=ap_logic_v2.cash_floor(mk, "hold", "standard"),
+                    extra_free_upgrade_keys=extra_upgs,
+                    force_v3_free_upgrades=True,
+                )
+                granted = [r["groupId"] for r in inbound["receivedItems"] if r["kind"] == "grant_upgrade"]
+                ev = sweep._evaluate_run_logic_v2(
+                    general_key=gk,
+                    map_key=mk,
+                    mode="mobile_only",
+                    groups=groups,
+                    granted_upgrade_keys=granted,
+                    grant_promotions=[],
+                    promotion_mode="earned",
+                    cash_mode="ap-floor",
+                    configured_initial_cash=ap_logic_v2.cash_floor(mk, "hold", "standard"),
+                    supply_yield_copies=0,
+                    supply_reserve_copies=0,
+                    outcome="HELD_HORIZON",
+                    is_victory=False,
+                )
+                if ev["logicLegal"]:
+                    self.assertTrue(ev["logicExpectedHold"], f"{gk} vs {mk} mobile Hold failed: {ev['logicMissing']}")
+                    self.assertEqual(ev["logicVerdictClass"], "TRUE_POSITIVE")
+                else:
+                    self.assertEqual(ev["logicVerdictClass"], "N/A (mirror)")
+
+    def test_logic_v2_confusion_matrix_verdicts(self) -> None:
+        # 1. Legal Hold expected=True, actual wiped -> LOGIC_FALSE_POSITIVE (softlock signal!)
+        gprof = sweep.GENERAL_PROFILES["stealth"]
+        groups, _ = sweep._ap_hold_mobile_exact_groups(gprof, "laser")
+        fp = sweep._evaluate_run_logic_v2(
+            general_key="stealth",
+            map_key="laser",
+            mode="mobile_only",
+            groups=groups,
+            granted_upgrade_keys=["capture_building", "ap_bullets", "ap_rockets"],
+            grant_promotions=[],
+            promotion_mode="earned",
+            cash_mode="ap-floor",
+            configured_initial_cash=6000,
+            supply_yield_copies=0,
+            supply_reserve_copies=0,
+            outcome="BASE_WIPED (7.90m)",
+            is_victory=False,
+        )
+        self.assertTrue(fp["logicExpectedHold"])
+        self.assertEqual(fp["logicVerdictClass"], "LOGIC_FALSE_POSITIVE")
+
+        # 2. Baseline kit expected=False, actual wiped -> TRUE_NEGATIVE
+        tn = sweep._evaluate_run_logic_v2(
+            general_key="stealth",
+            map_key="laser",
+            mode="baseline",
+            groups=[],
+            granted_upgrade_keys=[],
+            grant_promotions=[],
+            promotion_mode="earned",
+            cash_mode="ap-floor",
+            configured_initial_cash=6000,
+            supply_yield_copies=0,
+            supply_reserve_copies=0,
+            outcome="BASE_WIPED (5.10m)",
+            is_victory=False,
+        )
+        self.assertTrue(tn["logicExpectedOpening"])
+        self.assertFalse(tn["logicExpectedHold"])
+        self.assertEqual(tn["logicVerdictClass"], "TRUE_NEGATIVE")
+
+        # 3. Baseline kit expected=False, actual held -> LOGIC_FALSE_NEGATIVE
+        fn = sweep._evaluate_run_logic_v2(
+            general_key="stealth",
+            map_key="laser",
+            mode="baseline",
+            groups=[],
+            granted_upgrade_keys=[],
+            grant_promotions=[],
+            promotion_mode="earned",
+            cash_mode="ap-floor",
+            configured_initial_cash=6000,
+            supply_yield_copies=0,
+            supply_reserve_copies=0,
+            outcome="HELD_HORIZON",
+            is_victory=False,
+        )
+        self.assertEqual(fn["logicVerdictClass"], "LOGIC_FALSE_NEGATIVE")
+
+        # 4. Economy credit applied cleanly on nuke (4x supply_yield + Capture Building = +$1,000)
+        eco_tp = sweep._evaluate_run_logic_v2(
+            general_key="stealth",
+            map_key="nuke",
+            mode="hold_tech",
+            groups=sweep._ap_hold_exact_groups(gprof, "nuke"),
+            granted_upgrade_keys=["capture_building"],
+            grant_promotions=[],
+            promotion_mode="earned",
+            cash_mode="ap-floor",
+            configured_initial_cash=5000,
+            supply_yield_copies=4,
+            supply_reserve_copies=0,
+            outcome="HELD_HORIZON",
+            is_victory=False,
+        )
+        self.assertEqual(eco_tp["logicHoldEconomyCredit"], 1000)
+        self.assertTrue(eco_tp["logicExpectedHold"])
+        self.assertEqual(eco_tp["logicVerdictClass"], "TRUE_POSITIVE")
+
 
 if __name__ == "__main__":
     unittest.main()

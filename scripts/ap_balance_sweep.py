@@ -17,18 +17,22 @@ analyze_sweep.py) into a single CLI tool supporting:
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import copy
+import gzip
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import types
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -40,9 +44,13 @@ import ap_headless_fixture as fixture  # noqa: E402
 
 fixture._install_archipelago_import_stubs()
 from worlds.generalszh import ap_logic_v2  # noqa: E402
+from worlds.generalszh import free_upgrades as ap_free_upgrades  # noqa: E402
+from worlds.generalszh import item_groups as ap_item_groups  # noqa: E402
 from worlds.generalszh import reinforcements as ap_reinforcements  # noqa: E402
 from worlds.generalszh.constants import build_slot_data_shell  # noqa: E402
+from worlds.generalszh.foundry_source import GENERAL_ROUTES as AP_GENERAL_ROUTES, Route as APRoute  # noqa: E402
 from worlds.generalszh.optional_promotion_catalog import CATALOG as OPTIONAL_PROMO_CATALOG  # noqa: E402
+from worlds.generalszh.permanent_rewards import REWARD_ITEMS as AP_REWARD_ITEMS, RewardPolicy as APRewardPolicy  # noqa: E402
 from worlds.generalszh.slot_data import (  # noqa: E402
     build_testing_slot_data,
     canonical_slot_data_json,
@@ -71,10 +79,19 @@ ALL_VICTORY_MEDALS: list[str] = [
     "toxin",
 ]
 
-# Dynamic promotion key -> apItemId lookup from optional_promotion_catalog.
+# Dynamic promotion key -> apItemId and itemName lookups from optional_promotion_catalog.
 PROMO_ITEM_IDS: dict[str, int] = {
     str(row["key"]): int(row["id"])
     for row in OPTIONAL_PROMO_CATALOG.get("families", [])
+}
+PROMO_ITEM_NAMES: dict[str, str] = {
+    str(row["key"]): str(row["itemName"])
+    for row in OPTIONAL_PROMO_CATALOG.get("families", [])
+    if row.get("itemName")
+}
+FREE_UPGRADE_ITEM_NAMES: dict[str, str] = {
+    str(row.key): str(row.item_name)
+    for row in (*ap_free_upgrades.UPGRADES, *ap_free_upgrades.GROUP_EFFECTS)
 }
 
 # Verified 9 playable general profiles (exact templates checked against individual_unit_catalog.py,
@@ -130,9 +147,12 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("AirF_AmericaVehicleHumvee", 2, ["Upgrade_AmericaTOWMissile"]),
         ],
         "promotions": [
-            "air_force:AirF_SCIENCE_A10ThunderboltMissileStrike1",
             "air_force:SCIENCE_AirF_CarpetBomb",
+            "air_force:Early_SCIENCE_EmergencyRepair1",
+            "air_force:SCIENCE_Pathfinder",
+            "air_force:AirF_SCIENCE_A10ThunderboltMissileStrike1",
             "air_force:SCIENCE_SpectreGunship1",
+            "air_force:SCIENCE_DaisyCutter",
         ],
         "upgrades": [
             ("Upgrade_AmericaTOWMissile", 800, "Upgrade_Vehicles", "fac"),
@@ -188,8 +208,13 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("Lazr_AmericaVehicleHumvee", 2, ["Upgrade_AmericaTOWMissile"]),
         ],
         "promotions": [
+            "laser:SCIENCE_StealthFighter",
+            "laser:SCIENCE_SpyDrone",
+            "laser:SCIENCE_Pathfinder",
             "laser:SCIENCE_A10ThunderboltMissileStrike1",
+            "laser:SCIENCE_EmergencyRepair1",
             "laser:SCIENCE_SpectreGunshipSolo",
+            "laser:SCIENCE_DaisyCutter",
         ],
         "upgrades": [
             ("Upgrade_AmericaTOWMissile", 800, "Upgrade_Vehicles", "fac"),
@@ -246,8 +271,13 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("SupW_AmericaVehicleHumvee", 2, ["Upgrade_AmericaTOWMissile"]),
         ],
         "promotions": [
+            "superweapon:SCIENCE_StealthFighter",
+            "superweapon:SCIENCE_SpyDrone",
+            "superweapon:SCIENCE_Pathfinder",
             "superweapon:SCIENCE_A10ThunderboltMissileStrike1",
             "superweapon:SCIENCE_SpectreGunship1",
+            "superweapon:SCIENCE_EmergencyRepair1",
+            "superweapon:SCIENCE_DaisyCutter",
         ],
         "upgrades": [
             ("Upgrade_AmericaTOWMissile", 800, "Upgrade_Vehicles", "fac"),
@@ -302,8 +332,13 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("Tank_ChinaTankGattling", 1, ["Upgrade_ChinaChainGuns"]),
         ],
         "promotions": [
+            "tank:SCIENCE_BattlemasterTraining",
+            "tank:SCIENCE_RedGuardTraining",
+            "tank:Early_SCIENCE_EmergencyRepair1",
             "tank:SCIENCE_ArtilleryBarrage1",
+            "tank:SCIENCE_ClusterMines",
             "tank:SCIENCE_ChinaCarpetBomb",
+            "tank:SCIENCE_EMPPulse",
         ],
         "upgrades": [
             ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles", "fac"),
@@ -359,8 +394,13 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("Infa_ChinaInfantryTankHunter", 3, []),
         ],
         "promotions": [
+            "infantry:Infa_SCIENCE_RedGuardTraining",
+            "infantry:Early_SCIENCE_Frenzy1",
+            "infantry:SCIENCE_ArtilleryTraining",
             "infantry:SCIENCE_ArtilleryBarrage1",
             "infantry:Early_SCIENCE_ChinaCarpetBomb",
+            "infantry:SCIENCE_ClusterMines",
+            "infantry:SCIENCE_EMPPulse",
         ],
         "upgrades": [
             ("Upgrade_ChinaBlackNapalm", 2000, "Upgrade_Vehicles", "fac"),
@@ -415,8 +455,13 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("Nuke_ChinaTankGattling", 1, ["Upgrade_ChinaChainGuns"]),
         ],
         "promotions": [
+            "nuke:SCIENCE_RedGuardTraining",
+            "nuke:SCIENCE_ArtilleryTraining",
+            "nuke:Early_SCIENCE_EmergencyRepair1",
             "nuke:SCIENCE_ArtilleryBarrage1",
             "nuke:Nuke_SCIENCE_ChinaCarpetBomb",
+            "nuke:SCIENCE_ClusterMines",
+            "nuke:SCIENCE_EMPPulse",
         ],
         "upgrades": [
             ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles", "fac"),
@@ -472,9 +517,12 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("Chem_GLAVehicleQuadCannon", 4, ["Upgrade_GLAAPBullets"]),
         ],
         "promotions": [
-            "toxin:SCIENCE_SneakAttack",
-            "toxin:SCIENCE_AnthraxBomb",
+            "toxin:SCIENCE_MarauderTank",
+            "toxin:SCIENCE_TechnicalTraining",
+            "toxin:SCIENCE_CashBounty1",
             "toxin:SCIENCE_RebelAmbush1",
+            "toxin:SCIENCE_AnthraxBomb",
+            "toxin:SCIENCE_SneakAttack",
         ],
         "upgrades": [
             ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles", "alt"),
@@ -532,9 +580,12 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("Demo_GLAVehicleQuadCannon", 4, ["Upgrade_GLAAPBullets"]),
         ],
         "promotions": [
-            "demolition:SCIENCE_SneakAttack",
-            "demolition:SCIENCE_AnthraxBomb",
+            "demolition:SCIENCE_MarauderTank",
+            "demolition:SCIENCE_TechnicalTraining",
+            "demolition:SCIENCE_CashBounty1",
             "demolition:SCIENCE_RebelAmbush1",
+            "demolition:SCIENCE_AnthraxBomb",
+            "demolition:SCIENCE_SneakAttack",
         ],
         "upgrades": [
             ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles", "alt"),
@@ -592,10 +643,13 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
             ("Slth_GLAVehicleQuadCannon", 4, ["Upgrade_GLAAPBullets"]),
         ],
         "promotions": [
-            "stealth:SCIENCE_SneakAttack",
+            "stealth:SCIENCE_TechnicalTraining",
+            "stealth:Early_SCIENCE_EmergencyRepair1",
+            "stealth:SCIENCE_CashBounty1",
             "stealth:Slth_SCIENCE_GPSScrambler",
-            "stealth:SCIENCE_AnthraxBomb",
             "stealth:SCIENCE_RebelAmbush1",
+            "stealth:SCIENCE_AnthraxBomb",
+            "stealth:SCIENCE_SneakAttack",
         ],
         "gpsPower": "Slth_SuperweaponGPSScrambler",
         "upgrades": [
@@ -1003,6 +1057,7 @@ def build_bridge_payloads(
     capture_copies: int = 0,
     reinforcement_keys: list[str] | None = None,
     free_upgrade_keys: list[str] | None = None,
+    extra_free_upgrade_keys: list[str] | None = None,
     force_v3_free_upgrades: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     gen_id = int(gen_prof["id"])
@@ -1012,6 +1067,7 @@ def build_bridge_payloads(
     has_reinf = bool(reinf_keys)
     explicit_free_upgs = [k.strip() for k in (free_upgrade_keys or []) if k.strip()]
     has_explicit_free_upgs = bool(explicit_free_upgs)
+    extra_free_upgs = [k.strip() for k in (extra_free_upgrade_keys or []) if k.strip()]
     use_v3 = (
         (promotion_mode == "shuffled_optional")
         or (initial_cash is not None)
@@ -1019,6 +1075,7 @@ def build_bridge_payloads(
         or has_unit_support
         or has_reinf
         or has_explicit_free_upgs
+        or bool(extra_free_upgs)
         or bool(force_v3_free_upgrades)
     )
     money_policy: dict[str, Any] | None = None
@@ -1138,6 +1195,17 @@ def build_bridge_payloads(
                         received_items.append(
                             {"sequence": seq, "kind": "grant_upgrade", "groupId": ukey, "apItemId": u_item_id}
                         )
+            for ukey in extra_free_upgs:
+                spec = FREE_V3_UPGRADE_BY_KEY.get(ukey)
+                if spec is None:
+                    raise ValueError(f"Unknown free upgrade key: {ukey!r}")
+                u_item_id, gens = spec
+                if gen_id in gens and ukey not in seen_upg_keys:
+                    seen_upg_keys.add(ukey)
+                    seq += 1
+                    received_items.append(
+                        {"sequence": seq, "kind": "grant_upgrade", "groupId": ukey, "apItemId": u_item_id}
+                    )
     for pkey in (grant_promotions or []):
         seq += 1
         rec: dict[str, Any] = {"sequence": seq, "kind": "grant_promotion", "groupId": pkey}
@@ -1244,6 +1312,262 @@ def _ap_hold_exact_groups(gen_prof: dict[str, Any], map_key: str) -> list[str]:
     return list(dict.fromkeys(groups))
 
 
+def _ap_hold_mobile_exact_groups(gen_prof: dict[str, Any], map_key: str) -> tuple[list[str], str | None]:
+    """Return turret-less mobile Hold groups satisfying ap_logic_v2 Hold without Shared_BaseDefenses.
+
+    Returns (groups, fallback_reason). Only China on superweapon/boss requires Shared_BaseDefenses
+    because ChinaPropagandaCenter (SecondaryIncome prereq) lives inside Shared_BaseDefenses.
+    """
+    faction = gen_prof["faction"]
+    gen_key = gen_prof["key"]
+    fallback_reason: str | None = None
+    groups = [
+        "Shared_WarFactoriesArmsDealers",
+        "Shared_MachineGunVehicles",
+        "Shared_InfantryVehicles",
+        "Shared_Tanks",
+        "Shared_RocketInfantry",
+        "Upgrade_CaptureBuilding",
+        "Upgrade_Vehicles",
+    ]
+    if faction == "usa":
+        # USA Avenger / Strategy Center + Scout Drones (via extraFreeUpgradeKeys) satisfy mobile AA & BaseDetect.
+        groups.extend(["Shared_MiscVehicles", "Shared_StrategyBuildings"])
+    elif faction == "gla":
+        # GLA RadarVan (Shared_MiscVehicles) supplies BaseDetect; Stealth needs Palace (Battle Bus) for AntiArmor_Hold/AntiHeavyArmor.
+        groups.append("Shared_MiscVehicles")
+        if gen_key == "stealth":
+            groups.append("Shared_StrategyBuildings")
+    if map_key in ("air_force", "laser", "stealth", "toxin", "boss"):
+        groups.append("Upgrade_Radar")
+    if map_key in ("superweapon", "boss"):
+        groups.append("Shared_AltMoneyBuildings")
+        if faction in ("usa", "gla"):
+            groups.append("Shared_StrategyBuildings")
+        elif faction == "china":
+            groups.extend(["Shared_BaseDefenses", "Shared_MiscInfantry"])
+            fallback_reason = "China SecondaryIncome requires ChinaPropagandaCenter (Shared_BaseDefenses)"
+    return list(dict.fromkeys(groups)), fallback_reason
+
+
+_LOGIC_V2_BUNDLE_CACHE: dict[str, Any] | None = None
+
+
+def _load_logic_v2_bundle() -> dict[str, Any]:
+    """Load verified unitBuildRules bundle for ap_logic_v2.explain_mission() self-contained inside repo."""
+    global _LOGIC_V2_BUNDLE_CACHE
+    if _LOGIC_V2_BUNDLE_CACHE is not None:
+        return _LOGIC_V2_BUNDLE_CACHE
+    for cand in (
+        REPO_ROOT / "build" / "archipelago" / "v2-8map-candidate-20261205" / "foundry-content-v2-8maps.json",
+        REPO_ROOT / "vendor" / "archipelago" / "overlay" / "worlds" / "generalszh" / "data" / "foundry-content.json",
+    ):
+        if cand.is_file():
+            _LOGIC_V2_BUNDLE_CACHE = json.loads(cand.read_text(encoding="utf-8"))
+            return _LOGIC_V2_BUNDLE_CACHE
+    cs_path = REPO_ROOT / "tools" / "bridge" / "GeneralsAPBridge" / "LogicV2Catalog.g.cs"
+    if not cs_path.is_file():
+        raise FileNotFoundError(f"No foundry bundle or LogicV2Catalog.g.cs found under {REPO_ROOT}")
+    cs_text = cs_path.read_text(encoding="utf-8")
+    hash_m = re.search(r'Hash\s*=\s*"([^"]+)"', cs_text)
+    source_hash = hash_m.group(1) if hash_m else "logic-v2-catalog-cs"
+    b64_part = cs_text.split("GzipBase64 =", 1)[1].split(";", 1)[0]
+    b64_raw = "".join(re.findall(r'"([A-Za-z0-9+/=]+)"', b64_part))
+    cat = json.loads(gzip.decompress(base64.b64decode(b64_raw)).decode("utf-8"))
+    rules = [
+        {
+            "faction": u["faction"],
+            "displayName": u["displayName"],
+            "sourceUnlockGroupIds": list(u["sourceUnlockGroupIds"]),
+            "allRequiredItemIds": list(u["allRequiredItemIds"]),
+            "sourceBuildFacts": {
+                "status": "verified",
+                "engineLabel": u["engineLabel"],
+                "alwaysUnlocked": bool(u["alwaysUnlocked"]),
+                "startingItemIds": list(u["startingItemIds"]),
+                "paths": [
+                    {"general": p["generalKey"], "requirements": p["requirements"]}
+                    for p in u["paths"]
+                ],
+            },
+        }
+        for u in cat["units"]
+    ]
+    _LOGIC_V2_BUNDLE_CACHE = {
+        "sourceHash": source_hash,
+        "authoredSource": {"unitBuildRules": rules},
+    }
+    return _LOGIC_V2_BUNDLE_CACHE
+
+
+class _SweepLogicState:
+    def __init__(self, items: list[str]):
+        self._counts: dict[str, int] = {}
+        for item in items:
+            self._counts[item] = self._counts.get(item, 0) + 1
+
+    def has(self, item: str, player: int = 1) -> bool:
+        return self._counts.get(item, 0) > 0
+
+    def has_all(self, items: Any, player: int = 1) -> bool:
+        return all(self._counts.get(i, 0) > 0 for i in items)
+
+    def count(self, item: str, player: int = 1) -> int:
+        return self._counts.get(item, 0)
+
+
+class _SweepLogicWorld:
+    uses_foundry = True
+    uses_ap_logic_v2 = True
+
+    def __init__(
+        self,
+        *,
+        initial_cash: int,
+        promotion_mode: str = "earned",
+        comfort: str = "standard",
+        supply_economy_enabled: bool = False,
+    ):
+        self.player = 1
+        promo_map = {"earned": 0, "shuffled": 1, "shuffled_optional": 2}
+        comfort_map = {"standard": 0, "tight": 1, "comfortable": 2}
+        self.options = types.SimpleNamespace(
+            content_mode=types.SimpleNamespace(value=4),
+            logic_comfort=types.SimpleNamespace(value=comfort_map.get(comfort, 0)),
+            reward_mode=types.SimpleNamespace(value=1),
+            general_promotions=types.SimpleNamespace(value=promo_map.get(promotion_mode, 0)),
+            initial_cash=types.SimpleNamespace(value=initial_cash),
+            unit_unlock_mode=types.SimpleNamespace(value=0),
+            general_roster=types.SimpleNamespace(value=0),
+            upgrade_unlock_mode=types.SimpleNamespace(value=0),
+            camps_per_mission=types.SimpleNamespace(value=0),
+            starting_reinforcements=types.SimpleNamespace(value=0),
+            trap_percent=types.SimpleNamespace(value=0),
+        )
+        self._reward_configuration_locked = False
+        self._locked_reward_policy = None
+
+    def scope_policy(self) -> None:
+        return None
+
+
+def _evaluate_run_logic_v2(
+    *,
+    general_key: str,
+    map_key: str,
+    mode: str,
+    groups: list[str],
+    granted_upgrade_keys: list[str],
+    grant_promotions: list[str],
+    promotion_mode: str,
+    cash_mode: str,
+    configured_initial_cash: int | None,
+    supply_yield_copies: int,
+    supply_reserve_copies: int,
+    outcome: str,
+    is_victory: bool,
+    comfort: str = "standard",
+) -> dict[str, Any]:
+    """Evaluate ap_logic_v2.explain_mission() for a run and score its confusion-matrix cell."""
+    if general_key not in AP_GENERAL_ROUTES or map_key not in MAP_PROFILES:
+        return {
+            "logicLegal": False,
+            "logicTargetStage": "none",
+            "logicExpectedOpening": None,
+            "logicExpectedHold": None,
+            "logicExpectedWin": None,
+            "logicHoldEconomyCredit": 0,
+            "logicMissing": {},
+            "logicVerdictClass": "N/A (unknown)",
+        }
+
+    bundle = _load_logic_v2_bundle()
+    route = APRoute(*AP_GENERAL_ROUTES[general_key])
+    items: list[str] = []
+    for gid in groups:
+        binding = ap_item_groups.ITEM_BINDINGS.get(gid)
+        if binding is not None:
+            items.append(str(binding[0]))
+    for ukey in granted_upgrade_keys:
+        uname = FREE_UPGRADE_ITEM_NAMES.get(ukey)
+        if uname:
+            items.append(uname)
+    for pkey in grant_promotions:
+        pname = PROMO_ITEM_NAMES.get(pkey)
+        if pname:
+            items.append(pname)
+    if supply_yield_copies > 0:
+        items.extend([AP_REWARD_ITEMS["supply_yield"][0]] * int(supply_yield_copies))
+    if supply_reserve_copies > 0:
+        items.extend([AP_REWARD_ITEMS["supply_reserve"][0]] * int(supply_reserve_copies))
+
+    eff_cash = -1 if cash_mode == "retail" or configured_initial_cash is None else int(configured_initial_cash)
+    has_sy = (supply_yield_copies > 0) or (supply_reserve_copies > 0)
+    world = _SweepLogicWorld(
+        initial_cash=eff_cash,
+        promotion_mode=promotion_mode,
+        comfort=comfort,
+        supply_economy_enabled=has_sy,
+    )
+    info = ap_logic_v2.explain_mission(world, bundle, map_key, route, _SweepLogicState(items))
+    legal = bool(info.get("legal", False))
+    exp_open = bool(info.get("opening", False))
+    exp_hold = bool(info.get("hold", False))
+    exp_win = bool(info.get("win", False))
+
+    if mode in ("smoke", "breach_probe", "breach_probe_sw"):
+        stage = "none"
+        verdict = "N/A (non-macro)"
+    elif not legal:
+        stage = "win" if mode in ("win_no_sw", "win_full", "win_sw") else "hold"
+        verdict = "N/A (mirror)"
+    else:
+        if mode in ("win_no_sw", "win_full", "win_sw"):
+            stage = "win"
+            expected = exp_win
+            actual = bool(is_victory)
+        else:
+            stage = "hold"
+            expected = exp_hold
+            actual = bool(outcome == "HELD_HORIZON" or is_victory)
+        if expected and actual:
+            verdict = "TRUE_POSITIVE"
+        elif (not expected) and (not actual):
+            verdict = "TRUE_NEGATIVE"
+        elif expected and (not actual):
+            verdict = "LOGIC_FALSE_POSITIVE"
+        else:
+            verdict = "LOGIC_FALSE_NEGATIVE"
+
+    return {
+        "logicLegal": legal,
+        "logicTargetStage": stage,
+        "logicExpectedOpening": exp_open,
+        "logicExpectedHold": exp_hold,
+        "logicExpectedWin": exp_win,
+        "logicHoldEconomyCredit": int(info.get("holdEconomyCredit", 0)),
+        "logicMissing": dict(info.get("missing") or {}),
+        "logicVerdictClass": verdict,
+    }
+
+
+def _tally_confusion_matrix(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {
+        "TRUE_POSITIVE": 0,
+        "TRUE_NEGATIVE": 0,
+        "LOGIC_FALSE_POSITIVE": 0,
+        "LOGIC_FALSE_NEGATIVE": 0,
+        "NA": 0,
+    }
+    for r in rows:
+        vc = str(r.get("logicVerdictClass") or "")
+        if vc in counts:
+            counts[vc] += 1
+        else:
+            counts["NA"] += 1
+    return counts
+
+
 def _kit_defs(
     gen_prof: dict[str, Any],
     horizon_override: int | None = None,
@@ -1323,6 +1647,18 @@ def _kit_defs(
             "groups": [g for g in base_hold if g != "Shared_BaseDefenses"],
             "horizon": hold_h,
             "mode": "mobile_only",
+        },
+        {
+            "id": "04b_ap_hold_mobile_exact",
+            "desc": "Exact ap_logic_v2.py turret-less mobile Hold kit (no Shared_BaseDefenses unless China SecondaryIncome mandates Propaganda Center).",
+            "kind": "macro",
+            "groups": list(dict.fromkeys([g for g in base_hold if g != "Shared_BaseDefenses"] + ["Shared_RocketInfantry", "Upgrade_CaptureBuilding", "Upgrade_Vehicles"])),
+            "horizon": hold_h,
+            "mode": "mobile_only",
+            "dynamicMobileHoldGroups": True,
+            "forceV3FreeUpgrades": True,
+            "extraFreeUpgradeKeys": ["scout_drones"] if faction == "usa" else [],
+            "optInOnly": True,
         },
         {
             "id": "05_hold_combined",
@@ -2196,7 +2532,10 @@ def _run_macro_kit(
 ) -> dict[str, Any]:
     kit_id = kit["id"]
     eff_kit = dict(kit)
-    if kit.get("dynamicHoldGroups"):
+    mobile_hold_fallback: str | None = None
+    if kit.get("dynamicMobileHoldGroups"):
+        eff_kit["groups"], mobile_hold_fallback = _ap_hold_mobile_exact_groups(gen_prof, map_key)
+    elif kit.get("dynamicHoldGroups"):
         eff_kit["groups"] = _ap_hold_exact_groups(gen_prof, map_key)
     else:
         eff_kit["groups"] = list(eff_kit["groups"])
@@ -2228,9 +2567,13 @@ def _run_macro_kit(
         capture_copies=capture_copies,
         reinforcement_keys=reinforcement_keys,
         free_upgrade_keys=free_upgrade_keys,
+        extra_free_upgrade_keys=eff_kit.get("extraFreeUpgradeKeys"),
         force_v3_free_upgrades=bool(eff_kit.get("forceV3FreeUpgrades", False)),
     )
     upgrade_mode = str(inbound_payload.get("upgradeMode", "legacy"))
+    granted_upgrade_keys = [
+        str(r["groupId"]) for r in inbound_payload.get("receivedItems", []) if r.get("kind") == "grant_upgrade"
+    ]
 
     staged_dir = out_dir / "staged"
     staged_dir.mkdir(parents=True, exist_ok=True)
@@ -2286,7 +2629,9 @@ def _run_macro_kit(
     startupinfo.wShowWindow = 0
 
     if bot_mode == "v2":
-        ctrl: Any = MacroBotV2Controller(gen_prof, map_prof, map_key, eff_kit, upgrade_mode=upgrade_mode)
+        ctrl: Any = MacroBotV2Controller(
+            gen_prof, map_prof, map_key, eff_kit, upgrade_mode=upgrade_mode, promotion_mode=promo_mode
+        )
     else:
         ctrl = FactionMacroController(gen_prof, map_prof, map_key, eff_kit)
     _write_json_atomic(ctrl_path, ctrl.next_command(None))
@@ -2393,6 +2738,11 @@ def _run_macro_kit(
         "kitDesc": eff_kit["desc"],
         "mode": eff_kit["mode"],
         "groups": list(eff_kit["groups"]),
+        "promotionMode": promo_mode,
+        "grantPromotions": list(eff_kit.get("grantPromotions") or []),
+        "upgradeMode": upgrade_mode,
+        "grantedUpgradeKeys": granted_upgrade_keys,
+        "mobileHoldFallbackReason": mobile_hold_fallback,
         "difficulty": difficulty,
         "cashMode": "ap-floor" if initial_cash is not None else "retail",
         "configuredInitialCash": initial_cash if initial_cash is not None else 13000,
@@ -2414,7 +2764,7 @@ def _run_macro_kit(
     summary_raw, summary_meta = _read_json_file_strict(summary_path, is_jsonl=False)
     summary_data = summary_raw if isinstance(summary_raw, dict) else {}
     events_path = out_dir / "events.jsonl"
-    _events_rows, events_meta = _read_json_file_strict(events_path, is_jsonl=True)
+    events_rows, events_meta = _read_json_file_strict(events_path, is_jsonl=True)
     events_count = int(events_meta["lineCount"])
     events_sha256 = str(events_meta["sha256"])
     summary_sha256 = str(summary_meta["sha256"])
@@ -2427,6 +2777,14 @@ def _run_macro_kit(
     json_key_error = "; ".join(
         msg for msg in (str(summary_meta["error"]), str(events_meta["error"])) if msg
     )
+    purchased_sciences = [
+        str(ev.get("detail", ""))[len("purchased science "):].strip()
+        for ev in events_rows
+        if isinstance(ev, dict)
+        and ev.get("event") == "action_executed"
+        and ev.get("ok") is True
+        and str(ev.get("detail", "")).startswith("purchased science ")
+    ]
     if json_retry_count > 0:
         print(
             f"[SWEEP-JSON-RETRY] {gen_prof['key']}:{map_key}:{kit_id} "
@@ -2453,6 +2811,9 @@ def _run_macro_kit(
         "jsonRetriedFiles": json_retried_files,
         "uniqueJsonKeysVerified": unique_keys_ok,
         "jsonKeyError": json_key_error,
+        "sciencesPurchased": len(purchased_sciences),
+        "purchasedSciences": purchased_sciences,
+        "mobileHoldFallbackReason": mobile_hold_fallback,
         "summary": summary_data,
     }
     (out_dir / "runner-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -2628,6 +2989,12 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
     garrisons = int(ctrl_stats.get("garrisonOrders", 0))
     repairs = int(ctrl_stats.get("repairOrders", 0))
     powers_fired = int(ctrl_stats.get("superweaponOrPowerOrders", 0))
+    purchased_sciences = [
+        str(a.get("detail", ""))[len("purchased science "):].strip()
+        for a in actions
+        if a.get("ok") is True and str(a.get("detail", "")).startswith("purchased science ")
+    ]
+    sciences_purchased = len(purchased_sciences) if purchased_sciences else int(receipt.get("sciencesPurchased", 0))
     observed_windows = int(receipt.get("observedTopLevelWindows", 0))
 
     tier_kills = {"easy": 0, "medium": 0, "hard": 0}
@@ -2687,6 +3054,58 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
         and int(med_reach.get("onIslandTotal", 0)) > 0
     )
 
+    # Reconstruct exact staged items/groups for ap_logic_v2.explain_mission() confusion matrix.
+    eff_gen_key = str(meta.get("general") or "")
+    if not eff_gen_key and summary.get("playerGeneral") is not None:
+        pg = int(summary["playerGeneral"])
+        for gk, gp in GENERAL_PROFILES.items():
+            if gp["id"] == pg:
+                eff_gen_key = gk
+                break
+    eff_mode = str(meta.get("mode") or ("smoke" if "smoke" in rid else ("breach_probe" if "probe" in rid else "hold_combined")))
+    eff_groups = list(meta.get("groups") or [])
+    eff_upgs = list(meta.get("grantedUpgradeKeys") or [])
+    eff_promos = list(meta.get("grantPromotions") or [])
+    eff_promo_mode = str(meta.get("promotionMode") or "earned")
+    eff_perm = meta.get("permanentRewards") or ctrl_stats.get("permanentRewards") or {}
+    eff_sy = int(eff_perm.get("supplyYieldCopies", 0))
+    eff_sr = int(eff_perm.get("supplyReserveCopies", 0))
+    staged_in_p = run_dir / "staged" / "Bridge-Inbound.json"
+    if (not eff_groups or (not eff_upgs and not eff_promos)) and staged_in_p.is_file():
+        try:
+            staged_in = json.loads(staged_in_p.read_text(encoding="utf-8"))
+            if not eff_groups:
+                eff_groups = list(staged_in.get("unlockedGroupIds") or [])
+            rec_items = staged_in.get("receivedItems") or []
+            if not eff_upgs:
+                eff_upgs = [str(r["groupId"]) for r in rec_items if r.get("kind") == "grant_upgrade"]
+            if not eff_promos:
+                eff_promos = [str(r["groupId"]) for r in rec_items if r.get("kind") == "grant_promotion"]
+            if "promotionMode" in staged_in:
+                eff_promo_mode = str(staged_in["promotionMode"])
+            if eff_sy == 0:
+                eff_sy = sum(1 for r in rec_items if r.get("kind") == "grant_supply" and r.get("groupId") == "supply_yield")
+            if eff_sr == 0:
+                eff_sr = sum(1 for r in rec_items if r.get("kind") == "grant_supply" and r.get("groupId") == "supply_reserve")
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    eff_cash_mode = str(ctrl_stats.get("cashMode", meta.get("cashMode", "retail")))
+    logic_eval = _evaluate_run_logic_v2(
+        general_key=eff_gen_key,
+        map_key=str(eff_map_key or ""),
+        mode=eff_mode,
+        groups=eff_groups,
+        granted_upgrade_keys=eff_upgs,
+        grant_promotions=eff_promos,
+        promotion_mode=eff_promo_mode,
+        cash_mode=eff_cash_mode,
+        configured_initial_cash=int(configured_initial_cash) if configured_initial_cash is not None else None,
+        supply_yield_copies=eff_sy,
+        supply_reserve_copies=eff_sr,
+        outcome=outcome,
+        is_victory=is_victory,
+    )
+
     return {
         "runId": rid,
         "label": label,
@@ -2707,7 +3126,7 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
         "heldOnly": held_only,
         "holdScore": med_reach["holdScore"],
         "mediumCampReach": med_reach,
-        "cashMode": ctrl_stats.get("cashMode", meta.get("cashMode", "retail")),
+        "cashMode": eff_cash_mode,
         "configuredInitialCash": configured_initial_cash,
         "initialCashObserved": initial_cash_obs,
         "initialCashMatch": initial_cash_match,
@@ -2722,6 +3141,17 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
         "garrisons": garrisons,
         "superweaponOrPowerOrders": powers_fired,
         "powersFired": powers_fired,
+        "sciencesPurchased": sciences_purchased,
+        "purchasedSciences": purchased_sciences,
+        "mobileHoldFallbackReason": meta.get("mobileHoldFallbackReason", receipt.get("mobileHoldFallbackReason")),
+        "logicLegal": logic_eval["logicLegal"],
+        "logicTargetStage": logic_eval["logicTargetStage"],
+        "logicExpectedOpening": logic_eval["logicExpectedOpening"],
+        "logicExpectedHold": logic_eval["logicExpectedHold"],
+        "logicExpectedWin": logic_eval["logicExpectedWin"],
+        "logicHoldEconomyCredit": logic_eval["logicHoldEconomyCredit"],
+        "logicMissing": logic_eval["logicMissing"],
+        "logicVerdictClass": logic_eval["logicVerdictClass"],
         "scoutScanOrders": ctrl_stats.get("scoutScanOrders", 0),
         "patrolOrders": ctrl_stats.get("patrolOrders", 0),
         "firstWaveMin": round(first_pressure / 1800.0, 2) if first_pressure is not None else None,
@@ -2776,6 +3206,7 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
     cash_mismatches = sum(1 for r in rows if r.get("initialCashMatch") is False)
     all_passed = bool(rows) and all(r["passed"] for r in rows)
     telemetry_intervals = sorted({int(r.get("telemetryIntervalFrames", 30)) for r in rows})
+    confusion = _tally_confusion_matrix(rows)
     summary_obj = {
         "general": gen_prof["key"],
         "generalLabel": gen_prof["label"],
@@ -2789,19 +3220,25 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
         "totalJsonRetryCount": total_json_retries,
         "initialCashMismatches": cash_mismatches,
         "telemetryIntervalsFrames": telemetry_intervals,
+        "logicConfusionMatrix": confusion,
         "runs": rows,
     }
     (map_out / "sweep_summary.json").write_text(json.dumps(summary_obj, indent=2) + "\n", encoding="utf-8")
 
     ti_label = ",".join(f"{t}f" for t in telemetry_intervals) if telemetry_intervals else "-"
+    cm_txt = (
+        f"TP={confusion['TRUE_POSITIVE']} TN={confusion['TRUE_NEGATIVE']} "
+        f"**FP={confusion['LOGIC_FALSE_POSITIVE']}** FN={confusion['LOGIC_FALSE_NEGATIVE']} NA={confusion['NA']}"
+    )
     lines = [
         f"# Headless Balance Sweep: {gen_prof['label']} (`{gen_prof['key']}`) vs. `{map_prof['mapName']}` (`{map_key}`)",
         "",
         f"- **Difficulty**: `{difficulty}` | **Telemetry Interval**: `{ti_label}` *(pass `--telemetry-interval 90` for leaner 72/72 sweeps; zero AI/sim speed change)*",
         f"- **Runs**: {len(rows)} | **All Passed**: `{all_passed}` | **Max OS Windows**: `{max_windows}` | **JSON Retries**: `{total_json_retries}` | **InitCash Mismatches**: `{cash_mismatches}`",
+        f"- **Logic v2 Confusion Matrix**: {cm_txt}",
         "",
-        "| Run | Outcome | `HOLD_REACH` | `HELD_ONLY` | `Win30m` | `VICTORY` | AP kills (E/M/H) | `oilCaptures` | `garrisons` | `repairs` | `powersFired` | `peakWaveCost` + top templates | `realizedApm` | `minCash` | `initCash` | `jsonRetryCount` | `eventsSha256` | `windows==0` |",
-        "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | :--- | ---: | ---: | :---: | ---: | :--- | :---: |",
+        "| Run | Outcome | `HOLD_REACH` | `HELD_ONLY` | `Win30m` | `VICTORY` | Logic (O/H/W) | `logicVerdictClass` | AP kills (E/M/H) | `oilCaptures` | `garrisons` | `repairs` | `powersFired` | `sciencesPurchased` | `peakWaveCost` + top templates | `realizedApm` | `minCash` | `initCash` | `jsonRetryCount` | `eventsSha256` | `windows==0` |",
+        "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | :--- | ---: | ---: | :---: | ---: | :--- | :---: |",
     ]
     for r in rows:
         k = r["killsByTier"]
@@ -2845,17 +3282,28 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
         sha_val = str(r.get("eventsSha256") or "")
         sha_cell = f"`{sha_val[:12]}`" if sha_val else "-"
         win0_cell = "OK (0)" if r.get("windowsZero") else f"FAIL ({r.get('observedTopLevelWindows')})"
+        eo = "Y" if r.get("logicExpectedOpening") else ("N" if r.get("logicExpectedOpening") is False else "-")
+        eh = "Y" if r.get("logicExpectedHold") else ("N" if r.get("logicExpectedHold") is False else "-")
+        ew = "Y" if r.get("logicExpectedWin") else ("N" if r.get("logicExpectedWin") is False else "-")
+        logic_ohw = f"{eo}/{eh}/{ew}"
+        verdict_cell = str(r.get("logicVerdictClass") or "-")
+        if verdict_cell == "LOGIC_FALSE_POSITIVE":
+            verdict_cell = "**LOGIC_FALSE_POSITIVE**"
         lines.append(
             f"| `{r['runId']}` | {r['outcome']} | {hold_cell} | {held_only_cell} | {win30_cell} | {vic_cell} | "
+            f"{logic_ohw} | {verdict_cell} | "
             f"{k['easy']}/{k['medium']}/{k['hard']} | {int(r.get('oilCaptures', 0))} | "
             f"{int(r.get('garrisons', 0))} | {int(r.get('repairs', 0))} | {int(r.get('powersFired', 0))} | "
+            f"{int(r.get('sciencesPurchased', 0))} | "
             f"{wave_cell} | {apm_cell} | {min_cash_cell} | {ic_cell} | {int(r.get('jsonRetryCount', 0))} | "
             f"{sha_cell} | {win0_cell} |"
         )
     for r in rows:
-        if r["transportNotes"] or r["failedActions"]:
+        if r["transportNotes"] or r["failedActions"] or r.get("mobileHoldFallbackReason"):
             lines.append("")
             lines.append(f"### `{r['runId']}` Diagnostics")
+            if r.get("mobileHoldFallbackReason"):
+                lines.append(f"- Mobile Hold fallback: {r['mobileHoldFallbackReason']}")
             for tn in r["transportNotes"]:
                 lines.append(f"- `f={tn['frame']}` {tn['detail']}")
             for fa in r["failedActions"][:3]:
@@ -2870,6 +3318,8 @@ def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summari
     passed_runs = sum(sum(1 for r in m["runs"] if r["passed"]) for m in map_summaries)
     total_json_retries = sum(int(m.get("totalJsonRetryCount", 0)) for m in map_summaries)
     cash_mismatches = sum(int(m.get("initialCashMismatches", 0)) for m in map_summaries)
+    all_rows = [r for m in map_summaries for r in m.get("runs", [])]
+    confusion = _tally_confusion_matrix(all_rows)
     rollup = {
         "general": gen_prof["key"],
         "generalLabel": gen_prof["label"],
@@ -2881,28 +3331,35 @@ def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summari
         "maxObservedTopLevelWindows": max_windows,
         "totalJsonRetryCount": total_json_retries,
         "initialCashMismatches": cash_mismatches,
+        "logicConfusionMatrix": confusion,
         "maps": map_summaries,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "sweep_summary.json").write_text(json.dumps(rollup, indent=2) + "\n", encoding="utf-8")
 
+    cm_txt = (
+        f"TP={confusion['TRUE_POSITIVE']} TN={confusion['TRUE_NEGATIVE']} "
+        f"**FP={confusion['LOGIC_FALSE_POSITIVE']}** FN={confusion['LOGIC_FALSE_NEGATIVE']} NA={confusion['NA']}"
+    )
     lines = [
         f"# Per-General Rollup: {gen_prof['label']} (`{gen_prof['key']}`)",
         "",
         f"- **Difficulty**: `{difficulty}` | **Maps**: {len(map_summaries)} | **Runs Passed**: `{passed_runs}/{total_runs}` | **Max OS Windows**: `{max_windows}` | **JSON Retries**: `{total_json_retries}` | **InitCash Mismatches**: `{cash_mismatches}`",
+        f"- **Logic v2 Confusion Matrix**: {cm_txt}",
         "",
-        "| Map | Runs | Passed | Max Win | JSON Retries | InitCash Mismatches | Outcomes |",
-        "| :--- | ---: | :---: | ---: | ---: | ---: | :--- |",
+        "| Map | Runs | Passed | Max Win | Logic FP | JSON Retries | InitCash Mismatches | Outcomes |",
+        "| :--- | ---: | :---: | ---: | ---: | ---: | ---: | :--- |",
     ]
     for m in map_summaries:
         p = sum(1 for r in m["runs"] if r["passed"])
+        fp_cnt = int((m.get("logicConfusionMatrix") or {}).get("LOGIC_FALSE_POSITIVE", 0))
         outs = ", ".join(
             f"`{r['runId']}`:{r['holdScore'] if r.get('holdReach') else r['outcome']}"
             for r in m["runs"]
         )
         lines.append(
             f"| `{m['map']}` (`{m['mapName']}`) | {m['totalRuns']} | {p}/{m['totalRuns']} | "
-            f"{m['maxObservedTopLevelWindows']} | {int(m.get('totalJsonRetryCount', 0))} | "
+            f"{m['maxObservedTopLevelWindows']} | {fp_cnt} | {int(m.get('totalJsonRetryCount', 0))} | "
             f"{int(m.get('initialCashMismatches', 0))} | {outs} |"
         )
     (out_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -2971,6 +3428,7 @@ def main(argv: list[str] | None = None) -> int:
         aliases = {
             "ap_hold_exact": "06b_ap_hold_exact",
             "ap_hold_exact_eco": "06c_ap_hold_exact_eco",
+            "ap_hold_mobile_exact": "04b_ap_hold_mobile_exact",
         }
         wanted = {aliases.get(x.strip(), x.strip()) for x in args.kits.split(",") if x.strip()}
         selected_kits = [k for k in all_kits if k["id"] in wanted]

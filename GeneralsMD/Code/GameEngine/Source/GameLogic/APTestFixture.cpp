@@ -1841,6 +1841,7 @@ bool APTestFixture::executeUpgradeAction(const ArchipelagoJson::JsonValue& actio
 
 	const bool expectBlocked = optBool(action, "expectBlocked", false);
 	const bool checkMultiSelectUI = optBool(action, "checkMultiSelectUI", true);
+	const bool softFailIfUnavailable = optBool(action, "softFailIfUnavailable", false);
 
 	const std::string scienceName = optString(action, "science", "");
 	if (!scienceName.empty())
@@ -1853,6 +1854,11 @@ bool APTestFixture::executeUpgradeAction(const ArchipelagoJson::JsonValue& actio
 		const ScienceType science = TheScienceStore->getScienceFromInternalName(AsciiString(scienceName.c_str()));
 		if (science == SCIENCE_INVALID)
 		{
+			if (!expectBlocked && softFailIfUnavailable)
+			{
+				detail = "science " + scienceName + " soft-skipped (unknown ScienceType)";
+				return true;
+			}
 			detail = "unknown ScienceType: " + scienceName;
 			return false;
 		}
@@ -1872,6 +1878,11 @@ bool APTestFixture::executeUpgradeAction(const ArchipelagoJson::JsonValue& actio
 		const Bool purchased = local->attemptToPurchaseScience(science);
 		if (!purchased)
 		{
+			if (!expectBlocked && softFailIfUnavailable)
+			{
+				detail = "science " + scienceName + " soft-skipped (unavailable/rank-locked)";
+				return true;
+			}
 			emitLockRefusal("purchase_science", scienceName, uiBlocked, uiBlocked, true,
 				apManaged ? "archipelago_science_locked" : "science_purchase_refused");
 			if (expectBlocked)
@@ -5504,6 +5515,7 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 			hasCaptureUpgrade = (local->hasUpgradeComplete(capUpg) == TRUE);
 	}
 	const Int sciPoints = local ? local->getSciencePurchasePoints() : 0;
+	const Int rankLevel = local ? local->getRankLevel() : 1;
 	const Int powerProd = (local && local->getEnergy()) ? local->getEnergy()->getProduction() : 0;
 	const Int powerCons = (local && local->getEnergy()) ? local->getEnergy()->getConsumption() : 0;
 	const bool powerOk = (local && local->getEnergy()) ? (local->getEnergy()->hasSufficientPower() == TRUE) : true;
@@ -5609,6 +5621,7 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"productionBuildingHpPct\":" << prodHpPct
 		<< ",\"baseAnchor\":" << baseAnchorJson.str()
 		<< ",\"sciencePurchasePoints\":" << sciPoints
+		<< ",\"rankLevel\":" << rankLevel
 		<< ",\"powerProduction\":" << powerProd
 		<< ",\"powerConsumption\":" << powerCons
 		<< ",\"hasSufficientPower\":" << (powerOk ? "true" : "false")

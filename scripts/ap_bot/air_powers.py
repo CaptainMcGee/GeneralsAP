@@ -10,20 +10,57 @@ from .config import MAP_LANDMARKS, cc_offset
 class AirAndPowersManager:
     """Uses Airfields, Helis/Jets, scouting scans, and offensive powers honestly."""
 
-    def __init__(self, g: dict[str, Any], m: dict[str, Any], map_key: str, groups: set[str], mode: str):
+    def __init__(
+        self,
+        g: dict[str, Any],
+        m: dict[str, Any],
+        map_key: str,
+        groups: set[str],
+        mode: str,
+        promotion_mode: str = "earned",
+    ):
         self.g = g
         self.m = m
         self.map_key = map_key
         self.faction = g["faction"]
         self.groups = groups
         self.mode = mode
+        self.promotion_mode = promotion_mode
 
         self.last_airfield_frame = -9999
         self.last_aircraft_frame = -9999
         self.last_scan_frame = -9999
         self.last_power_frame = -9999
         self.last_jet_strike_frame = -9999
+        self.last_science_frame = -9999
+        self.attempted_sciences: set[str] = set()
         self.scan_idx = 0
+
+    def maybe_purchase_science(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        """Spend earned General Promotion points on practical Rank 1-5 sciences (earned mode only)."""
+        if self.promotion_mode != "earned":
+            return None
+        sci_pts = int(ctx.get("science_points", 0))
+        if sci_pts < 1:
+            return None
+        frame = int(ctx["frame"])
+        if frame < 90 or (frame - self.last_science_frame) < 240:
+            return None
+        rank_level = int(ctx.get("rank_level", 1))
+        for min_rank, sci_name in self.g.get("earnedSciences", []):
+            if sci_name in self.attempted_sciences:
+                continue
+            if int(min_rank) > rank_level:
+                continue
+            self.attempted_sciences.add(sci_name)
+            self.last_science_frame = frame
+            ctx["note"](f"purchase_science {sci_name}")
+            return {
+                "type": "upgrade",
+                "science": sci_name,
+                "softFailIfUnavailable": True,
+            }
+        return None
 
     def maybe_build_airfield(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
         if self.faction not in ("usa", "china"):

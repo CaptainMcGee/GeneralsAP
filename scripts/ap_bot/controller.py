@@ -27,6 +27,7 @@ class MacroBotV2Controller:
         map_key: str,
         kit: dict[str, Any],
         upgrade_mode: str = "legacy",
+        promotion_mode: str = "earned",
     ):
         self.g = merge_general_config(gen_prof)
         self.m = map_prof
@@ -36,6 +37,7 @@ class MacroBotV2Controller:
         self.mode = str(kit["mode"])
         self.horizon = int(kit["horizon"])
         self.upgrade_mode = upgrade_mode
+        self.promotion_mode = promotion_mode
 
         self.seq = 0
         self.initial_cash_observed: int | None = None
@@ -44,7 +46,9 @@ class MacroBotV2Controller:
         self.economy = EconomyManager(self.g, self.m, self.groups, self.mode, upgrade_mode)
         self.defense = DefenseManager(self.g, self.m, self.groups, self.mode)
         self.army = ArmyManager(self.g, self.m, self.groups, self.mode, upgrade_mode)
-        self.air_powers = AirAndPowersManager(self.g, self.m, map_key, self.groups, self.mode)
+        self.air_powers = AirAndPowersManager(
+            self.g, self.m, map_key, self.groups, self.mode, promotion_mode=promotion_mode
+        )
         self.tactics = TacticsManager(self.g, self.m, map_key, self.groups, self.mode)
 
         self.log: list[dict[str, Any]] = []
@@ -59,6 +63,7 @@ class MacroBotV2Controller:
             "superweaponOrPowerOrders": 0,
             "scoutScanOrders": 0,
             "patrolOrders": 0,
+            "sciencesPurchased": 0,
             "initialCashObserved": None,
         }
 
@@ -76,6 +81,8 @@ class MacroBotV2Controller:
             self.stats["scoutScanOrders"] += 1
         elif msg.startswith("mid_map_patrol "):
             self.stats["patrolOrders"] += 1
+        elif msg.startswith("purchase_science "):
+            self.stats["sciencesPurchased"] += 1
 
     def next_command(self, status: dict[str, Any] | None) -> dict[str, Any]:
         self.seq += 1
@@ -196,7 +203,10 @@ class MacroBotV2Controller:
             "initial_cash": self.initial_cash_observed if self.initial_cash_observed is not None else cash,
             "supply_income": int(status.get("supplyIncomeTotal", 0)),
             "cc_cnt": cc_cnt,
+            "cc_hp_pct": float(status.get("commandCenterHpPct", 100.0)),
             "prod_cnt": prod_cnt,
+            "science_points": int(status.get("sciencePurchasePoints", 0)),
+            "rank_level": int(status.get("rankLevel", 1)),
             "builder_cnt": builder_cnt,
             "idle_builders": int(status.get("idleBuilderCount", builder_cnt)),
             "harvester_cnt": int(status.get("harvesterCount", 0)),
@@ -236,6 +246,7 @@ class MacroBotV2Controller:
             ("DEFENSE", "defense.build_defense", self.defense.maybe_build_defense),
             ("AIR", "air_powers.build_airfield", self.air_powers.maybe_build_airfield),
             ("TECH", "army.upgrade", self.army.maybe_upgrade),
+            ("PROMO", "air_powers.purchase_science", self.air_powers.maybe_purchase_science),
             ("POWER", "air_powers.fire_offensive_power", self.air_powers.maybe_fire_offensive_power),
             ("SCOUT", "air_powers.scout_scan", self.air_powers.maybe_scout_scan),
             ("ARMY", "army.produce_ground", self.army.maybe_produce_ground),
