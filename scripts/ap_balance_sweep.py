@@ -94,7 +94,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "factory": "AirF_AmericaWarFactory",
         "factoryCost": 2000,
         "airfield": "AirF_AmericaAirfield",
-        "airfieldCost": 1000,
+        "airfieldCost": 800,
         "strategy": "AirF_AmericaStrategyCenter",
         "strategyCost": 2500,
         "altMoney": "AirF_AmericaSupplyDropZone",
@@ -111,11 +111,12 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "rocket": "AirF_AmericaInfantryMissileDefender",
         "rocketCost": 300,
         "mobileAA": "AirF_AmericaTankAvenger",
-        "mobileAACost": 1500,
+        "mobileAACost": 2000,
+        "mobileAAReqStrat": True,
         "frontline": "AirF_AmericaVehicleHumvee",
-        "frontlineCost": 700,
+        "frontlineCost": 800,
         "siege": "AirF_AmericaVehicleTomahawk",
-        "siegeCost": 1200,
+        "siegeCost": 1300,
         "heli": "AirF_AmericaVehicleComanche",
         "heliCost": 1200,
         "transport": "AirF_AmericaVehicleChinook",
@@ -127,8 +128,8 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         ],
         "promotions": [],
         "upgrades": [
-            ("Upgrade_AmericaTOWMissile", 1200, "Upgrade_Vehicles"),
-            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles"),
+            ("Upgrade_AmericaTOWMissile", 800, "Upgrade_Vehicles", "fac"),
+            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles", "strat"),
         ],
     },
     "laser": {
@@ -140,7 +141,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "builder": "Lazr_AmericaVehicleDozer",
         "builderCost": 1000,
         "power": "Lazr_AmericaPowerPlant",
-        "powerCost": 800,
+        "powerCost": 700,
         "rax": "Lazr_AmericaBarracks",
         "raxCost": 600,
         "supply": "Lazr_AmericaSupplyCenter",
@@ -181,8 +182,8 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         ],
         "promotions": [],
         "upgrades": [
-            ("Upgrade_AmericaTOWMissile", 1200, "Upgrade_Vehicles"),
-            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles"),
+            ("Upgrade_AmericaTOWMissile", 800, "Upgrade_Vehicles", "fac"),
+            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles", "strat"),
         ],
     },
     "superweapon": {
@@ -194,7 +195,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "builder": "SupW_AmericaVehicleDozer",
         "builderCost": 1000,
         "power": "SupW_AmericaPowerPlant",
-        "powerCost": 800,
+        "powerCost": 900,
         "rax": "SupW_AmericaBarracks",
         "raxCost": 600,
         "supply": "SupW_AmericaSupplyCenter",
@@ -208,7 +209,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "altMoney": "SupW_AmericaSupplyDropZone",
         "altMoneyCost": 2500,
         "defAA": "SupW_AmericaPatriotBattery",
-        "defAACost": 1000,
+        "defAACost": 900,
         "defSec": "SupW_AmericaFireBase",
         "defSecCost": 1000,
         "superweapon": "SupW_AmericaParticleCannonUplink",
@@ -221,9 +222,9 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "mobileAA": "SupW_AmericaTankAvenger",
         "mobileAACost": 2000,
         "frontline": "SupW_AmericaVehicleHumvee",  # No Crusader/Paladin
-        "frontlineCost": 700,
+        "frontlineCost": 850,
         "siege": "SupW_AmericaVehicleTomahawk",
-        "siegeCost": 1200,
+        "siegeCost": 1400,
         "heli": "SupW_AmericaVehicleComanche",
         "heliCost": 1800,
         "transport": "SupW_AmericaVehicleChinook",
@@ -235,8 +236,8 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         ],
         "promotions": [],
         "upgrades": [
-            ("Upgrade_AmericaTOWMissile", 1200, "Upgrade_Vehicles"),
-            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles"),
+            ("Upgrade_AmericaTOWMissile", 800, "Upgrade_Vehicles", "fac"),
+            ("Upgrade_AmericaCompositeArmor", 2000, "Upgrade_Vehicles", "strat"),
         ],
     },
     "tank": {
@@ -248,11 +249,11 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "builder": "Tank_ChinaVehicleDozer",
         "builderCost": 1000,
         "power": "Tank_ChinaPowerPlant",
-        "powerCost": 600,
+        "powerCost": 1000,
         "rax": "Tank_ChinaBarracks",
         "raxCost": 500,
         "supply": "Tank_ChinaSupplyCenter",
-        "supplyCost": 2000,
+        "supplyCost": 1500,
         "factory": "Tank_ChinaWarFactory",
         "factoryCost": 2000,
         "airfield": "Tank_ChinaAirfield",
@@ -266,20 +267,20 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "defSec": "Tank_ChinaBunker",
         "defSecCost": 400,
         "superweapon": "Tank_ChinaNuclearMissileLauncher",
-        "superweaponCost": 6000,
+        "superweaponCost": 5000,
         "superweaponPower": "SuperweaponNeutronMissile",
         "rifle": "Tank_ChinaInfantryRedguard",
-        "rifleCost": 150,
+        "rifleCost": 375,
         "rocket": "Tank_ChinaInfantryTankHunter",
-        "rocketCost": 300,
+        "rocketCost": 375,
         "mobileAA": "Tank_ChinaTankGattling",
         "mobileAACost": 700,
         "frontline": "Tank_ChinaTankBattleMaster",
         "frontlineCost": 700,
         "siege": "Tank_ChinaTankEmperor",  # Tank uses Emperor (no Overlord/Inferno/Nuke Cannon)
-        "siegeCost": 1800,
+        "siegeCost": 1900,
         "heli": "Tank_ChinaVehicleHelix",
-        "heliCost": 1500,
+        "heliCost": 2000,
         "transport": "Tank_ChinaVehicleHelix",
         "hero": "Tank_ChinaInfantryBlackLotus",
         "garrisonUnit": "Tank_ChinaInfantryRedguard",
@@ -289,8 +290,8 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         ],
         "promotions": [],
         "upgrades": [
-            ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles"),
-            ("Upgrade_ChinaUraniumShells", 2500, "Upgrade_Vehicles"),
+            ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles", "fac"),
+            ("Upgrade_ChinaUraniumShells", 2500, "Upgrade_Vehicles", "sw"),
         ],
     },
     "infantry": {
@@ -302,11 +303,11 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "builder": "Infa_ChinaVehicleDozer",
         "builderCost": 1000,
         "power": "Infa_ChinaPowerPlant",
-        "powerCost": 600,
+        "powerCost": 1000,
         "rax": "Infa_ChinaBarracks",
         "raxCost": 500,
         "supply": "Infa_ChinaSupplyCenter",
-        "supplyCost": 2000,
+        "supplyCost": 1500,
         "factory": "Infa_ChinaWarFactory",
         "factoryCost": 2000,
         "airfield": "Infa_ChinaAirfield",
@@ -318,7 +319,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "defAA": "Infa_ChinaGattlingCannon",
         "defAACost": 1200,
         "defSec": "Infa_ChinaBunker",
-        "defSecCost": 400,
+        "defSecCost": 700,
         "superweapon": "Infa_ChinaNuclearMissileLauncher",
         "superweaponCost": 5000,
         "superweaponPower": "SuperweaponNeutronMissile",
@@ -327,22 +328,23 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "rocket": "Infa_ChinaInfantryTankHunter",
         "rocketCost": 300,
         "mobileAA": "Infa_ChinaVehicleListeningOutpost",  # No Gattling Tank/BattleMaster/Overlord
-        "mobileAACost": 1200,
+        "mobileAACost": 1000,
         "frontline": "Infa_ChinaVehicleTroopCrawler",
-        "frontlineCost": 1400,
+        "frontlineCost": 2400,
         "siege": "Infa_ChinaVehicleInfernoCannon",
-        "siegeCost": 900,
+        "siegeCost": 1100,
         "heli": "Infa_ChinaVehicleHelix",
         "heliCost": 1500,
         "transport": "Infa_ChinaVehicleHelix",
         "hero": "Infa_ChinaInfantryBlackLotus",
         "garrisonUnit": "Infa_ChinaInfantryMiniGunner",
         "probeStrike": [
-            ("Infa_ChinaInfantryTankHunter", 8, []),
+            ("Infa_ChinaInfantryTankHunter", 5, []),
+            ("Infa_ChinaVehicleListeningOutpost", 1, []),
         ],
         "promotions": [],
         "upgrades": [
-            ("Upgrade_ChinaBlackNapalm", 2000, "Upgrade_Vehicles"),
+            ("Upgrade_ChinaBlackNapalm", 2000, "Upgrade_Vehicles", "fac"),
         ],
     },
     "nuke": {
@@ -354,11 +356,11 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "builder": "Nuke_ChinaVehicleDozer",
         "builderCost": 1000,
         "power": "Nuke_ChinaPowerPlant",
-        "powerCost": 600,
+        "powerCost": 1200,
         "rax": "Nuke_ChinaBarracks",
         "raxCost": 500,
         "supply": "Nuke_ChinaSupplyCenter",
-        "supplyCost": 2000,
+        "supplyCost": 1500,
         "factory": "Nuke_ChinaWarFactory",
         "factoryCost": 2000,
         "airfield": "Nuke_ChinaAirfield",
@@ -375,9 +377,9 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "superweaponCost": 4500,
         "superweaponPower": "SuperweaponNeutronMissile",
         "rifle": "Nuke_ChinaInfantryRedguard",
-        "rifleCost": 175,
+        "rifleCost": 350,
         "rocket": "Nuke_ChinaInfantryTankHunter",
-        "rocketCost": 300,
+        "rocketCost": 350,
         "mobileAA": "Nuke_ChinaTankGattling",
         "mobileAACost": 800,
         "frontline": "Nuke_ChinaTankBattleMaster",
@@ -395,8 +397,8 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         ],
         "promotions": [],
         "upgrades": [
-            ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles"),
-            ("Upgrade_ChinaUraniumShells", 2500, "Upgrade_Vehicles"),
+            ("Upgrade_ChinaChainGuns", 1500, "Upgrade_Vehicles", "fac"),
+            ("Upgrade_ChinaUraniumShells", 2500, "Upgrade_Vehicles", "sw"),
         ],
     },
     "toxin": {
@@ -414,7 +416,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "supply": "Chem_GLASupplyStash",
         "supplyCost": 1500,
         "factory": "Chem_GLAArmsDealer",
-        "factoryCost": 2000,
+        "factoryCost": 2500,
         "airfield": "",
         "airfieldCost": 0,
         "strategy": "Chem_GLAPalace",
@@ -429,17 +431,17 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "superweaponCost": 5000,
         "superweaponPower": "SuperweaponScudStorm",
         "rifle": "Chem_GLAInfantryRebel",
-        "rifleCost": 150,
+        "rifleCost": 200,
         "rocket": "Chem_GLAInfantryTunnelDefender",
         "rocketCost": 300,
         "mobileAA": "Chem_GLAVehicleQuadCannon",
         "mobileAACost": 750,
         "frontline": "Chem_GLATankScorpion",
-        "frontlineCost": 600,
+        "frontlineCost": 650,
         "siege": "Chem_GLAVehicleRocketBuggy",
-        "siegeCost": 900,
+        "siegeCost": 1100,
         "radar": "Chem_GLAVehicleRadarVan",
-        "radarCost": 500,
+        "radarCost": 550,
         "transport": "GLASneakAttackTunnelNetwork",
         "hero": "Chem_GLAInfantryJarmenKell",
         "garrisonUnit": "Chem_GLAInfantryTunnelDefender",
@@ -449,10 +451,10 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         ],
         "promotions": ["toxin:SCIENCE_SneakAttack"],
         "upgrades": [
-            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles"),
-            ("Upgrade_GLAAPRockets", 1000, "Upgrade_Vehicles"),
-            ("Upgrade_GLAAPBullets", 1000, "Upgrade_Vehicles"),
-            ("Upgrade_GLAJunkRepair", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAAPRockets", 2000, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAAPBullets", 2000, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAJunkRepair", 2000, "Upgrade_Vehicles", "alt"),
         ],
     },
     "demolition": {
@@ -470,7 +472,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "supply": "Demo_GLASupplyStash",
         "supplyCost": 1500,
         "factory": "Demo_GLAArmsDealer",
-        "factoryCost": 2000,
+        "factoryCost": 2500,
         "airfield": "",
         "airfieldCost": 0,
         "strategy": "Demo_GLAPalace",
@@ -489,11 +491,11 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "rocket": "Demo_GLAInfantryTunnelDefender",
         "rocketCost": 300,
         "mobileAA": "Demo_GLAVehicleQuadCannon",
-        "mobileAACost": 700,
+        "mobileAACost": 750,
         "frontline": "Demo_GLATankScorpion",
-        "frontlineCost": 600,
+        "frontlineCost": 650,
         "siege": "Demo_GLAVehicleRocketBuggy",
-        "siegeCost": 900,
+        "siegeCost": 1000,
         "radar": "Demo_GLAVehicleRadarVan",
         "radarCost": 500,
         "transport": "GLASneakAttackTunnelNetwork",
@@ -505,10 +507,10 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         ],
         "promotions": ["demolition:SCIENCE_SneakAttack"],
         "upgrades": [
-            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles"),
-            ("Upgrade_GLAAPRockets", 1000, "Upgrade_Vehicles"),
-            ("Upgrade_GLAAPBullets", 1000, "Upgrade_Vehicles"),
-            ("Upgrade_GLAJunkRepair", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAAPRockets", 2000, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAAPBullets", 2000, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAJunkRepair", 2000, "Upgrade_Vehicles", "alt"),
         ],
     },
     "stealth": {
@@ -526,7 +528,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "supply": "Slth_GLASupplyStash",
         "supplyCost": 1500,
         "factory": "Slth_GLAArmsDealer",
-        "factoryCost": 2000,
+        "factoryCost": 2500,
         "airfield": "",
         "airfieldCost": 0,
         "strategy": "Slth_GLAPalace",
@@ -541,7 +543,7 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "superweaponCost": 5000,
         "superweaponPower": "SuperweaponScudStorm",
         "rifle": "Slth_GLAInfantryRebel",
-        "rifleCost": 150,
+        "rifleCost": 200,
         "rocket": "Slth_GLAInfantryTunnelDefender",
         "rocketCost": 300,
         "mobileAA": "Slth_GLAVehicleQuadCannon",
@@ -562,11 +564,10 @@ GENERAL_PROFILES: dict[str, dict[str, Any]] = {
         "promotions": ["stealth:SCIENCE_SneakAttack", "stealth:Slth_SCIENCE_GPSScrambler"],
         "gpsPower": "Slth_SuperweaponGPSScrambler",
         "upgrades": [
-            ("Upgrade_GLACamouflage", 1500, "Upgrade_GLACamouflage"),
-            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles"),
-            ("Upgrade_GLAAPRockets", 1000, "Upgrade_Vehicles"),
-            ("Upgrade_GLAAPBullets", 1000, "Upgrade_Vehicles"),
-            ("Upgrade_GLAJunkRepair", 1000, "Upgrade_Vehicles"),
+            ("Upgrade_GLABuggyAmmo", 1200, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAAPRockets", 2000, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAAPBullets", 2000, "Upgrade_Vehicles", "alt"),
+            ("Upgrade_GLAJunkRepair", 2000, "Upgrade_Vehicles", "alt"),
         ],
     },
 }
@@ -601,6 +602,7 @@ MAP_PROFILES: dict[str, dict[str, Any]] = {
         "enemyCenter": (2031.0, 2390.0),
         "waterBarrier": True,
         "breachDropPos": (1175.0, 1425.0),
+        "glaBreachDropPos": (960.0, 1520.0),
         "openingStrikeDockHazard": True,
     },
     "tank": {
@@ -710,10 +712,13 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
 def _read_status(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    for attempt in range(5):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (PermissionError, OSError, json.JSONDecodeError):
+            if attempt < 4:
+                time.sleep(0.005)
+    return None
 
 
 def _map_clusters_v3(map_key: str, profile_obj: dict[str, Any]) -> list[dict[str, Any]]:
@@ -779,6 +784,7 @@ def build_bridge_payloads(
     unlocked_groups: list[str],
     promotion_mode: str = "earned",
     grant_promotions: list[str] | None = None,
+    starting_cash_bonus: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     gen_id = int(gen_prof["id"])
     if promotion_mode == "shuffled_optional":
@@ -844,7 +850,7 @@ def build_bridge_payloads(
         "capturedBuildingState": [],
         "supplyPileState": [],
         "sessionOptions": {
-            "startingCashBonus": 0,
+            "startingCashBonus": int(starting_cash_bonus),
             "productionMultiplier": 1.0,
             "disableZoomLimit": False,
             "starterGenerals": list(starters),
@@ -873,6 +879,8 @@ def _kit_defs(gen_prof: dict[str, Any], horizon_override: int | None = None) -> 
     if faction == "usa":
         base_hold += ["Shared_MiscVehicles", "Shared_Tanks"]
     elif faction == "china":
+        base_hold += ["Shared_Tanks"]
+    elif faction == "gla":
         base_hold += ["Shared_Tanks"]
 
     win_groups = list(dict.fromkeys(base_hold + [
@@ -1057,6 +1065,10 @@ class FactionMacroController:
         army_cnt = int(status.get("armyCount", 0))
         wave_u = int((status.get("enemyWavePressureNearBase") or {}).get("unitCount", 0))
         counters = status.get("counters") or {}
+        all_structs = status.get("localStructures") or {}
+        done_structs = status.get("localCompletedStructures") or {}
+        army_tmpls = status.get("localArmyTemplates") or {}
+        builder_cnt = int(status.get("builderCount", 1 if cc_cnt > 0 else 0))
 
         if counters.get("victory") or counters.get("defeat"):
             self._note(frame, f"mission_ended victory={counters.get('victory')} defeat={counters.get('defeat')}")
@@ -1070,6 +1082,24 @@ class FactionMacroController:
 
         actions: list[dict[str, Any]] = []
         step_frames = 300
+        g = self.g
+        m = self.m
+
+        # Reconcile tracked building counts downward when structures are destroyed mid-game.
+        for bk in ("power", "supply", "rax", "fac", "air", "strat", "alt", "sw", "defAA", "defSec"):
+            tmpl = g.get("factory" if bk == "fac" else ("airfield" if bk == "air" else ("strategy" if bk == "strat" else ("altMoney" if bk == "alt" else ("superweapon" if bk == "sw" else bk)))))
+            if not tmpl:
+                continue
+            if all_structs and self.built.get(bk, 0) > 0 and frame > (self.built_frame.get(bk, -9999) + 60):
+                live_cnt = int(all_structs.get(tmpl, 0))
+                if live_cnt < self.built.get(bk, 0):
+                    self._note(frame, f"struct_lost {bk} ({tmpl}) {self.built[bk]}->{live_cnt}")
+                    self.built[bk] = live_cnt
+                    if live_cnt == 0:
+                        self.built_frame.pop(bk, None)
+                        self.done_buildings.discard(bk)
+                        if bk == "supply":
+                            self.last_stash_attempt_frame = -9999
 
         # Detect scripted opening dock strike on GC_SuperWeaponsGeneral
         if self.m.get("openingStrikeDockHazard") and self.built.get("supply", 0) > 0 and prod_cnt < self.last_prod_count and 700 <= frame <= 1100:
@@ -1098,9 +1128,14 @@ class FactionMacroController:
         if self.mode == "baseline" and wave_u >= 3 and self.built.get("defAA", 0) == 0:
             can_build_struct = False
 
-        # Per-building elapsed completion timers (avoids prod_hp averaging trap and premature queue)
-        # Also require productionBuildingCount >= expected count recorded when the building was placed.
-        def _bld_ready(bk: str, min_frames: int) -> bool:
+        # Prefer exact engine completion counts from localCompletedStructures when available.
+        has_struct_tel = ("localCompletedStructures" in status)
+
+        def _bld_ready(bk: str, tmpl: str, min_frames: int) -> bool:
+            if not tmpl:
+                return False
+            if has_struct_tel:
+                return int(done_structs.get(tmpl, 0)) >= 1
             if bk not in self.built_frame or (frame - self.built_frame[bk]) < min_frames:
                 return False
             if prod_cnt < self.built_expected_prod.get(bk, 1):
@@ -1109,18 +1144,25 @@ class FactionMacroController:
                 return prod_hp >= 95.0 or (frame - self.built_frame[bk]) >= (min_frames + 900)
             return True
 
-        supply_done = _bld_ready("supply", 1100)
-        rax_done = _bld_ready("rax", 1200)
-        fac_done = _bld_ready("fac", 1800)
-        strat_done = _bld_ready("strat", 2700)
-        alt_done = _bld_ready("alt", 1800)
-        for bk, done in (("supply", supply_done), ("rax", rax_done), ("fac", fac_done), ("strat", strat_done), ("alt", alt_done)):
+        power_done = (not g["power"]) or _bld_ready("power", g["power"], 600)
+        supply_done = _bld_ready("supply", g["supply"], 1100)
+        rax_done = _bld_ready("rax", g["rax"], 1200)
+        fac_done = _bld_ready("fac", g["factory"], 1800)
+        air_done = bool(g.get("airfield")) and _bld_ready("air", g["airfield"], 1200)
+        strat_done = _bld_ready("strat", g["strategy"], 2700)
+        alt_done = _bld_ready("alt", g["altMoney"], 1800)
+        sw_done = _bld_ready("sw", g["superweapon"], 2700)
+        for bk, done in (("power", power_done), ("supply", supply_done), ("rax", rax_done), ("fac", fac_done), ("air", air_done), ("strat", strat_done), ("alt", alt_done), ("sw", sw_done)):
             if done:
                 self.done_buildings.add(bk)
+            elif has_struct_tel:
+                self.done_buildings.discard(bk)
 
         def bld_struct(key: str, template: str, pos: dict[str, Any], cost: int, tag: str = "") -> bool:
             nonlocal cash, can_build_struct
-            if not template or not can_build_struct or cash < cost:
+            if not template or not can_build_struct or builder_cnt <= 0 or cash < cost:
+                return False
+            if pos.get("anchor") == "local_cc" and cc_cnt <= 0:
                 return False
             act: dict[str, Any] = {
                 "type": "build",
@@ -1157,8 +1199,6 @@ class FactionMacroController:
                 self._note(frame, f"train {made}x {template}")
             return made
 
-        g = self.g
-        m = self.m
         pdx, pdy = m["primaryDock"]
         sdx, sdy = m["secondaryDock"]
         dock_hazard = bool(m.get("openingStrikeDockHazard"))
@@ -1170,35 +1210,41 @@ class FactionMacroController:
             self.queued_builders += made
             if made:
                 self.last_cc_unit_frame = frame
+        elif builder_cnt == 0 and cc_cnt > 0 and cash >= g["builderCost"] and (frame - self.last_cc_unit_frame >= 300):
+            made = bld_unit(g["builder"], g["builderCost"], count=1)
+            if made:
+                self.queued_builders += made
+                self.last_cc_unit_frame = frame
 
         if self.faction in ("usa", "china"):
-            # USA/China: Power Plant -> Supply Center (once dock hazard clears) -> Barracks -> DefAA -> War Factory
+            # USA/China: Power Plant -> Supply Center (gated on completed Power Plant) -> Barracks -> DefAA -> War Factory
             if self.built.get("power", 0) == 0:
                 bld_struct("power", g["power"], _cc_offset(m, -80, -160), g["powerCost"], tag="pp_1")
-            elif self.built.get("supply", 0) == 0 and (not dock_hazard or frame >= 900) and (frame - self.last_stash_attempt_frame >= 300):
+            elif self.built.get("supply", 0) == 0 and power_done and (not dock_hazard or frame >= 900) and (frame - self.last_stash_attempt_frame >= 300):
                 if bld_struct("supply", g["supply"], {"x": pdx, "y": pdy}, g["supplyCost"], tag="supply_main"):
                     self.last_stash_attempt_frame = frame
-            elif self.built.get("rax", 0) == 0:
+            elif self.built.get("rax", 0) == 0 and power_done:
                 bld_struct("rax", g["rax"], _cc_offset(m, -20, 200), g["raxCost"], tag="rax_1")
             elif self.built.get("power", 0) == 1 and (self.built.get("fac", 0) >= 1 or self.built.get("defAA", 0) >= 1):
                 bld_struct("power", g["power"], _cc_offset(m, -140, -240), g["powerCost"], tag="pp_2")
         else:
-            # GLA: Barracks first on dock-hazard maps, Supply Stash after f>=900
+            # GLA: Barracks first on dock-hazard maps (placed behind CC out of opening strike zone), Supply Stash after f>=900
+            rax_offset = _cc_offset(m, -40, -180) if dock_hazard else _cc_offset(m, 140, 80)
             if self.mode == "baseline":
                 if self.built.get("supply", 0) == 0 and (frame - self.last_stash_attempt_frame >= 300):
                     if bld_struct("supply", g["supply"], {"x": pdx, "y": pdy}, g["supplyCost"], tag="supply_main"):
                         self.last_stash_attempt_frame = frame
                 elif self.built.get("rax", 0) == 0 and frame >= 900:
-                    bld_struct("rax", g["rax"], _cc_offset(m, 140, 80), g["raxCost"], tag="rax_1")
+                    bld_struct("rax", g["rax"], rax_offset, g["raxCost"], tag="rax_1")
             else:
                 if self.built.get("rax", 0) == 0:
-                    bld_struct("rax", g["rax"], _cc_offset(m, 140, 80), g["raxCost"], tag="rax_1")
+                    bld_struct("rax", g["rax"], rax_offset, g["raxCost"], tag="rax_1")
                 elif self.built.get("supply", 0) == 0 and (not dock_hazard or frame >= 900) and (frame - self.last_stash_attempt_frame >= 300):
                     if bld_struct("supply", g["supply"], {"x": pdx, "y": pdy}, g["supplyCost"], tag="supply_main"):
                         self.last_stash_attempt_frame = frame
 
         # Extra workers for GLA
-        if self.faction == "gla" and self.built.get("supply", 0) >= 1 and self.queued_builders < 5 and frame >= 1500 and prod_cnt >= 1 and wave_u == 0 and (frame - self.last_cc_unit_frame >= 600):
+        if self.faction == "gla" and supply_done and self.queued_builders < 5 and frame >= 1500 and prod_cnt >= 1 and wave_u == 0 and (frame - self.last_cc_unit_frame >= 600):
             made = bld_unit(g["builder"], g["builderCost"], count=min(2, 5 - self.queued_builders))
             if made:
                 self.queued_builders += made
@@ -1220,10 +1266,20 @@ class FactionMacroController:
                 fwd, rgt = aa_offsets[self.built.get("defAA", 0)]
                 bld_struct("defAA", g["defAA"], _cc_offset(m, fwd, rgt), g["defAACost"], tag=f"def_aa_{self.built.get('defAA', 0) + 1}")
 
-        # --- Phase 3: Factory, Tech, Alt Money, Expansion, Superweapon ---
+        # --- Phase 3: Factory, Airfield (if siege==heli), Tech, Alt Money, Expansion, Superweapon ---
         if "Shared_WarFactoriesArmsDealers" in self.groups and supply_done:
             if self.built.get("fac", 0) == 0:
                 bld_struct("fac", g["factory"], _cc_offset(m, -20, 220), g["factoryCost"], tag="fac_1")
+
+        if (
+            "Shared_AirFields" in self.groups
+            and supply_done
+            and g.get("airfield")
+            and g.get("siege") == g.get("heli")
+            and int(all_structs.get(g["airfield"], 0)) == 0
+            and self.built.get("air", 0) == 0
+        ):
+            bld_struct("air", g["airfield"], _cc_offset(m, -100, 220), g["airfieldCost"], tag="air_1")
 
         # China Propaganda Center is unlocked by Shared_BaseDefenses; USA Strategy Center & GLA Palace by Shared_StrategyBuildings
         strat_req = "Shared_BaseDefenses" if self.faction == "china" else "Shared_StrategyBuildings"
@@ -1234,18 +1290,30 @@ class FactionMacroController:
             bld_struct("alt", g["altMoney"], _cc_offset(m, -220, 60), g["altMoneyCost"], tag="alt_1")
 
         if self.mode in ("hold_combined", "hold_tech", "win_no_sw", "win_full", "win_sw"):
-            if self.built.get("supply", 0) == 1 and frame >= 4500 and cash >= g["supplyCost"] + 1000:
+            if (
+                self.built.get("supply", 0) == 1
+                and power_done
+                and frame >= 4500
+                and cash >= g["supplyCost"] + 1000
+                and math.hypot(sdx - m["pStart"][0], sdy - m["pStart"][1]) <= 1050.0
+            ):
                 bld_struct("supply", g["supply"], {"x": sdx, "y": sdy}, g["supplyCost"], tag="supply_2")
 
         if "Shared_Superweapons" in self.groups and strat_done and self.built.get("sw", 0) == 0 and cash >= g["superweaponCost"]:
             bld_struct("sw", g["superweapon"], _cc_offset(m, -260, -100), g["superweaponCost"], tag="sw_1")
 
-        # --- Phase 4: Upgrades ---
-        if not self.sw_loss_hit and strat_done and prod_hp >= 85.0:
-            for upg, cost, req_grp in g.get("upgrades", []):
+        # --- Phase 4: Upgrades (skip in free-v3 / shuffled_optional where AP manages upgrades) ---
+        if self.kit.get("promotionMode") != "shuffled_optional" and not self.sw_loss_hit and strat_done and prod_hp >= 85.0:
+            prod_ready_map = {
+                "fac": fac_done,
+                "strat": strat_done,
+                "alt": alt_done and "Shared_AltMoneyBuildings" in self.groups,
+                "sw": sw_done and "Shared_Superweapons" in self.groups,
+            }
+            for upg, cost, req_grp, prod_key in g.get("upgrades", []):
                 if upg in self.did_upgrades:
                     continue
-                if req_grp in self.groups or (req_grp == "Upgrade_GLACamouflage" and "Shared_StrategyBuildings" in self.groups):
+                if req_grp in self.groups and prod_ready_map.get(prod_key, False):
                     if cash >= cost:
                         actions.append({"type": "upgrade", "upgrade": upg})
                         self.did_upgrades.add(upg)
@@ -1253,7 +1321,7 @@ class FactionMacroController:
                         self._note(frame, f"upgrade {upg}")
                         break
 
-        # --- Phase 5: Army Production (per-producer cooldown) ---
+        # --- Phase 5: Army Production (per-producer cooldown + exact prerequisite checks) ---
         safe_prod = not self.sw_loss_hit
         rax_ready = safe_prod and rax_done and (frame - self.last_rax_unit_frame >= 450)
         fac_ready = safe_prod and fac_done and (frame - self.last_fac_unit_frame >= 600)
@@ -1262,8 +1330,12 @@ class FactionMacroController:
             made = 0
             if self.mode in ("baseline", "def_only"):
                 made = bld_unit(g["rifle"], g["rifleCost"], count=1)
+                if made:
+                    self.built["rifle"] = self.built.get("rifle", 0) + 1
             elif self.mode == "def_rpg" and "Shared_RocketInfantry" in self.groups:
                 made = bld_unit(g["rocket"], g["rocketCost"], count=1)
+                if made:
+                    self.built["rocket"] = self.built.get("rocket", 0) + 1
             elif "Shared_RocketInfantry" in self.groups and self.built.get("rocket", 0) < 4:
                 made = bld_unit(g["rocket"], g["rocketCost"], count=1)
                 if made:
@@ -1277,7 +1349,14 @@ class FactionMacroController:
 
         if fac_ready and army_cnt < 20:
             made = 0
-            if self.built.get("mobileAA", 0) < 3 and (
+            mobile_aa_ok = (not g.get("mobileAAReqStrat") or strat_done)
+            frontline_is_tank = "Tank" in g["frontline"]
+            frontline_ok = ("Shared_Tanks" in self.groups) if frontline_is_tank else ("Shared_InfantryVehicles" in self.groups)
+            siege_is_heli = (g.get("siege") == g.get("heli"))
+            siege_ok = air_done if (siege_is_heli and "Shared_ComanchesHelixes" in self.groups) else (
+                (not siege_is_heli) and strat_done and "Shared_Artillery" in self.groups
+            )
+            if mobile_aa_ok and self.built.get("mobileAA", 0) < 3 and (
                 "Shared_MachineGunVehicles" in self.groups
                 or "Shared_MiscVehicles" in self.groups
                 or "Shared_InfantryVehicles" in self.groups
@@ -1285,39 +1364,43 @@ class FactionMacroController:
                 made = bld_unit(g["mobileAA"], g["mobileAACost"], count=1)
                 if made:
                     self.built["mobileAA"] = self.built.get("mobileAA", 0) + 1
-            elif strat_done and "Shared_Artillery" in self.groups and self.built.get("siege", 0) < 3:
+            elif siege_ok and self.built.get("siege", 0) < 3:
                 made = bld_unit(g["siege"], g["siegeCost"], count=1)
                 if made:
                     self.built["siege"] = self.built.get("siege", 0) + 1
-            elif ("Shared_Tanks" in self.groups or "Shared_InfantryVehicles" in self.groups) and self.built.get("frontline", 0) < 4:
+            elif frontline_ok and self.built.get("frontline", 0) < 4:
                 made = bld_unit(g["frontline"], g["frontlineCost"], count=1)
                 if made:
                     self.built["frontline"] = self.built.get("frontline", 0) + 1
             if made:
                 self.last_fac_unit_frame = frame
 
-        # --- Phase 6: Opportunistic Check Clearing (on-island Easy/Medium) ---
+        # --- Phase 6: Opportunistic Check Clearing (on-island Easy/Medium, alive-only selector) ---
         c00_alive = self._count_alive_checks(status, "easy")
         c01_alive = self._count_alive_checks(status, "medium")
 
         if c00_alive > 0 and wave_u == 0 and self.sent_c00_tries < 2 and (frame - self.sent_c00_frame >= 1800) and frame >= 2700:
             atk = None
-            if self.built.get("mobileAA", 0) >= 2:
-                atk = g["mobileAA"]
-            elif self.built.get("frontline", 0) >= 2:
-                atk = g["frontline"]
-            elif army_cnt >= 6:
-                atk = g["rifle"]
+            for role, min_cnt in (("mobileAA", 2), ("frontline", 2), ("rocket", 4), ("rifle", 4)):
+                tmpl = g.get(role)
+                if tmpl and int(army_tmpls.get(tmpl, 0)) >= min_cnt:
+                    atk = tmpl
+                    break
             if atk:
-                actions.append({"type": "command", "verb": "attack_move", "template": atk, "pos": self.c00_pos})
+                actions.append({"type": "command", "verb": "attack_move", "template": atk, "pos": self.c00_pos, "allowEmptySelector": True})
                 self.sent_c00_frame = frame
                 self.sent_c00_tries += 1
                 self._note(frame, f"attack_move c00 with {atk} (try {self.sent_c00_tries})")
 
         if self.c01_pos and c00_alive == 0 and c01_alive > 0 and wave_u == 0 and self.sent_c01_tries < 2 and (frame - self.sent_c01_frame >= 2100) and frame >= 4500:
-            atk = g["siege"] if self.built.get("siege", 0) >= 2 else (g["mobileAA"] if self.built.get("mobileAA", 0) >= 2 else None)
+            atk = None
+            for role, min_cnt in (("siege", 2), ("mobileAA", 2), ("frontline", 3)):
+                tmpl = g.get(role)
+                if tmpl and int(army_tmpls.get(tmpl, 0)) >= min_cnt:
+                    atk = tmpl
+                    break
             if atk:
-                actions.append({"type": "command", "verb": "attack_move", "template": atk, "pos": self.c01_pos})
+                actions.append({"type": "command", "verb": "attack_move", "template": atk, "pos": self.c01_pos, "allowEmptySelector": True})
                 self.sent_c01_frame = frame
                 self.sent_c01_tries += 1
                 self._note(frame, f"attack_move c01 with {atk} (try {self.sent_c01_tries})")
@@ -1384,7 +1467,9 @@ def _stage_breach_probe(
     target_center = centers[-1]  # c02 Hard on main maps, c00 Hard on boss
     target_pos = {"x": float(target_center[0]), "y": float(target_center[1])}
 
-    if map_prof.get("breachDropPos"):
+    if faction == "gla" and map_prof.get("glaBreachDropPos"):
+        drop_x, drop_y = map_prof["glaBreachDropPos"]
+    elif map_prof.get("breachDropPos"):
         drop_x, drop_y = map_prof["breachDropPos"]
     else:
         (fx, fy), _ = _basis_vectors(map_prof)
@@ -1401,6 +1486,7 @@ def _stage_breach_probe(
         unlocked_groups=kit["groups"],
         promotion_mode=kit.get("promotionMode", "shuffled_optional"),
         grant_promotions=kit.get("grantPromotions"),
+        starting_cash_bonus=10000 if with_sw else 0,
     )
     staged = map_out / "staged" / kit_id
     staged.mkdir(parents=True, exist_ok=True)
@@ -1456,16 +1542,16 @@ def _stage_breach_probe(
             actions.append({"type": "command", "verb": "special_power", "specialPower": gen_prof["gpsPower"], "pos": drop_pos, "force": True})
         actions += [
             {"type": "command", "verb": "evacuate", "template": "GLASneakAttackTunnelNetwork", "all": True},
-            {"type": "fast_forward", "frames": 30},
+            {"type": "fast_forward", "frames": 15},
         ]
+        for tmpl in strike_templates:
+            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos, "allowEmptySelector": True})
         if with_sw:
             ex, ey = map_prof["enemyCenter"]
             actions += [
                 {"type": "command", "verb": "special_power", "specialPower": gen_prof["superweaponPower"], "pos": {"x": float(ex), "y": float(ey)}, "force": True},
                 {"type": "fast_forward", "frames": 240},
             ]
-        for tmpl in strike_templates:
-            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos})
         actions.append({"type": "fast_forward", "frames": 1800, "maxFrames": 1800, "failOnPredicateTimeout": False})
 
     elif faction == "usa":
@@ -1481,6 +1567,7 @@ def _stage_breach_probe(
         if with_sw:
             actions += [
                 {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -280, -140), "instantComplete": True, "tag": "pp_3"},
+                {"type": "build", "template": gen_prof["strategy"], "pos": _cc_offset(map_prof, -140, -140), "instantComplete": True, "tag": "strat"},
                 {"type": "build", "template": gen_prof["superweapon"], "pos": _cc_offset(map_prof, -220, 120), "instantComplete": True, "tag": "sw"},
             ]
         # Airlift: 2 Chinooks (separate drop staging near local_cc)
@@ -1527,16 +1614,16 @@ def _stage_breach_probe(
             {"type": "fast_forward", "frames": 180},
             {"type": "command", "verb": "evacuate", "tag": "trans_1"},
             {"type": "command", "verb": "evacuate", "tag": "trans_2"},
-            {"type": "fast_forward", "frames": 45},
+            {"type": "fast_forward", "frames": 30},
         ]
+        for tmpl in strike_templates:
+            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos, "allowEmptySelector": True})
         if with_sw:
             ex, ey = map_prof["enemyCenter"]
             actions += [
                 {"type": "command", "verb": "special_power", "specialPower": gen_prof["superweaponPower"], "pos": {"x": float(ex), "y": float(ey)}, "force": True},
                 {"type": "fast_forward", "frames": 240},
             ]
-        for tmpl in strike_templates:
-            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos})
         actions.append({"type": "fast_forward", "frames": 1800, "maxFrames": 1800, "failOnPredicateTimeout": False})
 
     else:  # china
@@ -1552,6 +1639,8 @@ def _stage_breach_probe(
         if with_sw:
             actions += [
                 {"type": "build", "template": gen_prof["power"], "pos": _cc_offset(map_prof, -280, -140), "instantComplete": True, "tag": "pp_3"},
+                {"type": "build", "template": gen_prof["factory"], "pos": _cc_offset(map_prof, -100, 220), "instantComplete": True, "tag": "fac"},
+                {"type": "build", "template": gen_prof["strategy"], "pos": _cc_offset(map_prof, -140, -140), "instantComplete": True, "tag": "strat"},
                 {"type": "build", "template": gen_prof["superweapon"], "pos": _cc_offset(map_prof, -220, 120), "instantComplete": True, "tag": "sw"},
             ]
         # Airlift: 2 Helixes (5 slots each -> 5 Tank Hunters in trans_1, 1 Gattling Tank or 3 Tank Hunters in trans_2)
@@ -1586,27 +1675,32 @@ def _stage_breach_probe(
                 {"type": "command", "verb": "move", "tag": "trans_2", "pos": {"x": 1360.0, "y": 950.0}},
                 {"type": "fast_forward", "frames": 160},
             ]
-        trans2_drop = (
-            {"x": 1125.0, "y": 1425.0}
-            if map_key == "superweapon"
-            else {"x": drop_pos["x"] + 60.0, "y": drop_pos["y"] + 40.0}
-        )
+        if map_key == "superweapon" and gen_prof["key"] == "infantry":
+            trans1_drop = {"x": 960.0, "y": 1520.0}
+            trans2_drop = {"x": 1040.0, "y": 1500.0}
+        else:
+            trans1_drop = drop_pos
+            trans2_drop = (
+                {"x": 1125.0, "y": 1425.0}
+                if map_key == "superweapon"
+                else {"x": drop_pos["x"] + 60.0, "y": drop_pos["y"] + 40.0}
+            )
         actions += [
-            {"type": "command", "verb": "move", "tag": "trans_1", "pos": drop_pos},
+            {"type": "command", "verb": "move", "tag": "trans_1", "pos": trans1_drop},
             {"type": "command", "verb": "move", "tag": "trans_2", "pos": trans2_drop},
             {"type": "fast_forward", "frames": 300},
             {"type": "command", "verb": "evacuate", "tag": "trans_1"},
             {"type": "command", "verb": "evacuate", "tag": "trans_2"},
-            {"type": "fast_forward", "frames": 45},
+            {"type": "fast_forward", "frames": 30},
         ]
+        for tmpl in strike_templates:
+            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos, "allowEmptySelector": True})
         if with_sw:
             ex, ey = map_prof["enemyCenter"]
             actions += [
                 {"type": "command", "verb": "special_power", "specialPower": gen_prof["superweaponPower"], "pos": {"x": float(ex), "y": float(ey)}, "force": True},
                 {"type": "fast_forward", "frames": 240},
             ]
-        for tmpl in strike_templates:
-            actions.append({"type": "command", "verb": "attack_move", "template": tmpl, "pos": target_pos})
         actions.append({"type": "fast_forward", "frames": 1800, "maxFrames": 1800, "failOnPredicateTimeout": False})
 
     scenario = {
@@ -1636,6 +1730,7 @@ def _run_macro_kit(
     difficulty: str,
     map_out: Path,
     timeout_sec: float,
+    stall_timeout_sec: float = 90.0,
 ) -> dict[str, Any]:
     kit_id = kit["id"]
     out_dir = map_out / kit_id
@@ -1750,7 +1845,7 @@ def _run_macro_kit(
                         last_ack = ack
                         last_status_time = time.monotonic()
                         _write_json_atomic(ctrl_path, ctrl.next_command(status))
-                elif (time.monotonic() - last_status_time) > 25.0:
+                elif (time.monotonic() - last_status_time) > stall_timeout_sec:
                     timed_out = True
                     proc.kill()
                     proc.wait(timeout=5)
@@ -1828,6 +1923,14 @@ def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
           int(e["frame"])) for e in in_game_tel),
         default=(0, 0, 0),
     )
+    wave_templates_peak: dict[str, int] = {}
+    for e in in_game_tel:
+        tmap = (e.get("enemyWavePressureNearBase") or {}).get("templates") or {}
+        if isinstance(tmap, dict):
+            for tname, tcnt in tmap.items():
+                ci = int(tcnt)
+                if ci > wave_templates_peak.get(tname, 0):
+                    wave_templates_peak[tname] = ci
     min_cc_hp = min((float(e.get("commandCenterHpPct", 0.0)) for e in in_game_tel), default=0.0)
     final_cc_hp = float((in_game_tel[-1] if in_game_tel else {}).get("commandCenterHpPct", 0.0))
     cc_dead_frame = next(
@@ -1887,6 +1990,7 @@ def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
         "firstWaveMin": round(first_pressure / 1800.0, 2) if first_pressure is not None else None,
         "peakWaveUnits": peak_wave_u[0],
         "peakWaveCost": peak_wave_u[1],
+        "enemyWaveTemplatesPeak": dict(sorted(wave_templates_peak.items())),
         "minCcHpPct": round(min_cc_hp, 1),
         "finalCcHpPct": round(final_cc_hp, 1),
         "finalProdCount": final_prod_cnt,
@@ -2002,6 +2106,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--kits", default="all", help="'all', 'smoke', or comma-separated kit IDs")
     parser.add_argument("--horizon", type=int, default=None, help="Override macro kit frame horizon")
     parser.add_argument("--timeout", type=float, default=240.0, help="Per-run wall-clock timeout in seconds")
+    parser.add_argument("--stall-timeout", type=float, default=90.0, help="Per-step status stall timeout in seconds")
     parser.add_argument("--include-breach-probes", dest="breach_probes", action="store_true", default=None)
     parser.add_argument("--no-breach-probes", dest="breach_probes", action="store_false")
     parser.add_argument("--skip-stage", action="store_true")
@@ -2063,7 +2168,7 @@ def main(argv: list[str] | None = None) -> int:
             if kit["kind"] == "probe":
                 sp, od = _stage_breach_probe(gen_prof, mk, map_prof, kit, args.difficulty, map_out)
                 return fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=args.timeout)
-            return _run_macro_kit(gen_prof, mk, map_prof, kit, args.difficulty, map_out, args.timeout)
+            return _run_macro_kit(gen_prof, mk, map_prof, kit, args.difficulty, map_out, args.timeout, stall_timeout_sec=args.stall_timeout)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, max(1, len(map_kits)))) as pool:
             futs = {pool.submit(_exec_kit, k): k for k in map_kits}

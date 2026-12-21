@@ -185,6 +185,36 @@ namespace
 		return true;
 	}
 
+	bool readEntireTextFileWithRetry(const std::string& path, std::string& outText, int maxAttempts = 10, DWORD sleepMs = 2)
+	{
+		for (int attempt = 0; attempt < maxAttempts; ++attempt)
+		{
+			if (readEntireTextFile(path, outText) && !outText.empty())
+				return true;
+			if (attempt + 1 < maxAttempts)
+				::Sleep(sleepMs);
+		}
+		return false;
+	}
+
+	std::string formatCountMapJson(const std::map<std::string, Int>& counts)
+	{
+		std::ostringstream mapOut;
+		mapOut << '{';
+		bool first = true;
+		for (std::map<std::string, Int>::const_iterator it = counts.begin(); it != counts.end(); ++it)
+		{
+			if (!first)
+				mapOut << ',';
+			first = false;
+			mapOut << '"' ;
+			ArchipelagoProgress::writeEscaped(mapOut, it->first);
+			mapOut << "\":" << it->second;
+		}
+		mapOut << '}';
+		return mapOut.str();
+	}
+
 	std::string jsonQuote(const std::string& raw)
 	{
 		std::ostringstream out;
@@ -406,6 +436,7 @@ APTestFixture::APTestFixture()
 	, m_stepPaused(FALSE)
 	, m_stepPauseUntilFrame(0u)
 	, m_lastStepCommandSeq(0)
+	, m_stepStatusDirty(FALSE)
 	, m_checkKillCount(0)
 	, m_lockRefusalCount(0)
 	, m_bridgeUnlockCount(0)
@@ -863,10 +894,35 @@ Bool APTestFixture::shouldPauseLogicStep()
 	// Allow MSG_NEW_GAME to load the mission first before holding GameLogic paused.
 	if (TheGameLogic == nullptr || !TheGameLogic->isInGame() || TheGameLogic->isInShellGame())
 		return FALSE;
+	if (m_stepStatusDirty && !m_pendingStepStatusPayload.empty())
+	{
+		writeStepStatusAtomicWithRetry(m_pendingStepStatusPayload);
+	}
 	pollExternalStepControl();
 	if (m_stepPaused)
 		::Sleep(2);
 	return m_stepPaused;
+}
+
+bool APTestFixture::writeStepStatusAtomicWithRetry(const std::string& payload)
+{
+	if (m_stepResponsePath.empty())
+		return false;
+	std::string writeErr;
+	for (int attempt = 0; attempt < 60; ++attempt)
+	{
+		if (ArchipelagoProgress::atomicWrite(m_stepResponsePath, payload, writeErr))
+		{
+			m_stepStatusDirty = FALSE;
+			m_pendingStepStatusPayload.clear();
+			return true;
+		}
+		if (attempt + 1 < 60)
+			::Sleep(5);
+	}
+	m_pendingStepStatusPayload = payload;
+	m_stepStatusDirty = TRUE;
+	return false;
 }
 
 void APTestFixture::pollExternalStepControl()
@@ -875,7 +931,7 @@ void APTestFixture::pollExternalStepControl()
 		return;
 
 	std::string text, error;
-	if (!readEntireTextFile(m_stepControlPath, text) || text.empty())
+	if (!readEntireTextFileWithRetry(m_stepControlPath, text))
 		return;
 
 	JsonValue cmd;
@@ -923,8 +979,7 @@ void APTestFixture::pollExternalStepControl()
 		<< "  \"paused\": " << (m_stepPaused ? "true" : "false") << ",\n"
 		<< "  " << buildTelemetryJsonFields() << "\n"
 		<< "}\n";
-	std::string writeErr;
-	ArchipelagoProgress::atomicWrite(m_stepResponsePath, status.str(), writeErr);
+	writeStepStatusAtomicWithRetry(status.str());
 }
 
 void APTestFixture::onPostFrameTick()
@@ -981,8 +1036,7 @@ void APTestFixture::onPostFrameTick()
 			<< "  \"paused\": true,\n"
 			<< "  " << buildTelemetryJsonFields() << "\n"
 			<< "}\n";
-		std::string writeErr;
-		ArchipelagoProgress::atomicWrite(m_stepResponsePath, status.str(), writeErr);
+		writeStepStatusAtomicWithRetry(status.str());
 	}
 
 	// Wait at least frame >= 2 before executing actions so Player, Team, and Spawner init have settled.
@@ -2080,6 +2134,12 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 	std::vector<Object*> actors;
 	if (!findObjectsForSelectorStrict(action, ownerStr.c_str(), actors, detail))
 	{
+		if (optBool(action, "allowEmptySelector", false)
+			&& detail.find("no alive objects matched selector") != std::string::npos)
+		{
+			detail = "command '" + verb + "' skipped (allowEmptySelector): " + detail;
+			return true;
+		}
 		return false;
 	}
 
@@ -4097,6 +4157,7 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 	const Int boxValue = TheGlobalData ? TheGlobalData->m_baseValuePerSupplyBox : 75;
 	Int armyCount = 0;
 	Int armyTotalCost = 0;
+	Int builderCount = 0;
 	Real ccHpSum = 0.0f;
 	Real ccMaxHpSum = 0.0f;
 	Int ccCount = 0;
@@ -4105,6 +4166,10 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 	Int prodCount = 0;
 	Int waveEnemyCount = 0;
 	Int waveEnemyCost = 0;
+	std::map<std::string, Int> localStructures;
+	std::map<std::string, Int> localCompletedStructures;
+	std::map<std::string, Int> localArmyTemplates;
+	std::map<std::string, Int> waveEnemyTemplates;
 
 	Coord3D baseAnchor;
 	baseAnchor.zero();
@@ -4157,6 +4222,16 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 
 				if (obj->isKindOf(KINDOF_STRUCTURE))
 				{
+					if (!obj->testStatus(OBJECT_STATUS_SOLD))
+					{
+						const std::string tname = obj->getTemplate() ? obj->getTemplate()->getName().str() : "";
+						if (!tname.empty())
+						{
+							++localStructures[tname];
+							if (!obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION))
+								++localCompletedStructures[tname];
+						}
+					}
 					if (obj->isKindOf(KINDOF_COMMANDCENTER))
 					{
 						++ccCount;
@@ -4170,12 +4245,19 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 						prodMaxHpSum += maxHp;
 					}
 				}
+				else if (obj->isKindOf(KINDOF_DOZER))
+				{
+					++builderCount;
+				}
 				else if ((obj->isKindOf(KINDOF_INFANTRY) || obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_AIRCRAFT))
-					&& !obj->isKindOf(KINDOF_DOZER) && !obj->isKindOf(KINDOF_HARVESTER))
+					&& !obj->isKindOf(KINDOF_HARVESTER))
 				{
 					++armyCount;
 					if (obj->getTemplate())
+					{
 						armyTotalCost += obj->getTemplate()->calcCostToBuild(local);
+						++localArmyTemplates[obj->getTemplate()->getName().str()];
+					}
 				}
 			}
 			else if (haveBaseAnchor && local != nullptr && ctrl != nullptr && ctrl != neutral
@@ -4192,7 +4274,10 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 						{
 							++waveEnemyCount;
 							if (obj->getTemplate())
+							{
 								waveEnemyCost += obj->getTemplate()->calcCostToBuild(ctrl);
+								++waveEnemyTemplates[obj->getTemplate()->getName().str()];
+							}
 						}
 					}
 				}
@@ -4262,11 +4347,15 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"supplyValueRemaining\":" << (supplyBoxesRemaining * boxValue)
 		<< ",\"armyCount\":" << armyCount
 		<< ",\"armyTotalCost\":" << armyTotalCost
+		<< ",\"builderCount\":" << builderCount
+		<< ",\"localStructures\":" << formatCountMapJson(localStructures)
+		<< ",\"localCompletedStructures\":" << formatCountMapJson(localCompletedStructures)
+		<< ",\"localArmyTemplates\":" << formatCountMapJson(localArmyTemplates)
 		<< ",\"commandCenterCount\":" << ccCount
 		<< ",\"commandCenterHpPct\":" << ccHpPct
 		<< ",\"productionBuildingCount\":" << prodCount
 		<< ",\"productionBuildingHpPct\":" << prodHpPct
-		<< ",\"enemyWavePressureNearBase\":{\"unitCount\":" << waveEnemyCount << ",\"totalCost\":" << waveEnemyCost << ",\"radius\":" << m_baseThreatRadius << "}"
+		<< ",\"enemyWavePressureNearBase\":{\"unitCount\":" << waveEnemyCount << ",\"totalCost\":" << waveEnemyCost << ",\"radius\":" << m_baseThreatRadius << ",\"templates\":" << formatCountMapJson(waveEnemyTemplates) << "}"
 		<< ",\"spawnedChecks\":{\"alive\":" << spawnedAlive << ",\"completed\":" << completedOnMap << ",\"total\":" << configuredTotal << ",\"units\":" << spawnedUnitsArr.str() << "}"
 		<< ",\"counters\":{\"checkKills\":" << m_checkKillCount
 		<< ",\"lockRefusals\":" << m_lockRefusalCount

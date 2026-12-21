@@ -127,6 +127,7 @@ private:
 
 	// v2 interactive step/pause seam.
 	void pollExternalStepControl();
+	bool writeStepStatusAtomicWithRetry(const std::string& payload);
 
 	// Action execution.
 	bool executeAction(size_t actionIndex, const ArchipelagoJson::JsonValue& action);
@@ -232,6 +233,8 @@ private:
 	Bool m_stepPaused;
 	UnsignedInt m_stepPauseUntilFrame;
 	Int m_lastStepCommandSeq;
+	Bool m_stepStatusDirty;
+	std::string m_pendingStepStatusPayload;
 
 	// Object tags, snapshots, and counters.
 	std::map<std::string, ObjectID> m_taggedObjects;

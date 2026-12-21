@@ -173,8 +173,23 @@ def test_base_defense_exclude_demo_traps() -> None:
 def test_enemy_profiles_seven_generals() -> None:
     data = load_json("Data/Archipelago/enemy_general_profiles.json")
     generals = data.get("generals", {})
-    assert len(generals) == 7
-    assert "TankGeneral" in generals and "SuperweaponGeneral" in generals
+    assert len(generals) == 8
+    assert "TankGeneral" in generals and "SuperweaponGeneral" in generals and "BossGeneral" in generals
+    expected_maps = {
+        "TankGeneral": "GC_TankGeneral",
+        "AirForceGeneral": "GC_AirGeneral",
+        "LaserGeneral": "GC_LaserGeneral",
+        "SuperweaponGeneral": "GC_SuperWeaponsGeneral",
+        "NukeGeneral": "GC_NukeGeneral",
+        "StealthGeneral": "GC_Stealth",
+        "ToxinGeneral": "GC_ChemGeneral",
+        "BossGeneral": "GC_ChinaBoss",
+    }
+    for gname, expected_map in expected_maps.items():
+        assert generals[gname]["map_name"] == expected_map, f"{gname} map_name mismatch"
+    assert not any(t.startswith("America") for t in generals["StealthGeneral"]["threat_units"])
+    assert "AmericaVehicleAvenger" not in generals["LaserGeneral"]["threat_units"]
+    assert "ChinaInfantryMiniGunner" not in generals["NukeGeneral"]["threat_units"]
     for general in generals.values():
         assert "difficulty" in general
         for difficulty in ("easy", "medium", "hard"):

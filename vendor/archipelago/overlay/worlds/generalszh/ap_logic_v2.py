@@ -157,11 +157,14 @@ NON_LETHAL_OR_SUICIDE_KEYWORDS = (
 # Tiered starting-cash floors (`standard` preset).
 # Retail Normal starts at $13,000; AP `initial_cash` overrides lower starting banks and auto-promotes
 # the needed Progressive Starting Money copies into progression!
+# Phase C calibration (2026-12-20): raised air_force (0.33m, 18x Raptor / $19.8k peak wave) and
+# stealth (0.73m early rush, repeated hold wipes) to 6000/7000; kept tank at 5000/5500 pending a
+# clean full Phase B.2 9x8 re-sweep before tightening further.
 MAP_CASH_FLOORS: dict[str, dict[str, int]] = {
     "tank": {"opening": 3500, "hold": 5000, "win": 5500},
-    "air_force": {"opening": 3500, "hold": 5500, "win": 6000},
+    "air_force": {"opening": 3500, "hold": 6000, "win": 7000},
     "laser": {"opening": 3500, "hold": 5500, "win": 6500},
-    "stealth": {"opening": 3500, "hold": 5500, "win": 6500},
+    "stealth": {"opening": 3500, "hold": 6000, "win": 7000},
     "toxin": {"opening": 3500, "hold": 5500, "win": 6500},
     "nuke": {"opening": 3500, "hold": 6000, "win": 7000},
     "superweapon": {"opening": 3500, "hold": 6500, "win": 7500},
