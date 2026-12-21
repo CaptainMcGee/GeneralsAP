@@ -25,6 +25,7 @@
 #include "Common/ActionManager.h"
 #include "Common/BuildAssistant.h"
 #include "Common/DisabledTypes.h"
+#include "Common/Energy.h"
 #include "Common/FileSystem.h"
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
@@ -76,6 +77,7 @@
 #include "GameLogic/Weapon.h"
 #include "GameNetwork/GameInfo.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1343,6 +1345,29 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 				sel.objectValue["template"] = *action.get("producerTemplate");
 			builder = findObjectForSelector(sel, "local");
 		}
+		else if (optBool(action, "requireIdleBuilder", false))
+		{
+			if (TheGameLogic != nullptr)
+			{
+				for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+				{
+					if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local || !obj->isKindOf(KINDOF_DOZER))
+						continue;
+					AIUpdateInterface* ai = obj->getAIUpdateInterface();
+					DozerAIInterface* dozerAi = ai ? ai->getDozerAIInterface() : nullptr;
+					if (dozerAi == nullptr || dozerAi->getCurrentTask() == DOZER_TASK_INVALID)
+					{
+						builder = obj;
+						break;
+					}
+				}
+			}
+			if (builder == nullptr)
+			{
+				detail = "soft-skipped structure build (no idle builder) for " + tmplName;
+				return true;
+			}
+		}
 		else
 		{
 			builder = findLocalDozer();
@@ -1398,6 +1423,11 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 
 		if (canMake != CANMAKE_OK || apBlocked)
 		{
+			if (!apBlocked && !expectBlocked && optBool(action, "softFailOnPlacement", false))
+			{
+				detail = "soft-skipped structure build (canMake=" + std::to_string(static_cast<int>(canMake)) + ") for " + tmplName;
+				return true;
+			}
 			// Also verify buildObjectNow itself refuses!
 			Object* attempted = TheBuildAssistant->buildObjectNow(builder, tmpl, &buildPos, 0.0f, local);
 			const bool backendBlocked = (attempted == nullptr);
@@ -1468,6 +1498,11 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 
 		if (created == nullptr)
 		{
+			if (optBool(action, "softFailOnPlacement", false))
+			{
+				detail = "soft-skipped structure placement (location blocked) for " + tmplName;
+				return true;
+			}
 			detail = "BuildAssistant::buildObjectNow returned nullptr for unlocked structure " + tmplName;
 			return false;
 		}
@@ -1533,6 +1568,12 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 		{
 			if (queued)
 				pu->cancelUnitCreate(prodId);
+
+			if (!expectBlocked && optBool(action, "softFailOnQueue", false))
+			{
+				detail = "soft-skipped unit queue for " + tmplName;
+				return true;
+			}
 
 			const bool backendBlocked = !queued;
 			emitLockRefusal("build_unit", tmplName, uiBlocked, multiUiBlocked, backendBlocked, "production_update_refused");
@@ -1757,13 +1798,18 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 	}
 
 	const std::string ownerStr = optString(action, "owner", "local");
-	const bool hasExplicitActorSelector = hasKey(action, "tag") || hasKey(action, "objectId") || hasKey(action, "template");
+	const bool hasExplicitActorSelector = hasKey(action, "tag") || hasKey(action, "objectId") || hasKey(action, "template")
+		|| hasKey(action, "near") || optBool(action, "combatOnly", false) || hasKey(action, "kindOf")
+		|| optBool(action, "canCaptureOnly", false);
 	const bool hasExplicitTargetSelector =
 		hasKey(action, "targetTag")
 		|| hasKey(action, "targetObjectId")
 		|| hasKey(action, "targetCheckId")
 		|| hasKey(action, "targetClusterTier")
-		|| hasKey(action, "targetTemplate");
+		|| hasKey(action, "targetTemplate")
+		|| optBool(action, "targetNearestGarrisonable", false)
+		|| optBool(action, "targetNearestTechBuilding", false)
+		|| optBool(action, "targetMostDamagedStructure", false);
 
 	auto resolveTargetObject = [&]() -> Object* {
 		if (hasKey(action, "targetTag"))
@@ -1807,6 +1853,107 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 			sel.objectValue["template"] = *action.get("targetTemplate");
 			const std::string targetOwner = optString(action, "targetOwner", verb == "enter" ? "local" : "enemy");
 			return findObjectForSelector(sel, targetOwner.c_str());
+		}
+		Player* local = getLocalPlayer();
+		Player* neutral = ThePlayerList ? ThePlayerList->getNeutralPlayer() : nullptr;
+		Coord3D refPos;
+		refPos.zero();
+		bool haveRef = hasKey(action, "near") && resolvePosition(action.get("near"), refPos, false);
+		if (!haveRef)
+			haveRef = resolvePosition(nullptr, refPos, true);
+
+		if (optBool(action, "targetNearestGarrisonable", false) && TheGameLogic != nullptr)
+		{
+			const std::string wantOwner = toLowerCopy(optString(action, "targetOwner", "any"));
+			Object* best = nullptr;
+			Real bestDistSq = 1.0e30f;
+			for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+			{
+				if (obj->isEffectivelyDead() || !obj->isKindOf(KINDOF_STRUCTURE))
+					continue;
+				if (obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) || obj->testStatus(OBJECT_STATUS_SOLD))
+					continue;
+				Player* ctrl = obj->getControllingPlayer();
+				if (wantOwner == "local" && ctrl != local)
+					continue;
+				if (wantOwner == "neutral" && ctrl != neutral)
+					continue;
+				if (wantOwner == "any" && ctrl != local && ctrl != neutral)
+					continue;
+				ContainModuleInterface* contain = obj->getContain();
+				if (contain == nullptr || contain->getContainMax() <= 0)
+					continue;
+				if (static_cast<Int>(contain->getContainCount()) >= contain->getContainMax())
+					continue;
+				if (ctrl == neutral)
+				{
+					if (!contain->isGarrisonable())
+						continue;
+					const Player* apparent = contain->getApparentControllingPlayer(local);
+					if (apparent != nullptr && apparent != neutral && apparent != local)
+						continue;
+				}
+				else if (!contain->isGarrisonable() && !contain->isTunnelContain() && !contain->isPassengerAllowedToFire())
+				{
+					continue;
+				}
+				const Coord3D* p = obj->getPosition();
+				if (p == nullptr)
+					continue;
+				const Real dSq = haveRef ? ((p->x - refPos.x) * (p->x - refPos.x) + (p->y - refPos.y) * (p->y - refPos.y)) : 0.0f;
+				if (dSq < bestDistSq)
+				{
+					bestDistSq = dSq;
+					best = obj;
+				}
+			}
+			return best;
+		}
+		if (optBool(action, "targetNearestTechBuilding", false) && TheGameLogic != nullptr)
+		{
+			Object* best = nullptr;
+			Real bestDistSq = 1.0e30f;
+			for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+			{
+				if (obj->isEffectivelyDead() || !obj->isKindOf(KINDOF_TECH_BUILDING) || obj->isKindOf(KINDOF_IMMUNE_TO_CAPTURE))
+					continue;
+				if (obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) || obj->testStatus(OBJECT_STATUS_SOLD))
+					continue;
+				if (obj->getControllingPlayer() == local)
+					continue;
+				const Coord3D* p = obj->getPosition();
+				if (p == nullptr)
+					continue;
+				const Real dSq = haveRef ? ((p->x - refPos.x) * (p->x - refPos.x) + (p->y - refPos.y) * (p->y - refPos.y)) : 0.0f;
+				if (dSq < bestDistSq)
+				{
+					bestDistSq = dSq;
+					best = obj;
+				}
+			}
+			return best;
+		}
+		if (optBool(action, "targetMostDamagedStructure", false) && TheGameLogic != nullptr && local != nullptr)
+		{
+			Object* best = nullptr;
+			Real bestPct = 98.0f;
+			for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+			{
+				if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local || !obj->isKindOf(KINDOF_STRUCTURE))
+					continue;
+				if (obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) || obj->testStatus(OBJECT_STATUS_SOLD))
+					continue;
+				BodyModuleInterface* body = obj->getBodyModule();
+				if (body == nullptr || body->getMaxHealth() <= 0.0f)
+					continue;
+				const Real pct = (body->getHealth() / body->getMaxHealth()) * 100.0f;
+				if (pct < bestPct)
+				{
+					bestPct = pct;
+					best = obj;
+				}
+			}
+			return best;
 		}
 		return nullptr;
 	};
@@ -2089,7 +2236,7 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		}
 
 		const bool forced = optBool(action, "force", false);
-		if (!forced && (actor->isDisabled() || TheSpecialPowerStore == nullptr || !TheSpecialPowerStore->canUseSpecialPower(actor, spTemplate)))
+		if (!forced && (actor->isDisabled() || !spMod->isReady() || TheSpecialPowerStore == nullptr || !TheSpecialPowerStore->canUseSpecialPower(actor, spTemplate)))
 		{
 			detail = "special_power is not ready or cannot be used by actor: " + std::string(spTemplate->getName().str());
 			return false;
@@ -2253,6 +2400,11 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		Object* targetObj = hasExplicitTargetSelector ? resolveTargetObject() : nullptr;
 		if (hasExplicitTargetSelector && targetObj == nullptr)
 		{
+			if (optBool(action, "allowMissingTarget", false))
+			{
+				detail = "command '" + verb + "' skipped (allowMissingTarget)";
+				return true;
+			}
 			detail = "target selector did not match any alive object for '" + verb + "'";
 			return false;
 		}
@@ -2302,6 +2454,11 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		Object* targetObj = hasExplicitTargetSelector ? resolveTargetObject() : nullptr;
 		if (hasExplicitTargetSelector && targetObj == nullptr)
 		{
+			if (optBool(action, "allowMissingTarget", false))
+			{
+				detail = "command '" + verb + "' skipped (allowMissingTarget)";
+				return true;
+			}
 			detail = "target selector did not match any alive object for '" + verb + "'";
 			return false;
 		}
@@ -2390,6 +2547,11 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		Object* targetObj = resolveTargetObject();
 		if (targetObj == nullptr || targetObj->isEffectivelyDead())
 		{
+			if (optBool(action, "allowMissingTarget", false))
+			{
+				detail = "command 'enter' skipped (allowMissingTarget)";
+				return true;
+			}
 			detail = "target selector did not match any alive object for 'enter'";
 			return false;
 		}
@@ -2446,6 +2608,184 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 			+ " (passengers=" + std::to_string(totalPassengers)
 			+ ", pos=" + (firstPos ? (std::to_string(static_cast<int>(std::lround(firstPos->x))) + "," + std::to_string(static_cast<int>(std::lround(firstPos->y)))) : "none")
 			+ ")";
+		return true;
+	}
+
+	if (verb == "capture")
+	{
+		if (!hasExplicitTargetSelector)
+		{
+			detail = "command 'capture' requires a target selector (targetObjectId, targetTag, targetTemplate, or targetNearestTechBuilding)";
+			return false;
+		}
+		Object* targetObj = resolveTargetObject();
+		if (targetObj == nullptr || targetObj->isEffectivelyDead())
+		{
+			if (optBool(action, "allowMissingTarget", false))
+			{
+				detail = "command 'capture' skipped (allowMissingTarget)";
+				return true;
+			}
+			detail = "target selector did not match any alive object for 'capture'";
+			return false;
+		}
+		if (targetObj->getControllingPlayer() == getLocalPlayer())
+		{
+			detail = "command 'capture' skipped (already owned by local player)";
+			return true;
+		}
+
+		for (size_t i = 0; i < actors.size(); ++i)
+		{
+			Object* actor = actors[i];
+			if (actor == nullptr || actor->isEffectivelyDead())
+				continue;
+			if (TheActionManager == nullptr || !TheActionManager->canCaptureBuilding(actor, targetObj, CMD_FROM_PLAYER))
+				continue;
+
+			const CommandButton* capBtn = nullptr;
+			const SpecialPowerTemplate* spTmpl = nullptr;
+			if (TheControlBar != nullptr)
+			{
+				if (const CommandSet* cs = TheControlBar->findCommandSet(actor->getCommandSetString()))
+				{
+					for (Int bi = 0; bi < MAX_COMMANDS_PER_SET; ++bi)
+					{
+						const CommandButton* btn = cs->getCommandButton(bi);
+						if (btn == nullptr || btn->getCommandType() != GUI_COMMAND_SPECIAL_POWER || btn->getSpecialPowerTemplate() == nullptr)
+							continue;
+						const SpecialPowerType spType = btn->getSpecialPowerTemplate()->getSpecialPowerType();
+						if (spType == SPECIAL_INFANTRY_CAPTURE_BUILDING || spType == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING)
+						{
+							capBtn = btn;
+							spTmpl = btn->getSpecialPowerTemplate();
+							break;
+						}
+					}
+				}
+			}
+			if (spTmpl == nullptr)
+			{
+				SpecialPowerModuleInterface* spMod = actor->findSpecialPowerModuleInterface(SPECIAL_INFANTRY_CAPTURE_BUILDING);
+				if (spMod == nullptr)
+					spMod = actor->findSpecialPowerModuleInterface(SPECIAL_BLACKLOTUS_CAPTURE_BUILDING);
+				if (spMod != nullptr)
+					spTmpl = spMod->getSpecialPowerTemplate();
+			}
+			if (spTmpl == nullptr)
+				continue;
+			if (TheControlBar != nullptr && capBtn != nullptr)
+			{
+				const CommandAvailability avail = TheControlBar->getCommandAvailability(capBtn, actor, nullptr);
+				if (avail == COMMAND_RESTRICTED || avail == COMMAND_HIDDEN)
+					continue;
+			}
+
+			const UnsignedInt cmdOpts = capBtn ? capBtn->getOptions() : 0u;
+			if (TheAI != nullptr)
+			{
+				AIGroupPtr grp = TheAI->createGroup();
+				grp->add(actor);
+				grp->groupDoSpecialPowerAtObject(spTmpl->getID(), targetObj, cmdOpts);
+#if RETAIL_COMPATIBLE_AIGROUP
+				TheAI->destroyGroup(grp);
+#else
+				grp->removeAll();
+#endif
+			}
+			else
+			{
+				actor->doSpecialPowerAtObject(spTmpl, targetObj, cmdOpts, FALSE);
+			}
+			const std::string tName = targetObj->getTemplate() ? targetObj->getTemplate()->getName().str() : "";
+			detail = "capture issued to id=" + std::to_string(static_cast<int>(actor->getID()))
+				+ " -> target=" + tName + "(id=" + std::to_string(static_cast<int>(targetObj->getID())) + ")";
+			return true;
+		}
+
+		if (optBool(action, "allowUnable", false))
+		{
+			detail = "command 'capture' skipped (no eligible/ready capturing actor)";
+			return true;
+		}
+		detail = "no selected actor can capture target building (check upgrade/cooldown/target)";
+		return false;
+	}
+
+	if (verb == "repair")
+	{
+		if (!hasExplicitTargetSelector)
+		{
+			detail = "command 'repair' requires a target selector (targetObjectId, targetTag, or targetMostDamagedStructure)";
+			return false;
+		}
+		Object* targetObj = resolveTargetObject();
+		if (targetObj == nullptr || targetObj->isEffectivelyDead())
+		{
+			if (optBool(action, "allowMissingTarget", false))
+			{
+				detail = "command 'repair' skipped (allowMissingTarget)";
+				return true;
+			}
+			detail = "target selector did not match any alive object for 'repair'";
+			return false;
+		}
+		if (targetObj->getControllingPlayer() != getLocalPlayer() || !targetObj->isKindOf(KINDOF_STRUCTURE))
+		{
+			detail = "repair target must be a local structure";
+			return false;
+		}
+		size_t dispatched = 0;
+		for (size_t i = 0; i < actors.size(); ++i)
+		{
+			if (!actors[i]->isKindOf(KINDOF_DOZER))
+				continue;
+			if (AIUpdateInterface* ai = actors[i]->getAIUpdateInterface())
+			{
+				if (targetObj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION))
+					ai->aiResumeConstruction(targetObj, CMD_FROM_PLAYER);
+				else
+					ai->aiRepair(targetObj, CMD_FROM_PLAYER);
+				++dispatched;
+			}
+		}
+		if (dispatched == 0)
+		{
+			if (optBool(action, "allowUnable", false))
+			{
+				detail = "command 'repair' skipped (no Dozer/Worker in selector)";
+				return true;
+			}
+			detail = "selected object(s) lack KINDOF_DOZER/AIUpdateInterface for command 'repair'";
+			return false;
+		}
+		detail = "repair issued to " + std::to_string(dispatched) + " builder(s) -> id="
+			+ std::to_string(static_cast<int>(targetObj->getID()));
+		return true;
+	}
+
+	if (verb == "hack_internet")
+	{
+		size_t dispatched = 0;
+		for (size_t i = 0; i < actors.size(); ++i)
+		{
+			if (AIUpdateInterface* ai = actors[i]->getAIUpdateInterface())
+			{
+				ai->aiHackInternet(CMD_FROM_PLAYER);
+				++dispatched;
+			}
+		}
+		if (dispatched == 0)
+		{
+			if (optBool(action, "allowUnable", false))
+			{
+				detail = "command 'hack_internet' skipped (no AIUpdateInterface)";
+				return true;
+			}
+			detail = "selected object(s) lack AIUpdateInterface for command 'hack_internet'";
+			return false;
+		}
+		detail = "hack_internet issued to " + std::to_string(dispatched) + " unit(s)";
 		return true;
 	}
 
@@ -3167,7 +3507,7 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		"spawnedChecksAliveMin", "spawnedChecksAliveEquals", "spawnedCheckSnapshotRestored",
 		"tagAlive", "tagDead", "tagUnmanned", "tagConstructed", "tagEmptyContainer", "tagNonEmptyContainer",
 		"specialPowerOnCooldown", "positionRevealed",
-		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
+		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "checkKillsMin", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
 	};
 
 	std::set<std::string> allowedMetaKeys(kMetaKeys, kMetaKeys + (sizeof(kMetaKeys) / sizeof(kMetaKeys[0])));
@@ -3582,6 +3922,12 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		if (m_checkKillCount != eqKills)
 			failures.push_back("checkKillsEquals expected " + std::to_string(eqKills) + " got " + std::to_string(m_checkKillCount));
 	}
+	if (hasKey(action, "checkKillsMin"))
+	{
+		const int minKills = optInt(action, "checkKillsMin", 1);
+		if (m_checkKillCount < minKills)
+			failures.push_back("checkKillsMin expected >=" + std::to_string(minKills) + " got " + std::to_string(m_checkKillCount));
+	}
 	if (hasKey(action, "bridgeUnlocksMin"))
 	{
 		const int minUnlocks = optInt(action, "bridgeUnlocksMin", 1);
@@ -3791,9 +4137,30 @@ std::vector<Object*> APTestFixture::findObjectsForSelector(const ArchipelagoJson
 
 	const std::string tmplName = optString(selector, "template", "");
 	const std::string ownerStr = toLowerCopy(optString(selector, "owner", defaultOwner ? defaultOwner : "local"));
-	const bool selectAll = optBool(selector, "all", !tmplName.empty());
+	const bool hasNear = hasKey(selector, "near");
+	const bool combatOnly = optBool(selector, "combatOnly", false);
+	const bool groundOnly = optBool(selector, "groundOnly", false);
+	const bool excludeGarrisoned = optBool(selector, "excludeGarrisoned", false);
+	const bool includeTransports = optBool(selector, "includeTransports", false);
+	const bool includeSupport = optBool(selector, "includeSupport", false);
+	const bool idleOnly = optBool(selector, "idleOnly", false);
+	const bool canCaptureOnly = optBool(selector, "canCaptureOnly", false);
+	const std::string kindOfStr = toLowerCopy(optString(selector, "kindOf", ""));
+	const int maxCount = optInt(selector, "maxCount", 0);
+	const Real radius = static_cast<Real>(optDouble(selector, "radius", 0.0));
+	const Real radiusSq = radius > 0.0f ? (radius * radius) : 0.0f;
+	const bool selectAll = optBool(selector, "all", !tmplName.empty() || hasNear || combatOnly || !kindOfStr.empty() || canCaptureOnly);
+
+	Coord3D nearPos;
+	nearPos.zero();
+	const bool nearResolved = hasNear && resolvePosition(selector.get("near"), nearPos, false);
+	if (hasNear && !nearResolved)
+		return out;
+
 	Player* local = getLocalPlayer();
 	Player* neutral = ThePlayerList ? ThePlayerList->getNeutralPlayer() : nullptr;
+
+	std::vector<std::pair<Real, Object*> > ranked;
 
 	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
 	{
@@ -3816,8 +4183,87 @@ std::vector<Object*> APTestFixture::findObjectsForSelector(const ArchipelagoJson
 			if (!match)
 				continue;
 		}
-		out.push_back(obj);
+		if (excludeGarrisoned && obj->getContainedBy() != nullptr)
+			continue;
+		if (groundOnly && obj->isKindOf(KINDOF_AIRCRAFT))
+			continue;
+		if (!kindOfStr.empty())
+		{
+			if (kindOfStr == "infantry" && !obj->isKindOf(KINDOF_INFANTRY))
+				continue;
+			if (kindOfStr == "vehicle" && !obj->isKindOf(KINDOF_VEHICLE))
+				continue;
+			if (kindOfStr == "aircraft" && !obj->isKindOf(KINDOF_AIRCRAFT))
+				continue;
+			if (kindOfStr == "dozer" && !obj->isKindOf(KINDOF_DOZER))
+				continue;
+		}
+		if (combatOnly)
+		{
+			if (!obj->isKindOf(KINDOF_INFANTRY) && !obj->isKindOf(KINDOF_VEHICLE) && !obj->isKindOf(KINDOF_AIRCRAFT))
+				continue;
+			if (obj->getAIUpdateInterface() == nullptr)
+				continue;
+			if (obj->isKindOf(KINDOF_DOZER) || obj->isKindOf(KINDOF_HARVESTER) || obj->isKindOf(KINDOF_MONEY_HACKER)
+				|| obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_NO_SELECT)
+				|| obj->isKindOf(KINDOF_EMP_HARDENED) || obj->isKindOf(KINDOF_DRONE) || obj->isKindOf(KINDOF_PARACHUTE))
+			{
+				continue;
+			}
+			if (obj->getTemplate() != nullptr)
+			{
+				const std::string cTname = obj->getTemplate()->getName().str();
+				if (cTname.compare(0, 13, "ToxicInfantry") == 0 || cTname == "ChinaArtilleryCannon")
+					continue;
+			}
+			if (!includeTransports && obj->isKindOf(KINDOF_TRANSPORT))
+				continue;
+			if (!includeSupport && !obj->isKindOf(KINDOF_CAN_ATTACK))
+				continue;
+		}
+		if (canCaptureOnly
+			&& !obj->hasSpecialPower(SPECIAL_INFANTRY_CAPTURE_BUILDING)
+			&& !obj->hasSpecialPower(SPECIAL_BLACKLOTUS_CAPTURE_BUILDING))
+		{
+			continue;
+		}
+		if (idleOnly)
+		{
+			AIUpdateInterface* ai = obj->getAIUpdateInterface();
+			if (ai == nullptr || !ai->isIdle())
+				continue;
+		}
+
+		Real distSq = 0.0f;
+		if (nearResolved)
+		{
+			const Coord3D* p = obj->getPosition();
+			if (p == nullptr)
+				continue;
+			const Real dx = p->x - nearPos.x;
+			const Real dy = p->y - nearPos.y;
+			distSq = dx * dx + dy * dy;
+			if (radiusSq > 0.0f && distSq > radiusSq)
+				continue;
+		}
+		ranked.push_back(std::make_pair(distSq, obj));
+		if (!selectAll && !nearResolved)
+			break;
+	}
+
+	if (nearResolved && ranked.size() > 1)
+	{
+		std::sort(ranked.begin(), ranked.end(), [](const std::pair<Real, Object*>& a, const std::pair<Real, Object*>& b) {
+			return a.first < b.first;
+		});
+	}
+
+	for (size_t i = 0; i < ranked.size(); ++i)
+	{
+		out.push_back(ranked[i].second);
 		if (!selectAll)
+			break;
+		if (maxCount > 0 && static_cast<int>(out.size()) >= maxCount)
 			break;
 	}
 	return out;
@@ -3934,21 +4380,31 @@ Object* APTestFixture::findLocalProducerForTemplate(const ThingTemplate* tmpl, c
 	Player* local = getLocalPlayer();
 	if (local == nullptr || tmpl == nullptr || TheGameLogic == nullptr)
 		return nullptr;
+	Object* best = nullptr;
+	const CommandButton* bestBtn = nullptr;
+	UnsignedInt bestCount = 0xFFFFFFFFu;
 	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
 	{
 		if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local)
 			continue;
-		if (obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) || obj->getProductionUpdateInterface() == nullptr)
+		ProductionUpdateInterface* pu = obj->getProductionUpdateInterface();
+		if (obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) || pu == nullptr)
 			continue;
 		const CommandButton* btn = findCommandButtonOnObjectForTemplate(obj, tmpl);
 		if (btn != nullptr)
 		{
-			if (outButton)
-				*outButton = btn;
-			return obj;
+			const UnsignedInt qCount = pu->getProductionCount();
+			if (best == nullptr || qCount < bestCount)
+			{
+				best = obj;
+				bestBtn = btn;
+				bestCount = qCount;
+			}
 		}
 	}
-	return nullptr;
+	if (best != nullptr && outButton)
+		*outButton = bestBtn;
+	return best;
 }
 
 Object* APTestFixture::findLocalProducerForUpgrade(const UpgradeTemplate* upgrade, const CommandButton** outButton) const
@@ -4123,7 +4579,7 @@ bool APTestFixture::findLegalBuildPositionNear(Object* builder, const ThingTempl
 		| BuildAssistant::NO_OBJECT_OVERLAP
 		| BuildAssistant::SHROUD_REVEALED;
 
-	for (int ring = 0; ring <= 14; ++ring)
+	for (int ring = 0; ring <= 24; ++ring)
 	{
 		const Real radius = static_cast<Real>(ring) * 55.0f;
 		const int samples = (ring == 0) ? 1 : (ring * 8);
@@ -4138,6 +4594,28 @@ bool APTestFixture::findLegalBuildPositionNear(Object* builder, const ThingTempl
 			{
 				outPos = cand;
 				return true;
+			}
+		}
+	}
+	if (builder != nullptr && builder->getPosition() != nullptr)
+	{
+		const Coord3D& bPos = *builder->getPosition();
+		for (int ring = 1; ring <= 20; ++ring)
+		{
+			const Real radius = static_cast<Real>(ring) * 55.0f;
+			const int samples = ring * 8;
+			for (int s = 0; s < samples; ++s)
+			{
+				const Real theta = (2.0f * 3.14159265f * static_cast<Real>(s)) / static_cast<Real>(samples);
+				Coord3D cand;
+				cand.x = bPos.x + std::cos(theta) * radius;
+				cand.y = bPos.y + std::sin(theta) * radius;
+				cand.z = TheTerrainLogic->getGroundHeight(cand.x, cand.y);
+				if (TheBuildAssistant->isLocationLegalToBuild(&cand, what, 0.0f, checkOpts, builder, local) == LBC_OK)
+				{
+					outPos = cand;
+					return true;
+				}
 			}
 		}
 	}
@@ -4157,7 +4635,11 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 	const Int boxValue = TheGlobalData ? TheGlobalData->m_baseValuePerSupplyBox : 75;
 	Int armyCount = 0;
 	Int armyTotalCost = 0;
+	Int mobileCombatCount = 0;
+	Int mobileCombatCost = 0;
 	Int builderCount = 0;
+	Int idleBuilderCount = 0;
+	Int harvesterCount = 0;
 	Real ccHpSum = 0.0f;
 	Real ccMaxHpSum = 0.0f;
 	Int ccCount = 0;
@@ -4166,10 +4648,28 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 	Int prodCount = 0;
 	Int waveEnemyCount = 0;
 	Int waveEnemyCost = 0;
+	Real waveSumX = 0.0f;
+	Real waveSumY = 0.0f;
 	std::map<std::string, Int> localStructures;
 	std::map<std::string, Int> localCompletedStructures;
 	std::map<std::string, Int> localArmyTemplates;
 	std::map<std::string, Int> waveEnemyTemplates;
+	std::set<std::string> readySpecialPowers;
+	std::ostringstream techBuildingsArr;
+	std::ostringstream garrisonableArr;
+	std::ostringstream damagedStructuresArr;
+	std::ostringstream unfinishedStructuresArr;
+	std::ostringstream visibleEnemyStructuresArr;
+	bool firstTech = true;
+	bool firstGarr = true;
+	bool firstDamaged = true;
+	bool firstUnfinished = true;
+	bool firstVisEnemy = true;
+	techBuildingsArr << std::fixed << std::setprecision(1) << '[';
+	garrisonableArr << std::fixed << std::setprecision(1) << '[';
+	damagedStructuresArr << std::fixed << std::setprecision(1) << '[';
+	unfinishedStructuresArr << std::fixed << std::setprecision(1) << '[';
+	visibleEnemyStructuresArr << std::fixed << std::setprecision(1) << '[';
 
 	Coord3D baseAnchor;
 	baseAnchor.zero();
@@ -4191,6 +4691,29 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		}
 	}
 	const Real threatRadiusSq = static_cast<Real>(m_baseThreatRadius) * static_cast<Real>(m_baseThreatRadius);
+	const Real garrisonSearchRadiusSq = 2200.0f * 2200.0f;
+
+	// Pre-collect AP-spawned AngryMob check nexus positions/teams so child mob members
+	// never pollute enemyWavePressureNearBase telemetry.
+	std::vector<Coord3D> apAngryMobPositions;
+	std::set<Team*> apAngryMobTeams;
+	if (TheUnlockableCheckSpawner != nullptr && TheGameLogic != nullptr)
+	{
+		for (size_t i = 0; i < TheUnlockableCheckSpawner->m_spawnedUnits.size(); ++i)
+		{
+			Object* sObj = TheGameLogic->findObjectByID(TheUnlockableCheckSpawner->m_spawnedUnits[i].objectId);
+			if (sObj == nullptr || sObj->isEffectivelyDead() || sObj->getTemplate() == nullptr)
+				continue;
+			const std::string stName = sObj->getTemplate()->getName().str();
+			if (stName.find("AngryMob") != std::string::npos)
+			{
+				if (sObj->getPosition())
+					apAngryMobPositions.push_back(*sObj->getPosition());
+				if (sObj->getTeam())
+					apAngryMobTeams.insert(sObj->getTeam());
+			}
+		}
+	}
 
 	static const NameKeyType supplyDockKey = TheNameKeyGenerator
 		? TheNameKeyGenerator->nameToKey("SupplyWarehouseDockUpdate")
@@ -4214,22 +4737,103 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 			}
 
 			Player* ctrl = obj->getControllingPlayer();
+			const std::string objTname = obj->getTemplate() ? obj->getTemplate()->getName().str() : "";
+			const Coord3D* objPos = obj->getPosition();
+
+			// Track capturable tech buildings (oil derricks, tech pads) across all owners.
+			if (objPos != nullptr && obj->isKindOf(KINDOF_TECH_BUILDING) && !obj->isKindOf(KINDOF_IMMUNE_TO_CAPTURE)
+				&& !obj->testStatus(OBJECT_STATUS_SOLD))
+			{
+				BodyModuleInterface* tbBody = obj->getBodyModule();
+				const Real tbHp = tbBody ? tbBody->getHealth() : 0.0f;
+				const Real tbMaxHp = tbBody ? tbBody->getMaxHealth() : 0.0f;
+				const double tbHpPct = tbMaxHp > 0.0f ? ((static_cast<double>(tbHp) / static_cast<double>(tbMaxHp)) * 100.0) : 0.0;
+				const char* tbOwner = (ctrl == local && local != nullptr) ? "local"
+					: (ctrl == neutral ? "neutral"
+					: ((local != nullptr && ctrl != nullptr && local->getRelationship(obj->getTeam()) == ENEMIES) ? "enemy" : "other"));
+				if (!firstTech)
+					techBuildingsArr << ',';
+				firstTech = false;
+				techBuildingsArr << "{\"objectId\":" << static_cast<int>(obj->getID())
+					<< ",\"template\":" << jsonQuote(objTname)
+					<< ",\"owner\":" << jsonQuote(tbOwner)
+					<< ",\"x\":" << objPos->x
+					<< ",\"y\":" << objPos->y
+					<< ",\"hpPct\":" << tbHpPct
+					<< '}';
+			}
+
 			if (ctrl == local && local != nullptr)
 			{
 				BodyModuleInterface* body = obj->getBodyModule();
 				const Real hp = body ? body->getHealth() : 0.0f;
 				const Real maxHp = body ? body->getMaxHealth() : 0.0f;
+				const double hpPct = maxHp > 0.0f ? ((static_cast<double>(hp) / static_cast<double>(maxHp)) * 100.0) : 0.0;
 
 				if (obj->isKindOf(KINDOF_STRUCTURE))
 				{
-					if (!obj->testStatus(OBJECT_STATUS_SOLD))
+					const Bool underCon = obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION);
+					const Bool isSold = obj->testStatus(OBJECT_STATUS_SOLD);
+					if (!isSold)
 					{
-						const std::string tname = obj->getTemplate() ? obj->getTemplate()->getName().str() : "";
-						if (!tname.empty())
+						if (!objTname.empty())
 						{
-							++localStructures[tname];
-							if (!obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION))
-								++localCompletedStructures[tname];
+							++localStructures[objTname];
+							if (!underCon)
+								++localCompletedStructures[objTname];
+						}
+						if (underCon && objPos != nullptr)
+						{
+							if (!firstUnfinished)
+								unfinishedStructuresArr << ',';
+							firstUnfinished = false;
+							unfinishedStructuresArr << "{\"objectId\":" << static_cast<int>(obj->getID())
+								<< ",\"template\":" << jsonQuote(objTname)
+								<< ",\"x\":" << objPos->x
+								<< ",\"y\":" << objPos->y
+								<< ",\"hpPct\":" << hpPct
+								<< '}';
+						}
+						if (!underCon && objPos != nullptr && maxHp > 0.0f && hp < maxHp * 0.98f)
+						{
+							if (!firstDamaged)
+								damagedStructuresArr << ',';
+							firstDamaged = false;
+							damagedStructuresArr << "{\"objectId\":" << static_cast<int>(obj->getID())
+								<< ",\"template\":" << jsonQuote(objTname)
+								<< ",\"x\":" << objPos->x
+								<< ",\"y\":" << objPos->y
+								<< ",\"hp\":" << hp
+								<< ",\"maxHp\":" << maxHp
+								<< ",\"hpPct\":" << hpPct
+								<< '}';
+						}
+						if (!underCon && objPos != nullptr)
+						{
+							if (ContainModuleInterface* c = obj->getContain())
+							{
+								const Int maxSlots = c->getContainMax();
+								if (maxSlots > 0 && (c->isGarrisonable() || c->isTunnelContain() || c->isPassengerAllowedToFire()
+									|| objTname.find("InternetCenter") != std::string::npos))
+								{
+									const Int curCnt = static_cast<Int>(c->getContainCount());
+									const Int openSlots = std::max(0, maxSlots - curCnt);
+									if (!firstGarr)
+										garrisonableArr << ',';
+									firstGarr = false;
+									garrisonableArr << "{\"objectId\":" << static_cast<int>(obj->getID())
+										<< ",\"template\":" << jsonQuote(objTname)
+										<< ",\"owner\":\"local\""
+										<< ",\"x\":" << objPos->x
+										<< ",\"y\":" << objPos->y
+										<< ",\"count\":" << curCnt
+										<< ",\"max\":" << maxSlots
+										<< ",\"openSlots\":" << openSlots
+										<< ",\"isTunnel\":" << (c->isTunnelContain() ? "true" : "false")
+										<< ",\"hpPct\":" << hpPct
+										<< '}';
+								}
+							}
 						}
 					}
 					if (obj->isKindOf(KINDOF_COMMANDCENTER))
@@ -4248,41 +4852,303 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 				else if (obj->isKindOf(KINDOF_DOZER))
 				{
 					++builderCount;
+					AIUpdateInterface* dAiIf = obj->getAIUpdateInterface();
+					DozerAIInterface* dozerAi = dAiIf ? dAiIf->getDozerAIInterface() : nullptr;
+					if (dozerAi == nullptr || dozerAi->getCurrentTask() == DOZER_TASK_INVALID)
+						++idleBuilderCount;
+				}
+				else if (obj->isKindOf(KINDOF_HARVESTER))
+				{
+					++harvesterCount;
 				}
 				else if ((obj->isKindOf(KINDOF_INFANTRY) || obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_AIRCRAFT))
-					&& !obj->isKindOf(KINDOF_HARVESTER))
+					&& !obj->isKindOf(KINDOF_HARVESTER)
+					&& obj->getAIUpdateInterface() != nullptr
+					&& !obj->isKindOf(KINDOF_EMP_HARDENED)
+					&& !obj->isKindOf(KINDOF_DRONE)
+					&& !obj->isKindOf(KINDOF_PARACHUTE)
+					&& objTname.compare(0, 13, "ToxicInfantry") != 0
+					&& objTname != "ChinaArtilleryCannon")
 				{
 					++armyCount;
+					const Int unitCost = obj->getTemplate() ? obj->getTemplate()->calcCostToBuild(local) : 0;
 					if (obj->getTemplate())
 					{
-						armyTotalCost += obj->getTemplate()->calcCostToBuild(local);
-						++localArmyTemplates[obj->getTemplate()->getName().str()];
+						armyTotalCost += unitCost;
+						++localArmyTemplates[objTname];
+					}
+					if (obj->getContainedBy() == nullptr
+						&& !obj->isKindOf(KINDOF_DOZER)
+						&& !obj->isKindOf(KINDOF_HARVESTER)
+						&& !obj->isKindOf(KINDOF_MONEY_HACKER)
+						&& !obj->isKindOf(KINDOF_TRANSPORT)
+						&& !obj->isKindOf(KINDOF_INERT)
+						&& !obj->isKindOf(KINDOF_NO_SELECT))
+					{
+						++mobileCombatCount;
+						mobileCombatCost += unitCost;
+					}
+				}
+
+				// Record genuinely ready, unlocked, non-forced special powers owned by completed local objects
+				// (both CommandSet buttons AND shortcut General's Powers registered in SpecialPowerStore).
+				if (TheSpecialPowerStore != nullptr && !obj->isDisabled() && !obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) && !obj->testStatus(OBJECT_STATUS_SOLD))
+				{
+					if (TheControlBar != nullptr)
+					{
+						if (const CommandSet* cs = TheControlBar->findCommandSet(obj->getCommandSetString()))
+						{
+							for (Int bi = 0; bi < MAX_COMMANDS_PER_SET; ++bi)
+							{
+								const CommandButton* btn = cs->getCommandButton(bi);
+								if (btn == nullptr)
+									continue;
+								const SpecialPowerTemplate* spTmpl = btn->getSpecialPowerTemplate();
+								if (spTmpl == nullptr)
+									continue;
+								if (spTmpl->getSpecialPowerType() == SPECIAL_INFANTRY_CAPTURE_BUILDING
+									|| spTmpl->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING)
+								{
+									continue;
+								}
+								if (spTmpl->getRequiredScience() != SCIENCE_INVALID && !local->hasScience(spTmpl->getRequiredScience()))
+									continue;
+								SpecialPowerModuleInterface* spMod = obj->getSpecialPowerModule(spTmpl);
+								if (spMod != nullptr && spMod->isReady()
+									&& TheSpecialPowerStore->canUseSpecialPower(obj, spTmpl)
+									&& TheControlBar->getCommandAvailability(btn, obj, nullptr) == COMMAND_AVAILABLE)
+								{
+									readySpecialPowers.insert(spTmpl->getName().str());
+								}
+							}
+						}
+					}
+					const Int numSp = TheSpecialPowerStore->getNumSpecialPowers();
+					for (Int si = 0; si < numSp; ++si)
+					{
+						const SpecialPowerTemplate* spTmpl = TheSpecialPowerStore->getSpecialPowerTemplateByIndex(static_cast<UnsignedInt>(si));
+						if (spTmpl == nullptr)
+							continue;
+						if (spTmpl->getSpecialPowerType() == SPECIAL_INFANTRY_CAPTURE_BUILDING
+							|| spTmpl->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING)
+						{
+							continue;
+						}
+						SpecialPowerModuleInterface* spMod = obj->getSpecialPowerModule(spTmpl);
+						if (spMod == nullptr || !spMod->isReady())
+							continue;
+						if (spTmpl->getRequiredScience() != SCIENCE_INVALID && !local->hasScience(spTmpl->getRequiredScience()))
+							continue;
+						if (TheUnlockRegistry != nullptr && TheArchipelagoState != nullptr
+							&& TheUnlockRegistry->findGroupForTemplate(spTmpl->getName()) != nullptr
+							&& !TheArchipelagoState->isUnitUnlocked(spTmpl->getName()))
+						{
+							continue;
+						}
+						if (TheSpecialPowerStore->canUseSpecialPower(obj, spTmpl))
+						{
+							readySpecialPowers.insert(spTmpl->getName().str());
+						}
 					}
 				}
 			}
-			else if (haveBaseAnchor && local != nullptr && ctrl != nullptr && ctrl != neutral
-				&& local->getRelationship(obj->getTeam()) == ENEMIES)
+			else if (ctrl == neutral && local != nullptr && objPos != nullptr
+				&& obj->isKindOf(KINDOF_STRUCTURE) && !obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) && !obj->testStatus(OBJECT_STATUS_SOLD))
 			{
-				if ((obj->isKindOf(KINDOF_INFANTRY) || obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_AIRCRAFT))
-					&& !(TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(obj)))
+				if (ContainModuleInterface* c = obj->getContain())
 				{
-					if (const Coord3D* p = obj->getPosition())
+					const Int maxSlots = c->getContainMax();
+					if (maxSlots > 0 && c->isGarrisonable())
 					{
-						const Real dx = p->x - baseAnchor.x;
-						const Real dy = p->y - baseAnchor.y;
-						if ((dx * dx + dy * dy) <= threatRadiusSq)
+						const Player* apparent = c->getApparentControllingPlayer(local);
+						if (apparent == nullptr || apparent == neutral || apparent == local)
 						{
-							++waveEnemyCount;
-							if (obj->getTemplate())
+							bool inRange = !haveBaseAnchor;
+							if (haveBaseAnchor)
 							{
-								waveEnemyCost += obj->getTemplate()->calcCostToBuild(ctrl);
-								++waveEnemyTemplates[obj->getTemplate()->getName().str()];
+								const Real gdx = objPos->x - baseAnchor.x;
+								const Real gdy = objPos->y - baseAnchor.y;
+								inRange = (gdx * gdx + gdy * gdy) <= garrisonSearchRadiusSq;
+							}
+							if (inRange)
+							{
+								BodyModuleInterface* gBody = obj->getBodyModule();
+								const Real gHp = gBody ? gBody->getHealth() : 0.0f;
+								const Real gMaxHp = gBody ? gBody->getMaxHealth() : 0.0f;
+								const double gHpPct = gMaxHp > 0.0f ? ((static_cast<double>(gHp) / static_cast<double>(gMaxHp)) * 100.0) : 0.0;
+								const Int curCnt = static_cast<Int>(c->getContainCount());
+								const Int openSlots = std::max(0, maxSlots - curCnt);
+								if (!firstGarr)
+									garrisonableArr << ',';
+								firstGarr = false;
+								garrisonableArr << "{\"objectId\":" << static_cast<int>(obj->getID())
+									<< ",\"template\":" << jsonQuote(objTname)
+									<< ",\"owner\":\"neutral\""
+									<< ",\"x\":" << objPos->x
+									<< ",\"y\":" << objPos->y
+									<< ",\"count\":" << curCnt
+									<< ",\"max\":" << maxSlots
+									<< ",\"openSlots\":" << openSlots
+									<< ",\"isTunnel\":false"
+									<< ",\"hpPct\":" << gHpPct
+									<< '}';
 							}
 						}
 					}
 				}
 			}
+			else if (local != nullptr && ctrl != nullptr && ctrl != neutral
+				&& local->getRelationship(obj->getTeam()) == ENEMIES)
+			{
+				// Fog-of-war honest enemy structure telemetry (only CLEAR, PARTIAL_CLEAR, or FOGGED).
+				// Exclude neutral/garrisoned civilian houses, bridges, tech props, and 0-HP rubble so
+				// pushing armies only target enemy faction buildings (KINDOF_MP_COUNT_FOR_VICTORY) and GLA holes.
+				if (obj->isKindOf(KINDOF_STRUCTURE)
+					&& !obj->testStatus(OBJECT_STATUS_SOLD)
+					&& !obj->testStatus(OBJECT_STATUS_DESTROYED)
+					&& !obj->isKindOf(KINDOF_BRIDGE)
+					&& !obj->isKindOf(KINDOF_LANDMARK_BRIDGE)
+					&& !obj->isKindOf(KINDOF_BRIDGE_TOWER)
+					&& !obj->isKindOf(KINDOF_TECH_BUILDING)
+					&& objPos != nullptr)
+				{
+					const bool isSw = obj->isKindOf(KINDOF_FS_SUPERWEAPON)
+						|| objTname.find("ParticleCannon") != std::string::npos
+						|| objTname.find("NuclearMissile") != std::string::npos
+						|| objTname.find("ScudStorm") != std::string::npos;
+					const bool isDef = obj->isKindOf(KINDOF_FS_BASE_DEFENSE);
+					const bool isProd = (obj->getProductionUpdateInterface() != nullptr) || obj->isKindOf(KINDOF_COMMANDCENTER);
+					const bool countsForVic = obj->isKindOf(KINDOF_MP_COUNT_FOR_VICTORY) ? true : false;
+					const bool isRebuildHole = obj->isKindOf(KINDOF_REBUILD_HOLE) ? true : false;
+					if (!countsForVic && !isSw && !isDef && !isProd && !isRebuildHole)
+						continue;
+
+					const ObjectShroudStatus ss = obj->getShroudedStatus(local->getPlayerIndex());
+					if (ss == OBJECTSHROUD_CLEAR || ss == OBJECTSHROUD_PARTIAL_CLEAR || ss == OBJECTSHROUD_FOGGED)
+					{
+						const bool hiddenStealth = obj->testStatus(OBJECT_STATUS_STEALTHED)
+							&& !obj->testStatus(OBJECT_STATUS_DETECTED)
+							&& !obj->testStatus(OBJECT_STATUS_DISGUISED);
+						if (!hiddenStealth)
+						{
+							BodyModuleInterface* eBody = obj->getBodyModule();
+							const Real eHp = eBody ? eBody->getHealth() : 0.0f;
+							const Real eMaxHp = eBody ? eBody->getMaxHealth() : 0.0f;
+							if (eHp <= 0.5f || eMaxHp <= 0.0f)
+								continue;
+							const double eHpPct = (static_cast<double>(eHp) / static_cast<double>(eMaxHp)) * 100.0;
+							if (!firstVisEnemy)
+								visibleEnemyStructuresArr << ',';
+							firstVisEnemy = false;
+							visibleEnemyStructuresArr << "{\"objectId\":" << static_cast<int>(obj->getID())
+								<< ",\"template\":" << jsonQuote(objTname)
+								<< ",\"x\":" << objPos->x
+								<< ",\"y\":" << objPos->y
+								<< ",\"hpPct\":" << eHpPct
+								<< ",\"shroud\":" << jsonQuote(ss == OBJECTSHROUD_FOGGED ? "fogged" : "clear")
+								<< ",\"isSuperweapon\":" << (isSw ? "true" : "false")
+								<< ",\"isDefense\":" << (isDef ? "true" : "false")
+								<< ",\"isProducer\":" << (isProd ? "true" : "false")
+								<< ",\"countsForVictory\":" << (countsForVic ? "true" : "false")
+								<< ",\"isRebuildHole\":" << (isRebuildHole ? "true" : "false")
+								<< '}';
+						}
+					}
+				}
+				else if (haveBaseAnchor && objPos != nullptr
+					&& (obj->isKindOf(KINDOF_INFANTRY) || obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_AIRCRAFT))
+					&& !(TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(obj)))
+				{
+					// Exclude Anthrax death-effect dummy units and AP-check Angry Mob child members.
+					if (objTname.compare(0, 13, "ToxicInfantry") == 0)
+						continue;
+					if (objTname.compare(0, 19, "GLAInfantryAngryMob") == 0)
+					{
+						bool isApMobChild = (apAngryMobTeams.find(obj->getTeam()) != apAngryMobTeams.end());
+						if (!isApMobChild)
+						{
+							for (size_t mi = 0; mi < apAngryMobPositions.size(); ++mi)
+							{
+								const Real mdx = objPos->x - apAngryMobPositions[mi].x;
+								const Real mdy = objPos->y - apAngryMobPositions[mi].y;
+								if ((mdx * mdx + mdy * mdy) <= (650.0f * 650.0f))
+								{
+									isApMobChild = true;
+									break;
+								}
+							}
+						}
+						if (isApMobChild)
+							continue;
+					}
+					const Real dx = objPos->x - baseAnchor.x;
+					const Real dy = objPos->y - baseAnchor.y;
+					if ((dx * dx + dy * dy) <= threatRadiusSq)
+					{
+						++waveEnemyCount;
+						waveSumX += objPos->x;
+						waveSumY += objPos->y;
+						if (obj->getTemplate())
+						{
+							waveEnemyCost += obj->getTemplate()->calcCostToBuild(ctrl);
+							++waveEnemyTemplates[objTname];
+						}
+					}
+				}
+			}
 		}
+	}
+	techBuildingsArr << ']';
+	garrisonableArr << ']';
+	damagedStructuresArr << ']';
+	unfinishedStructuresArr << ']';
+	visibleEnemyStructuresArr << ']';
+
+	std::ostringstream readySpArr;
+	readySpArr << '[';
+	bool firstSp = true;
+	for (std::set<std::string>::const_iterator it = readySpecialPowers.begin(); it != readySpecialPowers.end(); ++it)
+	{
+		if (!firstSp)
+			readySpArr << ',';
+		firstSp = false;
+		readySpArr << jsonQuote(*it);
+	}
+	readySpArr << ']';
+
+	bool hasCaptureUpgrade = false;
+	if (local != nullptr && TheUpgradeCenter != nullptr)
+	{
+		if (const UpgradeTemplate* capUpg = TheUpgradeCenter->findUpgrade(AsciiString("Upgrade_InfantryCaptureBuilding")))
+			hasCaptureUpgrade = (local->hasUpgradeComplete(capUpg) == TRUE);
+	}
+	const Int sciPoints = local ? local->getSciencePurchasePoints() : 0;
+	const Int powerProd = (local && local->getEnergy()) ? local->getEnergy()->getProduction() : 0;
+	const Int powerCons = (local && local->getEnergy()) ? local->getEnergy()->getConsumption() : 0;
+	const bool powerOk = (local && local->getEnergy()) ? (local->getEnergy()->hasSufficientPower() == TRUE) : true;
+
+	std::ostringstream waveCentroidJson;
+	if (waveEnemyCount > 0)
+	{
+		waveCentroidJson << std::fixed << std::setprecision(1)
+			<< "{\"x\":" << (waveSumX / static_cast<Real>(waveEnemyCount))
+			<< ",\"y\":" << (waveSumY / static_cast<Real>(waveEnemyCount))
+			<< '}';
+	}
+	else
+	{
+		waveCentroidJson << "null";
+	}
+
+	std::ostringstream baseAnchorJson;
+	if (haveBaseAnchor)
+	{
+		baseAnchorJson << std::fixed << std::setprecision(1)
+			<< "{\"x\":" << baseAnchor.x << ",\"y\":" << baseAnchor.y << '}';
+	}
+	else
+	{
+		baseAnchorJson << "null";
 	}
 
 	const double ccHpPct = (ccMaxHpSum > 0.0f) ? ((static_cast<double>(ccHpSum) / static_cast<double>(ccMaxHpSum)) * 100.0) : 0.0;
@@ -4347,15 +5213,31 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"supplyValueRemaining\":" << (supplyBoxesRemaining * boxValue)
 		<< ",\"armyCount\":" << armyCount
 		<< ",\"armyTotalCost\":" << armyTotalCost
+		<< ",\"mobileCombatCount\":" << mobileCombatCount
+		<< ",\"mobileCombatCost\":" << mobileCombatCost
 		<< ",\"builderCount\":" << builderCount
+		<< ",\"idleBuilderCount\":" << idleBuilderCount
+		<< ",\"harvesterCount\":" << harvesterCount
 		<< ",\"localStructures\":" << formatCountMapJson(localStructures)
 		<< ",\"localCompletedStructures\":" << formatCountMapJson(localCompletedStructures)
+		<< ",\"localUnfinishedStructures\":" << unfinishedStructuresArr.str()
 		<< ",\"localArmyTemplates\":" << formatCountMapJson(localArmyTemplates)
 		<< ",\"commandCenterCount\":" << ccCount
 		<< ",\"commandCenterHpPct\":" << ccHpPct
 		<< ",\"productionBuildingCount\":" << prodCount
 		<< ",\"productionBuildingHpPct\":" << prodHpPct
-		<< ",\"enemyWavePressureNearBase\":{\"unitCount\":" << waveEnemyCount << ",\"totalCost\":" << waveEnemyCost << ",\"radius\":" << m_baseThreatRadius << ",\"templates\":" << formatCountMapJson(waveEnemyTemplates) << "}"
+		<< ",\"baseAnchor\":" << baseAnchorJson.str()
+		<< ",\"sciencePurchasePoints\":" << sciPoints
+		<< ",\"powerProduction\":" << powerProd
+		<< ",\"powerConsumption\":" << powerCons
+		<< ",\"hasSufficientPower\":" << (powerOk ? "true" : "false")
+		<< ",\"hasCaptureUpgrade\":" << (hasCaptureUpgrade ? "true" : "false")
+		<< ",\"readySpecialPowers\":" << readySpArr.str()
+		<< ",\"neutralTechBuildings\":" << techBuildingsArr.str()
+		<< ",\"garrisonableBuildings\":" << garrisonableArr.str()
+		<< ",\"localDamagedStructures\":" << damagedStructuresArr.str()
+		<< ",\"visibleEnemyStructures\":" << visibleEnemyStructuresArr.str()
+		<< ",\"enemyWavePressureNearBase\":{\"unitCount\":" << waveEnemyCount << ",\"totalCost\":" << waveEnemyCost << ",\"radius\":" << m_baseThreatRadius << ",\"centroid\":" << waveCentroidJson.str() << ",\"templates\":" << formatCountMapJson(waveEnemyTemplates) << "}"
 		<< ",\"spawnedChecks\":{\"alive\":" << spawnedAlive << ",\"completed\":" << completedOnMap << ",\"total\":" << configuredTotal << ",\"units\":" << spawnedUnitsArr.str() << "}"
 		<< ",\"counters\":{\"checkKills\":" << m_checkKillCount
 		<< ",\"lockRefusals\":" << m_lockRefusalCount

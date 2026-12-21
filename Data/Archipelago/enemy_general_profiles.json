@@ -44,7 +44,8 @@
         "Lazr_AmericaVehicleSentryDrone",
         "Lazr_AmericaTankCrusader",
         "Lazr_AmericaVehicleComanche",
-        "Lazr_AmericaInfantryColonelBurton"
+        "Lazr_AmericaInfantryColonelBurton",
+        "Lazr_AmericaTankAvenger"
       ],
       "difficulty": {
         "easy": { "defense_strength": 30, "objective_strength": 50 },
@@ -58,7 +59,8 @@
         "SupW_AmericaInfantryMissileDefender",
         "SupW_AmericaInfantryRanger",
         "SupW_AmericaVehicleComanche",
-        "SupW_AmericaInfantryPathfinder"
+        "SupW_AmericaInfantryPathfinder",
+        "SupW_AmericaJetAurora"
       ],
       "difficulty": {
         "easy": { "defense_strength": 35, "objective_strength": 55 },
@@ -90,7 +92,12 @@
         "Slth_GLAInfantryTerrorist",
         "Slth_GLAVehicleRocketBuggy",
         "Slth_GLAInfantryTunnelDefender",
-        "Slth_GLAVehicleQuadCannon"
+        "Slth_GLAVehicleQuadCannon",
+        "GLAVehicleTechnicalChassisOne",
+        "GLAVehicleTechnicalChassisTwo",
+        "GLAVehicleTechnicalChassisThree",
+        "GLAVehicleCombatBikeTerrorist",
+        "GLAInfantryTerrorist"
       ],
       "difficulty": {
         "easy": { "defense_strength": 30, "objective_strength": 52 },
@@ -105,7 +112,8 @@
         "Chem_GLAInfantryRebel",
         "Chem_GLAVehicleQuadCannon",
         "Chem_GLAInfantryTerrorist",
-        "Chem_GLAVehicleScudLauncher"
+        "Chem_GLAVehicleScudLauncher",
+        "Chem_GLAVehicleBombTruck"
       ],
       "difficulty": {
         "easy": { "defense_strength": 30, "objective_strength": 50 },

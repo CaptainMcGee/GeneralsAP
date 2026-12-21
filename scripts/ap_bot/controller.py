@@ -1,0 +1,230 @@
+"""Top-level MacroBotV2Controller coordinating pure Zero Hour subsystems under an APM governor."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .air_powers import AirAndPowersManager
+from .apm import ApmGovernor
+from .army import ArmyManager
+from .config import merge_general_config
+from .defense import DefenseManager
+from .economy import EconomyManager
+from .tactics import TacticsManager
+
+
+class MacroBotV2Controller:
+    """Pure Zero Hour Medium-Player Macro Bot (~25-45 APM, zero AP-specific logic).
+
+    Never reads `spawnedChecks` or AP camp coordinates. Drives genuine Zero Hour
+    Hold (15m) and Win (30m) play under both retail $13k and AP cash-floor banks.
+    """
+
+    def __init__(
+        self,
+        gen_prof: dict[str, Any],
+        map_prof: dict[str, Any],
+        map_key: str,
+        kit: dict[str, Any],
+        upgrade_mode: str = "legacy",
+    ):
+        self.g = merge_general_config(gen_prof)
+        self.m = map_prof
+        self.map_key = map_key
+        self.kit = kit
+        self.groups = set(kit["groups"])
+        self.mode = str(kit["mode"])
+        self.horizon = int(kit["horizon"])
+        self.upgrade_mode = upgrade_mode
+
+        self.seq = 0
+        self.initial_cash_observed: int | None = None
+        self.reached_core_defenses = False
+        self.apm = ApmGovernor(max_orders_per_step=2, combat_step_frames=75, macro_step_frames=90)
+        self.economy = EconomyManager(self.g, self.m, self.groups, self.mode, upgrade_mode)
+        self.defense = DefenseManager(self.g, self.m, self.groups, self.mode)
+        self.army = ArmyManager(self.g, self.m, self.groups, self.mode, upgrade_mode)
+        self.air_powers = AirAndPowersManager(self.g, self.m, map_key, self.groups, self.mode)
+        self.tactics = TacticsManager(self.g, self.m, map_key, self.groups, self.mode)
+
+        self.log: list[dict[str, Any]] = []
+        self.stats: dict[str, Any] = {
+            "botVersion": "v2",
+            "totalOrders": 0,
+            "realizedApm": 0.0,
+            "techCaptureOrders": 0,
+            "repairOrders": 0,
+            "garrisonOrders": 0,
+            "superweaponOrPowerOrders": 0,
+            "scoutScanOrders": 0,
+            "initialCashObserved": None,
+        }
+
+    def _note(self, frame: int, msg: str) -> None:
+        self.log.append({"frame": frame, "min": round(frame / 1800.0, 2), "action": msg})
+        if msg.startswith("capture "):
+            self.stats["techCaptureOrders"] += 1
+        elif msg.startswith("repair "):
+            self.stats["repairOrders"] += 1
+        elif msg.startswith("garrison "):
+            self.stats["garrisonOrders"] += 1
+        elif msg.startswith("fire "):
+            self.stats["superweaponOrPowerOrders"] += 1
+        elif msg.startswith("scout_scan "):
+            self.stats["scoutScanOrders"] += 1
+
+    def next_command(self, status: dict[str, Any] | None) -> dict[str, Any]:
+        self.seq += 1
+        if status is None:
+            return {"sequence": self.seq, "command": "step", "frames": 15}
+
+        frame = int(status.get("logicFrame", 0))
+        cash = int(status.get("cash", 0))
+        if self.initial_cash_observed is None and frame >= 1:
+            self.initial_cash_observed = cash
+            self.stats["initialCashObserved"] = cash
+
+        cc_cnt = int(status.get("commandCenterCount", 0))
+        prod_cnt = int(status.get("productionBuildingCount", 0))
+        counters = status.get("counters") or {}
+        wave = status.get("enemyWavePressureNearBase") or {}
+        wave_u = int(wave.get("unitCount", 0))
+
+        if counters.get("victory") or counters.get("defeat"):
+            self._note(frame, f"mission_ended victory={counters.get('victory')} defeat={counters.get('defeat')}")
+            self._sync_stats(frame)
+            return {"sequence": self.seq, "command": "quit"}
+        if frame >= self.horizon:
+            self._note(frame, "reached_horizon")
+            self._sync_stats(frame)
+            return {"sequence": self.seq, "command": "quit"}
+        if frame > 120 and cc_cnt == 0 and prod_cnt == 0:
+            self._note(frame, "base_wiped_defeat")
+            self._sync_stats(frame)
+            return {"sequence": self.seq, "command": "quit"}
+
+        anchor_raw = status.get("baseAnchor")
+        base_anchor = (
+            (float(anchor_raw["x"]), float(anchor_raw["y"]))
+            if isinstance(anchor_raw, dict) and "x" in anchor_raw and "y" in anchor_raw
+            else tuple(self.m["pStart"])
+        )
+
+        all_structs = status.get("localStructures") or {}
+        done_structs = status.get("localCompletedStructures") or {}
+        army_tmpls = status.get("localArmyTemplates") or {}
+        garrisonable = status.get("garrisonableBuildings") or []
+        garrisoned_inf_cnt = sum(
+            int(b.get("count", 0))
+            for b in garrisonable
+            if b.get("owner") == "local" and "InternetCenter" not in str(b.get("template", ""))
+        )
+        live_inf = int(army_tmpls.get(self.g["rifle"], 0)) + int(army_tmpls.get(self.g["rocket"], 0))
+        ungarrisoned_inf = max(0, live_inf - garrisoned_inf_cnt)
+        ground_siege = int(army_tmpls.get(self.g["siege"], 0)) if self.g.get("siege") != self.g.get("heli") else 0
+        veh_combat_cnt = (
+            int(army_tmpls.get(self.g["mobileAA"], 0))
+            + int(army_tmpls.get(self.g["frontline"], 0))
+            + ground_siege
+        )
+        if (
+            "Shared_BaseDefenses" not in self.groups
+            or (
+                int(all_structs.get(self.g["defAA"], 0)) >= 2
+                and int(all_structs.get(self.g["defSec"], 0)) >= 1
+            )
+            or (
+                frame >= 4500
+                and (int(all_structs.get(self.g["defAA"], 0)) + int(all_structs.get(self.g["defSec"], 0))) >= 2
+            )
+        ):
+            self.reached_core_defenses = True
+        has_core_defenses = self.reached_core_defenses
+
+        hacker_tmpl = self.g.get("hacker", "")
+        hacker_cnt = int(army_tmpls.get(hacker_tmpl, 0)) if hacker_tmpl else 0
+        fallback_mobile = max(0, int(status.get("armyCount", 0)) - garrisoned_inf_cnt - hacker_cnt)
+        mobile_combat_cnt = int(status.get("mobileCombatCount", fallback_mobile))
+        mobile_combat_cost = int(status.get("mobileCombatCost", int(status.get("armyTotalCost", 0))))
+        builder_cnt = int(status.get("builderCount", 1 if cc_cnt > 0 else 0))
+
+        ctx: dict[str, Any] = {
+            "status": status,
+            "frame": frame,
+            "cash": cash,
+            "initial_cash": self.initial_cash_observed if self.initial_cash_observed is not None else cash,
+            "supply_income": int(status.get("supplyIncomeTotal", 0)),
+            "cc_cnt": cc_cnt,
+            "prod_cnt": prod_cnt,
+            "builder_cnt": builder_cnt,
+            "idle_builders": int(status.get("idleBuilderCount", builder_cnt)),
+            "harvester_cnt": int(status.get("harvesterCount", 0)),
+            "army_cnt": int(status.get("armyCount", 0)),
+            "army_cost": int(status.get("armyTotalCost", 0)),
+            "all_structs": all_structs,
+            "done_structs": done_structs,
+            "unfinished_structs": status.get("localUnfinishedStructures") or [],
+            "army_tmpls": army_tmpls,
+            "garrisoned_inf_cnt": garrisoned_inf_cnt,
+            "ungarrisoned_inf": ungarrisoned_inf,
+            "veh_combat_cnt": veh_combat_cnt,
+            "mobile_combat_cnt": mobile_combat_cnt,
+            "mobile_combat_cost": mobile_combat_cost,
+            "ground_siege_cnt": ground_siege,
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "has_core_defenses": has_core_defenses,
+            "wave_u": wave_u,
+            "wave_centroid": wave.get("centroid"),
+            "tech_buildings": status.get("neutralTechBuildings") or [],
+            "garrisonable": garrisonable,
+            "damaged_structs": status.get("localDamagedStructures") or [],
+            "visible_enemy": status.get("visibleEnemyStructures") or [],
+            "ready_powers": set(status.get("readySpecialPowers") or []),
+            "base_anchor": base_anchor,
+            "pushing": self.tactics.pushing,
+            "econ_last_build_frame": self.economy.last_build_frame,
+            "note": lambda m: self._note(frame, m),
+        }
+
+        # Strict priority queue capped by ApmGovernor (max 2 orders/step -> ~25-40 APM).
+        candidates = (
+            self.economy.maybe_urgent_builder,
+            self.tactics.maybe_defend_base,
+            self.economy.maybe_core_infra,
+            self.defense.maybe_build_defense,
+            self.air_powers.maybe_build_airfield,
+            self.army.maybe_upgrade,
+            self.air_powers.maybe_fire_offensive_power,
+            self.air_powers.maybe_scout_scan,
+            self.army.maybe_produce_ground,
+            self.air_powers.maybe_produce_aircraft,
+            self.defense.maybe_garrison,
+            self.economy.maybe_capture_or_hack,
+            self.defense.maybe_repair,
+            self.air_powers.maybe_air_strike,
+            self.tactics.maybe_stage_forward,
+            self.tactics.maybe_scout_probe,
+            self.tactics.maybe_push_or_ferry,
+        )
+
+        actions: list[dict[str, Any]] = []
+        for fn in candidates:
+            if len(actions) >= self.apm.max_orders_per_step:
+                break
+            act = fn(ctx)
+            if act is not None:
+                actions.append(act)
+
+        self.apm.commit_orders(len(actions))
+        self._sync_stats(frame)
+        step_frames = self.apm.next_step_frames(frame, in_combat=(wave_u > 0), pushing=self.tactics.pushing)
+
+        cmd: dict[str, Any] = {"sequence": self.seq, "command": "step", "frames": step_frames}
+        if actions:
+            cmd["appendActions"] = actions
+        return cmd
+
+    def _sync_stats(self, frame: int) -> None:
+        self.stats["totalOrders"] = self.apm.total_orders
+        self.stats["realizedApm"] = self.apm.realized_apm(frame)

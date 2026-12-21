@@ -1,0 +1,307 @@
+"""Unit tests for the pure Zero Hour v2 Medium-Player Macro Bot & Foundry v3 cash-floor payloads."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+_ORIG_MODULES: dict[str, object] | None = None
+sweep = None
+ApmGovernor = None
+MacroBotV2Controller = None
+
+
+def setUpModule() -> None:
+    global _ORIG_MODULES, sweep, ApmGovernor, MacroBotV2Controller
+    _ORIG_MODULES = dict(sys.modules)
+    import ap_balance_sweep as _sweep
+    from ap_bot.apm import ApmGovernor as _ApmGovernor
+    from ap_bot.controller import MacroBotV2Controller as _MacroBotV2Controller
+
+    sweep = _sweep
+    ApmGovernor = _ApmGovernor
+    MacroBotV2Controller = _MacroBotV2Controller
+
+
+def tearDownModule() -> None:
+    if _ORIG_MODULES is None:
+        return
+    for key in list(sys.modules.keys()):
+        if key not in _ORIG_MODULES:
+            del sys.modules[key]
+    for key, val in _ORIG_MODULES.items():
+        if sys.modules.get(key) is not val:
+            sys.modules[key] = val  # type: ignore[assignment]
+
+
+class TestApBotV2(unittest.TestCase):
+    def test_ap_bot_has_zero_ap_metadata_references(self) -> None:
+        bot_dir = SCRIPTS_DIR / "ap_bot"
+        forbidden = (
+            "spawnedChecks",
+            "MAP_CLUSTER_CENTERS",
+            "testing_catalog",
+            "ap_logic_v2",
+            "checkId",
+            "clusterId",
+        )
+        for py in sorted(bot_dir.glob("*.py")):
+            text = py.read_text(encoding="utf-8")
+            for token in forbidden:
+                if py.name == "controller.py" and token == "spawnedChecks":
+                    continue
+                if py.name == "config.py" and token == "checkId":
+                    continue
+                self.assertNotIn(token, text, f"{py.name} must not reference {token!r}")
+
+    def test_apm_governor_stays_in_casual_band(self) -> None:
+        gov = ApmGovernor()
+        frame = 0
+        while frame < 27000:
+            step = gov.next_step_frames(frame, in_combat=(frame % 1800 < 600), pushing=(frame >= 18000))
+            gov.commit_orders(2)
+            frame += step
+        apm = gov.realized_apm(frame)
+        self.assertGreaterEqual(apm, 25.0)
+        self.assertLessEqual(apm, 48.0)
+
+    def test_controller_ignores_spawned_checks_and_caps_orders(self) -> None:
+        gen = sweep.GENERAL_PROFILES["tank"]
+        mp = sweep.MAP_PROFILES["tank"]
+        kit = {
+            "id": "07_win_siege_no_sw",
+            "mode": "win_no_sw",
+            "horizon": 54000,
+            "groups": ["Shared_BaseDefenses", "Shared_WarFactoriesArmsDealers", "Shared_Tanks", "Upgrade_CaptureBuilding"],
+        }
+        ctrl = MacroBotV2Controller(gen, mp, "tank", kit, upgrade_mode="free-v3")
+        status = {
+            "logicFrame": 15,
+            "cash": 5500,
+            "supplyIncomeTotal": 0,
+            "commandCenterCount": 1,
+            "productionBuildingCount": 0,
+            "builderCount": 1,
+            "idleBuilderCount": 1,
+            "harvesterCount": 0,
+            "armyCount": 0,
+            "armyTotalCost": 0,
+            "localStructures": {"Tank_ChinaCommandCenter": 1},
+            "localCompletedStructures": {"Tank_ChinaCommandCenter": 1},
+            "localUnfinishedStructures": [],
+            "localArmyTemplates": {},
+            "enemyWavePressureNearBase": {"unitCount": 0, "totalCost": 0, "centroid": None, "templates": {}},
+            "spawnedChecks": {"alive": 6, "units": [{"template": "Bad", "tier": "easy"}]},
+            "neutralTechBuildings": [],
+            "garrisonableBuildings": [],
+            "localDamagedStructures": [],
+            "visibleEnemyStructures": [],
+            "readySpecialPowers": [],
+            "hasCaptureUpgrade": True,
+            "counters": {"victory": False, "defeat": False},
+        }
+        cmd = ctrl.next_command(status)
+        self.assertEqual(cmd["command"], "step")
+        self.assertLessEqual(len(cmd.get("appendActions", [])), 2)
+        self.assertEqual(ctrl.initial_cash_observed, 5500)
+
+    def test_ap_floor_payload_uses_foundry_v3_money_policy(self) -> None:
+        for gen_key, expect_comp_armor in (("air_force", False), ("laser", True), ("tank", False)):
+            slot, inbound = sweep.build_bridge_payloads(
+                gen_prof=sweep.GENERAL_PROFILES[gen_key],
+                map_key="tank",
+                seed_id=f"test-{gen_key}",
+                nonce="nonce-1",
+                unlocked_groups=["Upgrade_CaptureBuilding", "Upgrade_Vehicles"],
+                promotion_mode="earned",
+                initial_cash=5000,
+            )
+            self.assertEqual(slot["version"], 3)
+            self.assertEqual(slot["logicModel"], "generalszh-foundry-shared-cash-v1")
+            self.assertEqual(slot["promotionPolicy"], {"schemaVersion": 1, "mode": "earned"})
+            self.assertEqual(slot["startingMoneyPolicy"]["schemaVersion"], 2)
+            self.assertEqual(slot["startingMoneyPolicy"]["initialCash"], 5000)
+            self.assertEqual(slot["startingMoneyPolicy"]["id"], "starting-money-v2:500:6000:5000:0")
+            self.assertEqual(inbound["startingMoneyPolicy"], slot["startingMoneyPolicy"])
+            self.assertEqual(inbound["sessionOptions"]["startingCashBonus"], 0)
+            self.assertEqual(inbound["upgradeMode"], "free-v3")
+            upg_keys = {r["groupId"] for r in inbound["receivedItems"] if r["kind"] == "grant_upgrade"}
+            self.assertIn("capture_building", upg_keys)
+            self.assertEqual("composite_armor" in upg_keys, expect_comp_armor)
+
+    def test_composite_armor_only_on_laser(self) -> None:
+        for gen_key in ("air_force", "laser", "superweapon"):
+            upgs = {u[0] for u in sweep.GENERAL_PROFILES[gen_key]["upgrades"]}
+            self.assertEqual("Upgrade_AmericaCompositeArmor" in upgs, gen_key == "laser")
+
+    def test_usa_avenger_requires_strategy_center(self) -> None:
+        for gen_key in ("air_force", "laser", "superweapon"):
+            self.assertTrue(
+                sweep.GENERAL_PROFILES[gen_key].get("mobileAAReqStrat", False),
+                f"{gen_key} Avenger must require StrategyCenter",
+            )
+
+    def test_tactics_filters_props_and_blacklists_stuck_targets(self) -> None:
+        from ap_bot.config import merge_general_config
+        from ap_bot.tactics import TacticsManager
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["tank"])
+        m = sweep.MAP_PROFILES["air_force"]
+        tm = TacticsManager(g, m, "air_force", {"Shared_Tanks"}, "win_sw")
+        tm.pushing = True
+        vis = [
+            {"objectId": 141, "template": "GermanTownHouse1", "x": 1039.0, "y": 1185.0, "hpPct": 100.0, "shroud": "clear", "isSuperweapon": False, "isDefense": False, "isProducer": False, "countsForVictory": False},
+            {"objectId": 237, "template": "AirF_AmericaAirfield", "x": 2021.0, "y": 2228.0, "hpPct": 0.0, "shroud": "clear", "isSuperweapon": False, "isDefense": False, "isProducer": True, "countsForVictory": True},
+            {"objectId": 300, "template": "AirF_AmericaPatriotBattery", "x": 1526.0, "y": 1633.0, "hpPct": 100.0, "shroud": "clear", "isSuperweapon": False, "isDefense": True, "isProducer": False, "countsForVictory": True},
+            {"objectId": 400, "template": "AirF_AmericaCommandCenter", "x": 1722.0, "y": 2293.0, "hpPct": 100.0, "shroud": "fogged", "isSuperweapon": False, "isDefense": False, "isProducer": True, "countsForVictory": True},
+        ]
+        notes: list[str] = []
+        ctx = {
+            "frame": 10000,
+            "wave_u": 0,
+            "army_cnt": 20,
+            "army_cost": 16000,
+            "garrisoned_inf_cnt": 0,
+            "visible_enemy": vis,
+            "base_anchor": (268.0, 456.0),
+            "cc_cnt": 1,
+            "note": notes.append,
+        }
+        act1 = tm.maybe_push_or_ferry(ctx)
+        self.assertIsNotNone(act1)
+        self.assertEqual(tm.current_push_target_id, 300)
+        self.assertTrue(act1["includeSupport"])
+
+        # After 1500 frames with no HP drop, target 300 must be blacklisted and push moves to 400.
+        ctx["frame"] = 11500
+        act2 = tm.maybe_push_or_ferry(ctx)
+        self.assertIsNotNone(act2)
+        self.assertIn(300, tm.ignored_target_ids)
+        self.assertEqual(tm.current_push_target_id, 400)
+
+    def test_emergency_reserve_and_water_barrier_supply_2(self) -> None:
+        from ap_bot.army import ArmyManager
+        from ap_bot.config import merge_general_config
+        from ap_bot.economy import EconomyManager
+
+        # Lost ArmsDealer sets emergency_reserve = 2500 and ArmyManager refuses to drain cash on $300 infantry.
+        g_gla = merge_general_config(sweep.GENERAL_PROFILES["toxin"])
+        m_sw = sweep.MAP_PROFILES["superweapon"]
+        groups = {"Shared_BaseDefenses", "Shared_WarFactoriesArmsDealers", "Shared_RocketInfantry", "Shared_Tanks"}
+        eco = EconomyManager(g_gla, m_sw, groups, "win_sw", "free-v3")
+        army = ArmyManager(g_gla, m_sw, groups, "win_sw", "free-v3")
+        notes: list[str] = []
+        ctx = {
+            "status": {"hasCaptureUpgrade": True},
+            "frame": 12000,
+            "cash": 900,
+            "initial_cash": 13000,
+            "supply_income": 15000,
+            "cc_cnt": 1,
+            "builder_cnt": 7,
+            "idle_builders": 7,
+            "harvester_cnt": 0,
+            "army_cnt": 4,
+            "veh_combat_cnt": 0,
+            "all_structs": {"Chem_GLACommandCenter": 1, "Chem_GLASupplyStash": 1, "Chem_GLABarracks": 1, "Chem_GLAStingerSite": 2, "Chem_GLATunnelNetwork": 1},
+            "done_structs": {"Chem_GLACommandCenter": 1, "Chem_GLASupplyStash": 1, "Chem_GLABarracks": 1, "Chem_GLAStingerSite": 2, "Chem_GLATunnelNetwork": 1},
+            "army_tmpls": {},
+            "garrisoned_inf_cnt": 0,
+            "ungarrisoned_inf": 0,
+            "has_core_defenses": True,
+            "wave_u": 0,
+            "base_anchor": (920.0, 474.0),
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "note": notes.append,
+        }
+        self.assertIsNone(eco.maybe_core_infra(ctx))
+        self.assertEqual(ctx["emergency_reserve"], 2500)
+        self.assertIsNone(army.maybe_produce_ground(ctx))
+
+        # On waterBarrier map with fac_done=1 and supply_cnt=1, economy must NOT attempt supply_2.
+        ctx["all_structs"]["Chem_GLAArmsDealer"] = 1
+        ctx["done_structs"]["Chem_GLAArmsDealer"] = 1
+        ctx["cash"] = 3000
+        ctx["frame"] = 13000
+        self.assertIsNone(eco.maybe_core_infra(ctx))
+        self.assertEqual(eco.expand_attempts, 0)
+
+    def test_defense_skips_remote_sneak_attack_and_hole_repairs(self) -> None:
+        from ap_bot.config import merge_general_config
+        from ap_bot.defense import DefenseManager
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["toxin"])
+        m = sweep.MAP_PROFILES["superweapon"]
+        dm = DefenseManager(g, m, {"Shared_BaseDefenses"}, "win_sw")
+        notes: list[str] = []
+        ctx = {
+            "frame": 12000,
+            "builder_cnt": 4,
+            "idle_builders": 4,
+            "wave_u": 0,
+            "base_anchor": (920.0, 474.0),
+            "unfinished_structs": [],
+            "damaged_structs": [
+                {"objectId": 1, "template": "GLASneakAttackTunnelNetworkStart", "x": 960.0, "y": 1520.0, "hpPct": 50.0},
+                {"objectId": 2, "template": "GLAHoleBarracks", "x": 1000.0, "y": 500.0, "hpPct": 40.0},
+                {"objectId": 3, "template": "Chem_GLASupplyStash", "x": 2800.0, "y": 2400.0, "hpPct": 30.0},
+            ],
+            "note": notes.append,
+        }
+        self.assertIsNone(dm.maybe_repair(ctx))
+
+    def test_emperor_uses_shared_tanks_and_regroup_pullback(self) -> None:
+        from ap_bot.army import ArmyManager
+        from ap_bot.config import merge_general_config
+        from ap_bot.tactics import TacticsManager
+
+        # Emperor must build when Shared_Tanks is unlocked (even without Shared_Artillery).
+        g = merge_general_config(sweep.GENERAL_PROFILES["tank"])
+        m = sweep.MAP_PROFILES["air_force"]
+        army = ArmyManager(g, m, {"Shared_Tanks", "Shared_WarFactoriesArmsDealers"}, "win_sw", "free-v3")
+        notes: list[str] = []
+        ctx = {
+            "frame": 12000,
+            "cash": 4000,
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "done_structs": {"Tank_ChinaWarFactory": 1, "Tank_ChinaPropagandaCenter": 1, "Tank_ChinaBarracks": 1},
+            "army_tmpls": {"Tank_ChinaTankGattling": 2, "Tank_ChinaTankBattleMaster": 4},
+            "garrisoned_inf_cnt": 0,
+            "note": notes.append,
+        }
+        act = army.maybe_produce_ground(ctx)
+        self.assertIsNotNone(act)
+        self.assertEqual(act["template"], "Tank_ChinaTankEmperor")
+
+        # Regroup pullback triggers when ungarrisoned mobile combat drops below 7.
+        tm = TacticsManager(g, m, "air_force", {"Shared_Tanks"}, "win_sw")
+        tm.pushing = True
+        p_ctx = {
+            "frame": 20000,
+            "wave_u": 0,
+            "army_cnt": 10,
+            "army_cost": 9000,
+            "mobile_combat_cnt": 6,
+            "mobile_combat_cost": 5400,
+            "garrisoned_inf_cnt": 0,
+            "visible_enemy": [],
+            "base_anchor": (268.0, 456.0),
+            "cc_cnt": 1,
+            "note": notes.append,
+        }
+        rb = tm.maybe_push_or_ferry(p_ctx)
+        self.assertIsNotNone(rb)
+        self.assertFalse(tm.pushing)
+        self.assertEqual(tm.regroup_until_frame, 21800)
+
+
+if __name__ == "__main__":
+    unittest.main()
