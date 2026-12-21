@@ -810,6 +810,129 @@ def _map_clusters_v3(map_key: str, profile_obj: dict[str, Any]) -> list[dict[str
     return out
 
 
+def _sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _read_json_file_strict(
+    path: Path,
+    *,
+    is_jsonl: bool = False,
+    retry_delay_sec: float = 0.05,
+    max_retries: int = 1,
+) -> tuple[Any, dict[str, Any]]:
+    """Read UTF-8 JSON/JSONL strictly with SHA-256 receipt logging and loud single retry.
+
+    Retries at most `max_retries` times (default: 1) on transient decode/control-char/bit-flip
+    errors, logging loudly to stderr and returning exact `retryCount` + `sha256` so hardware
+    flips are never silently hidden.
+    """
+    if not path.is_file():
+        return ([] if is_jsonl else {}), {
+            "sha256": "",
+            "retryCount": 0,
+            "ok": True,
+            "error": "",
+            "lineCount": 0,
+        }
+    last_error = ""
+    last_sha = ""
+    retries_used = 0
+    for attempt in range(max_retries + 1):
+        try:
+            raw_bytes = path.read_bytes()
+            last_sha = _sha256_bytes(raw_bytes)
+            text = raw_bytes.decode("utf-8")
+            if is_jsonl:
+                rows: list[Any] = []
+                for idx, line in enumerate(text.splitlines(), start=1):
+                    if not line.strip():
+                        continue
+                    try:
+                        rows.append(fixture.loads_strict_unique_keys(line))
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        raise ValueError(f"{path.name}:{idx}: {exc}") from exc
+                if retries_used > 0:
+                    print(
+                        f"[JSON-INTEGRITY-RECOVERED] {path}: recovered after {retries_used} retry "
+                        f"(sha256={last_sha[:12]})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                return rows, {
+                    "sha256": last_sha,
+                    "retryCount": retries_used,
+                    "ok": True,
+                    "error": "",
+                    "lineCount": len(rows),
+                }
+            parsed = fixture.loads_strict_unique_keys(text)
+            if retries_used > 0:
+                print(
+                    f"[JSON-INTEGRITY-RECOVERED] {path}: recovered after {retries_used} retry "
+                    f"(sha256={last_sha[:12]})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return parsed, {
+                "sha256": last_sha,
+                "retryCount": retries_used,
+                "ok": True,
+                "error": "",
+                "lineCount": 1,
+            }
+        except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+            if attempt < max_retries:
+                retries_used += 1
+                print(
+                    f"[JSON-INTEGRITY-RETRY] {path}: {last_error} (attempt {attempt + 1} failed; "
+                    f"retrying readback once)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if retry_delay_sec > 0:
+                    time.sleep(retry_delay_sec)
+            else:
+                print(
+                    f"[JSON-INTEGRITY-FAIL] {path}: {last_error} after {retries_used} retry "
+                    f"(sha256={last_sha[:12] if last_sha else 'none'})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    return ([] if is_jsonl else {}), {
+        "sha256": last_sha,
+        "retryCount": retries_used,
+        "ok": False,
+        "error": last_error,
+        "lineCount": 0,
+    }
+
+
+def _short_template_label(template: str) -> str:
+    """Shorten verbose engine template names for compact peak-wave summaries."""
+    name = str(template)
+    for prefix in ("AirF_", "Lazr_", "SupW_", "Tank_", "Infa_", "Nuke_", "Chem_", "Demo_", "Slth_", "Toxin_", "Boss_"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    for tok in ("AmericaInfantry", "AmericaVehicle", "AmericaTank", "AmericaJet",
+                "ChinaInfantry", "ChinaVehicle", "ChinaTank", "ChinaJet",
+                "GLAInfantry", "GLAVehicle", "GLATank"):
+        if name.startswith(tok):
+            name = name[len(tok):]
+            break
+    return name
+
+
+def _format_peak_wave_cell(peak_cost: int, peak_units: int, top_templates: list[dict[str, Any]]) -> str:
+    base = f"${peak_cost:,} ({peak_units}u)"
+    if not top_templates:
+        return base
+    tpl_txt = ", ".join(f"{_short_template_label(str(t['template']))}:{int(t['count'])}" for t in top_templates[:3])
+    return f"{base} [{tpl_txt}]"
+
+
 # Verified free-v3 upgrade receipts from APFreeUpgradeRegistry.h (group -> [(key, apItemId, applicable_generals)]).
 FREE_V3_UPGRADE_RECEIPTS: dict[str, list[tuple[str, int, set[int]]]] = {
     "Upgrade_CaptureBuilding": [
@@ -825,10 +948,42 @@ FREE_V3_UPGRADE_RECEIPTS: dict[str, list[tuple[str, int, set[int]]]] = {
         ("buggy_ammo", 270100303, {6, 7, 8}),
         ("ap_rockets", 270100316, {6, 7, 8}),
         ("ap_bullets", 270100315, {6, 7, 8}),
+        ("anthrax_beta", 270100317, {8}),
         ("junk_repair", 270100319, {6, 7, 8}),
         ("scorpion_rockets", 270100320, {6, 7}),
     ],
 }
+
+FREE_V3_UPGRADE_BY_KEY: dict[str, tuple[int, set[int]]] = {
+    ukey: (uid, set(gens))
+    for rows in FREE_V3_UPGRADE_RECEIPTS.values()
+    for ukey, uid, gens in rows
+}
+FREE_V3_UPGRADE_BY_KEY.update({
+    "tank_autoloader": (270100300, {3}),
+    "battle_drones": (270100302, {0, 1, 2}),
+    "flashbangs": (270100306, {0, 1, 2}),
+    "scout_drones": (270100326, {0, 1, 2}),
+    "overlord_gattling": (270100328, {3, 5}),
+})
+
+
+def _hold_economy_credit_for_kit(
+    map_key: str,
+    *,
+    supply_yield_copies: int,
+    has_free_capture: bool,
+) -> int:
+    """Compute bounded Hold economy substitute credit directly from ap_logic_v2 constants."""
+    credit = 0
+    if map_key != "superweapon" and supply_yield_copies > 0:
+        credit += min(
+            int(ap_logic_v2.SUPPLY_YIELD_HOLD_CREDIT_MAX),
+            int(supply_yield_copies) * int(ap_logic_v2.SUPPLY_YIELD_HOLD_CREDIT_PER_COPY),
+        )
+    if has_free_capture and int(ap_logic_v2.PLAYER_SIDE_OIL_COUNTS.get(map_key, 0)) >= 2:
+        credit += int(ap_logic_v2.FREE_CAPTURE_OIL_HOLD_CREDIT)
+    return min(int(ap_logic_v2.HOLD_ECONOMY_CREDIT_CAP), credit)
 
 
 def build_bridge_payloads(
@@ -847,6 +1002,7 @@ def build_bridge_payloads(
     discount_copies: int = 0,
     capture_copies: int = 0,
     reinforcement_keys: list[str] | None = None,
+    free_upgrade_keys: list[str] | None = None,
     force_v3_free_upgrades: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     gen_id = int(gen_prof["id"])
@@ -854,12 +1010,15 @@ def build_bridge_payloads(
     has_unit_support = (discount_copies > 0) or (capture_copies > 0)
     reinf_keys = [k.strip() for k in (reinforcement_keys or []) if k.strip()]
     has_reinf = bool(reinf_keys)
+    explicit_free_upgs = [k.strip() for k in (free_upgrade_keys or []) if k.strip()]
+    has_explicit_free_upgs = bool(explicit_free_upgs)
     use_v3 = (
         (promotion_mode == "shuffled_optional")
         or (initial_cash is not None)
         or has_supply_econ
         or has_unit_support
         or has_reinf
+        or has_explicit_free_upgs
         or bool(force_v3_free_upgrades)
     )
     money_policy: dict[str, Any] | None = None
@@ -956,14 +1115,29 @@ def build_bridge_payloads(
         received_items.append({"sequence": seq, "kind": "unlock_group", "groupId": gid})
     if use_v3:
         seen_upg_keys: set[str] = set()
-        for gid in unlocked_groups:
-            for ukey, u_item_id, gens in FREE_V3_UPGRADE_RECEIPTS.get(gid, []):
+        if has_explicit_free_upgs:
+            # Explicit free upgrade list isolates individual transformative upgrades
+            # without auto-expanding unrelated Upgrade_Vehicles entries.
+            for ukey in explicit_free_upgs:
+                spec = FREE_V3_UPGRADE_BY_KEY.get(ukey)
+                if spec is None:
+                    raise ValueError(f"Unknown free upgrade key: {ukey!r}")
+                u_item_id, gens = spec
                 if gen_id in gens and ukey not in seen_upg_keys:
                     seen_upg_keys.add(ukey)
                     seq += 1
                     received_items.append(
                         {"sequence": seq, "kind": "grant_upgrade", "groupId": ukey, "apItemId": u_item_id}
                     )
+        else:
+            for gid in unlocked_groups:
+                for ukey, u_item_id, gens in FREE_V3_UPGRADE_RECEIPTS.get(gid, []):
+                    if gen_id in gens and ukey not in seen_upg_keys:
+                        seen_upg_keys.add(ukey)
+                        seq += 1
+                        received_items.append(
+                            {"sequence": seq, "kind": "grant_upgrade", "groupId": ukey, "apItemId": u_item_id}
+                        )
     for pkey in (grant_promotions or []):
         seq += 1
         rec: dict[str, Any] = {"sequence": seq, "kind": "grant_promotion", "groupId": pkey}
@@ -1175,6 +1349,19 @@ def _kit_defs(
             "mode": "hold_tech",
             "dynamicHoldGroups": True,
             "forceV3FreeUpgrades": True,
+            "optInOnly": True,
+        },
+        {
+            "id": "06c_ap_hold_exact_eco",
+            "desc": "Exact ap_logic_v2.py Hold kit with bounded economy credits (Supply Income + free Capture Building deducted from Hold floor).",
+            "kind": "macro",
+            "groups": list(dict.fromkeys(base_hold + ["Shared_RocketInfantry", "Upgrade_CaptureBuilding", "Upgrade_Vehicles"])),
+            "horizon": hold_h,
+            "mode": "hold_tech",
+            "dynamicHoldGroups": True,
+            "forceV3FreeUpgrades": True,
+            "applyHoldEconomyCredit": True,
+            "defaultSupplyYieldCopies": 4,
             "optInOnly": True,
         },
         {
@@ -2003,6 +2190,7 @@ def _run_macro_kit(
     discount_copies: int = 0,
     capture_copies: int = 0,
     reinforcement_keys: list[str] | None = None,
+    free_upgrade_keys: list[str] | None = None,
     extra_groups: list[str] | None = None,
     force_v3_free_upgrades: bool = False,
 ) -> dict[str, Any]:
@@ -2039,6 +2227,7 @@ def _run_macro_kit(
         discount_copies=discount_copies,
         capture_copies=capture_copies,
         reinforcement_keys=reinforcement_keys,
+        free_upgrade_keys=free_upgrade_keys,
         force_v3_free_upgrades=bool(eff_kit.get("forceV3FreeUpgrades", False)),
     )
     upgrade_mode = str(inbound_payload.get("upgradeMode", "legacy"))
@@ -2190,6 +2379,7 @@ def _run_macro_kit(
         "discountCopies": int(discount_copies),
         "captureCopies": int(capture_copies),
         "reinforcementKeys": list(reinforcement_keys or []),
+        "freeUpgradeKeys": list(free_upgrade_keys or []),
         "extraGroups": list(extra_groups or []),
         "forceV3FreeUpgrades": bool(eff_kit.get("forceV3FreeUpgrades", False)),
     }
@@ -2221,21 +2411,29 @@ def _run_macro_kit(
         (out_dir / "controller-stats.json").write_text(json.dumps(stats_doc, indent=2) + "\n", encoding="utf-8")
 
     summary_path = out_dir / "summary.json"
-    summary_data = fixture.loads_strict_unique_keys(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    summary_raw, summary_meta = _read_json_file_strict(summary_path, is_jsonl=False)
+    summary_data = summary_raw if isinstance(summary_raw, dict) else {}
     events_path = out_dir / "events.jsonl"
-    events_count = 0
-    unique_keys_ok = True
-    json_key_error = ""
-    if events_path.is_file():
-        for idx, line in enumerate(events_path.read_text(encoding="utf-8").splitlines(), start=1):
-            if not line.strip():
-                continue
-            try:
-                fixture.loads_strict_unique_keys(line)
-            except ValueError as exc:
-                unique_keys_ok = False
-                json_key_error = f"events.jsonl:{idx}: {exc}"
-            events_count += 1
+    _events_rows, events_meta = _read_json_file_strict(events_path, is_jsonl=True)
+    events_count = int(events_meta["lineCount"])
+    events_sha256 = str(events_meta["sha256"])
+    summary_sha256 = str(summary_meta["sha256"])
+    json_retry_count = int(summary_meta["retryCount"]) + int(events_meta["retryCount"])
+    json_retried_files = [
+        name for name, m in (("summary.json", summary_meta), ("events.jsonl", events_meta))
+        if int(m["retryCount"]) > 0
+    ]
+    unique_keys_ok = bool(summary_meta["ok"]) and bool(events_meta["ok"])
+    json_key_error = "; ".join(
+        msg for msg in (str(summary_meta["error"]), str(events_meta["error"])) if msg
+    )
+    if json_retry_count > 0:
+        print(
+            f"[SWEEP-JSON-RETRY] {gen_prof['key']}:{map_key}:{kit_id} "
+            f"jsonRetryCount={json_retry_count} files={json_retried_files} eventsSha256={events_sha256[:12]}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     receipt = {
         "scenarioId": kit_id,
@@ -2249,6 +2447,10 @@ def _run_macro_kit(
         "observedTopLevelWindows": len(observed_windows),
         "observedWindowsDetail": observed_windows,
         "eventsLineCount": events_count,
+        "eventsSha256": events_sha256,
+        "summarySha256": summary_sha256,
+        "jsonRetryCount": json_retry_count,
+        "jsonRetriedFiles": json_retried_files,
         "uniqueJsonKeysVerified": unique_keys_ok,
         "jsonKeyError": json_key_error,
         "summary": summary_data,
@@ -2329,11 +2531,24 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
     summary_p = run_dir / "summary.json"
     meta_p = run_dir / "match_meta.json"
     receipt = json.loads(receipt_p.read_text(encoding="utf-8")) if receipt_p.is_file() else {}
-    summary = json.loads(summary_p.read_text(encoding="utf-8")) if summary_p.is_file() else {}
+    summary_raw, summary_meta = _read_json_file_strict(summary_p, is_jsonl=False)
+    summary = summary_raw if isinstance(summary_raw, dict) else {}
     meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.is_file() else {}
-    events = [json.loads(line) for line in events_p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    events_raw, events_meta = _read_json_file_strict(events_p, is_jsonl=True)
+    events = [e for e in events_raw if isinstance(e, dict)]
     stats_p = run_dir / "controller-stats.json"
     ctrl_stats = json.loads(stats_p.read_text(encoding="utf-8")) if stats_p.is_file() else {}
+
+    events_sha256 = str(receipt.get("eventsSha256") or events_meta["sha256"])
+    json_retry_count = int(receipt.get("jsonRetryCount", 0)) + int(summary_meta["retryCount"]) + int(events_meta["retryCount"])
+    # If receipt recorded a digest, never silently ignore post-write drift.
+    if receipt.get("eventsSha256") and events_meta["sha256"] and receipt["eventsSha256"] != events_meta["sha256"]:
+        print(
+            f"[JSON-INTEGRITY-MISMATCH] {events_p}: receipt={receipt['eventsSha256'][:12]} "
+            f"actual={events_meta['sha256'][:12]}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     tel = [e for e in events if e.get("event") == "telemetry"]
     kills = [e for e in events if e.get("event") == "check_kill"]
@@ -2373,20 +2588,47 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
                 ci = int(tcnt)
                 if ci > wave_templates_peak.get(tname, 0):
                     wave_templates_peak[tname] = ci
-    min_cc_hp = min((float(e.get("commandCenterHpPct", 0.0)) for e in in_game_tel), default=0.0)
-    final_cc_hp = float((in_game_tel[-1] if in_game_tel else {}).get("commandCenterHpPct", 0.0))
+    end_tel = end_ev if "commandCenterCount" in end_ev else (summary.get("telemetry") or {})
+    final_snap = end_tel if end_tel else (in_game_tel[-1] if in_game_tel else {})
+    final_frame = int(summary.get("finalFrame", end_ev.get("frame", 0)))
+    all_tel_with_end = [*in_game_tel, final_snap] if end_tel else in_game_tel
+    min_cc_hp = min((float(e.get("commandCenterHpPct", 0.0)) for e in all_tel_with_end), default=0.0)
+    final_cc_hp = float(final_snap.get("commandCenterHpPct", 0.0))
     cc_dead_frame = next(
         (int(e["frame"]) for e in in_game_tel if int(e.get("commandCenterCount", 1)) == 0),
         None,
     )
-    final_prod_cnt = int((in_game_tel[-1] if in_game_tel else {}).get("productionBuildingCount", 0))
-    supply_income = int((in_game_tel[-1] if in_game_tel else {}).get("supplyIncomeTotal", 0))
-    money_spent = int((in_game_tel[-1] if in_game_tel else {}).get("moneySpentTotal", 0))
-    cash_final = int((in_game_tel[-1] if in_game_tel else {}).get("cash", 0))
+    if cc_dead_frame is None and final_snap and int(final_snap.get("commandCenterCount", 1)) == 0:
+        cc_dead_frame = int(final_snap.get("logicFrame", final_snap.get("frame", final_frame)))
+    final_prod_cnt = int(final_snap.get("productionBuildingCount", 0))
+    supply_income = int(final_snap.get("supplyIncomeTotal", 0))
+    money_spent = int(final_snap.get("moneySpentTotal", 0))
+    cash_final = int(final_snap.get("cash", 0))
+    min_cash = min((int(e.get("cash", 0)) for e in all_tel_with_end), default=None)
     peak_army_cnt = max((int(e.get("armyCount", 0)) for e in in_game_tel), default=0)
     peak_army_cost = max((int(e.get("armyTotalCost", 0)) for e in in_game_tel), default=0)
     peak_mobile_cnt = max((int(e.get("mobileCombatCount", 0)) for e in in_game_tel), default=0)
     peak_mobile_cost = max((int(e.get("mobileCombatCost", 0)) for e in in_game_tel), default=0)
+    peak_wave_top_templates = [
+        {"template": tname, "count": int(tcnt)}
+        for tname, tcnt in sorted(wave_templates_peak.items(), key=lambda kv: (-int(kv[1]), kv[0]))[:5]
+    ]
+    configured_initial_cash = meta.get("configuredInitialCash", ctrl_stats.get("configuredInitialCash", 13000))
+    initial_cash_match = (
+        int(configured_initial_cash) == int(initial_cash_obs)
+        if configured_initial_cash is not None and initial_cash_obs is not None
+        else None
+    )
+    win_30m = bool(is_victory and final_frame <= 54000)
+    oil_captures = int(ctrl_stats.get("techCaptureOrders", 0))
+    oil_captures_executed = sum(
+        1 for a in actions
+        if a.get("ok") is True and str(a.get("verb", "")).lower() == "capture"
+    )
+    garrisons = int(ctrl_stats.get("garrisonOrders", 0))
+    repairs = int(ctrl_stats.get("repairOrders", 0))
+    powers_fired = int(ctrl_stats.get("superweaponOrPowerOrders", 0))
+    observed_windows = int(receipt.get("observedTopLevelWindows", 0))
 
     tier_kills = {"easy": 0, "medium": 0, "hard": 0}
     for k in kills:
@@ -2401,8 +2643,7 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
                 hard_hps.append(float(u.get("hpPct", 100.0)))
     min_hard_hp_pct = round(min(hard_hps), 1) if hard_hps else (0.0 if tier_kills["hard"] > 0 else None)
 
-    sc_final = (in_game_tel[-1] if in_game_tel else (tel[-1] if tel else {})).get("spawnedChecks") or {}
-    final_frame = int(summary.get("finalFrame", end_ev.get("frame", 0)))
+    sc_final = (final_snap or (tel[-1] if tel else {})).get("spawnedChecks") or {}
     rid = run_dir.name
 
     # Extract enter/evacuate transport diagnostics for breach probes
@@ -2440,38 +2681,55 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
                 break
     raw_med_reach = summary.get("mediumCampReach") or end_ev.get("mediumCampReach") or {}
     med_reach = _score_medium_camp_reach(eff_map_key, raw_med_reach, outcome)
+    held_only = bool(
+        outcome == "HELD_HORIZON"
+        and not med_reach["holdReach"]
+        and int(med_reach.get("onIslandTotal", 0)) > 0
+    )
 
     return {
         "runId": rid,
         "label": label,
         "passed": bool(receipt.get("passed")),
         "victory": is_victory,
+        "win30m": win_30m,
         "defeat": is_defeat,
         "exitCode": receipt.get("exitCode"),
         "timedOut": bool(receipt.get("timedOut")),
-        "observedTopLevelWindows": receipt.get("observedTopLevelWindows", 0),
+        "observedTopLevelWindows": observed_windows,
+        "windowsZero": observed_windows == 0,
         "wallClockSeconds": receipt.get("wallClockSeconds"),
         "finalFrame": final_frame,
         "durationMinutes": round(final_frame / 1800.0, 2),
+        "telemetryIntervalFrames": int(meta.get("telemetryIntervalFrames", summary.get("telemetryIntervalFrames", 30))),
         "outcome": outcome,
         "holdReach": med_reach["holdReach"],
+        "heldOnly": held_only,
         "holdScore": med_reach["holdScore"],
         "mediumCampReach": med_reach,
-        "cashMode": ctrl_stats.get("cashMode", "retail"),
-        "configuredInitialCash": ctrl_stats.get("configuredInitialCash", 13000),
+        "cashMode": ctrl_stats.get("cashMode", meta.get("cashMode", "retail")),
+        "configuredInitialCash": configured_initial_cash,
         "initialCashObserved": initial_cash_obs,
+        "initialCashMatch": initial_cash_match,
         "realizedApm": ctrl_stats.get("realizedApm"),
         "totalOrders": ctrl_stats.get("totalOrders"),
-        "techCaptureOrders": ctrl_stats.get("techCaptureOrders", 0),
-        "repairOrders": ctrl_stats.get("repairOrders", 0),
-        "garrisonOrders": ctrl_stats.get("garrisonOrders", 0),
-        "superweaponOrPowerOrders": ctrl_stats.get("superweaponOrPowerOrders", 0),
+        "techCaptureOrders": oil_captures,
+        "oilCaptures": oil_captures,
+        "oilCapturesExecuted": oil_captures_executed,
+        "repairOrders": repairs,
+        "repairs": repairs,
+        "garrisonOrders": garrisons,
+        "garrisons": garrisons,
+        "superweaponOrPowerOrders": powers_fired,
+        "powersFired": powers_fired,
         "scoutScanOrders": ctrl_stats.get("scoutScanOrders", 0),
         "patrolOrders": ctrl_stats.get("patrolOrders", 0),
         "firstWaveMin": round(first_pressure / 1800.0, 2) if first_pressure is not None else None,
         "peakWaveUnits": peak_wave_u[0],
         "peakWaveCost": peak_wave_u[1],
+        "peakWaveTopTemplates": peak_wave_top_templates,
         "enemyWaveTemplatesPeak": dict(sorted(wave_templates_peak.items())),
+        "minCash": min_cash,
         "minCcHpPct": round(min_cc_hp, 1),
         "finalCcHpPct": round(final_cc_hp, 1),
         "finalProdCount": final_prod_cnt,
@@ -2487,6 +2745,8 @@ def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> d
         "killsByTier": tier_kills,
         "killsTotal": len(kills),
         "minHardCheckHpPct": min_hard_hp_pct,
+        "jsonRetryCount": json_retry_count,
+        "eventsSha256": events_sha256,
         "transportNotes": transport_notes,
         "failedActions": [
             {"frame": int(a.get("frame", 0)), "type": a.get("actionType"), "detail": a.get("detail")}
@@ -2512,7 +2772,10 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
             rows.append(row)
             seen_ids.add(kid)
     max_windows = max((int(r["observedTopLevelWindows"] or 0) for r in rows), default=0)
+    total_json_retries = sum(int(r.get("jsonRetryCount", 0)) for r in rows)
+    cash_mismatches = sum(1 for r in rows if r.get("initialCashMatch") is False)
     all_passed = bool(rows) and all(r["passed"] for r in rows)
+    telemetry_intervals = sorted({int(r.get("telemetryIntervalFrames", 30)) for r in rows})
     summary_obj = {
         "general": gen_prof["key"],
         "generalLabel": gen_prof["label"],
@@ -2523,18 +2786,22 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
         "passed": all_passed,
         "totalRuns": len(rows),
         "maxObservedTopLevelWindows": max_windows,
+        "totalJsonRetryCount": total_json_retries,
+        "initialCashMismatches": cash_mismatches,
+        "telemetryIntervalsFrames": telemetry_intervals,
         "runs": rows,
     }
     (map_out / "sweep_summary.json").write_text(json.dumps(summary_obj, indent=2) + "\n", encoding="utf-8")
 
+    ti_label = ",".join(f"{t}f" for t in telemetry_intervals) if telemetry_intervals else "-"
     lines = [
         f"# Headless Balance Sweep: {gen_prof['label']} (`{gen_prof['key']}`) vs. `{map_prof['mapName']}` (`{map_key}`)",
         "",
-        f"- **Difficulty**: `{difficulty}`",
-        f"- **Runs**: {len(rows)} | **All Passed**: `{all_passed}` | **Max OS Windows**: `{max_windows}`",
+        f"- **Difficulty**: `{difficulty}` | **Telemetry Interval**: `{ti_label}` *(pass `--telemetry-interval 90` for leaner 72/72 sweeps; zero AI/sim speed change)*",
+        f"- **Runs**: {len(rows)} | **All Passed**: `{all_passed}` | **Max OS Windows**: `{max_windows}` | **JSON Retries**: `{total_json_retries}` | **InitCash Mismatches**: `{cash_mismatches}`",
         "",
-        "| Run | Outcome | Hold Reach | Pass | Dur (m) | Win | 1st Wave (m) | Peak Wave | CC min/end | Kills (E/M/H) | Alive/Tot |",
-        "| :--- | :--- | :--- | :---: | ---: | ---: | ---: | :--- | :---: | :---: | :---: |",
+        "| Run | Outcome | `HOLD_REACH` | `HELD_ONLY` | `Win30m` | `VICTORY` | AP kills (E/M/H) | `oilCaptures` | `garrisons` | `repairs` | `powersFired` | `peakWaveCost` + top templates | `realizedApm` | `minCash` | `initCash` | `jsonRetryCount` | `eventsSha256` | `windows==0` |",
+        "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | :--- | ---: | ---: | :---: | ---: | :--- | :---: |",
     ]
     for r in rows:
         k = r["killsByTier"]
@@ -2551,13 +2818,39 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
                 md = mr.get("minOnIslandDist")
                 md_txt = f", {md:.0f}u" if md is not None else ""
                 hold_cell = f"{mr.get('holdScore', 'HELD_ONLY')} ({on_r}/{on_t}{md_txt}){off_txt}"
+        elif int(mr.get("onIslandTotal", 0)) == 0 and r.get("victory"):
+            hold_cell = "N/A (0 med)"
         else:
             hold_cell = "-"
+        held_only_cell = "YES" if r.get("heldOnly") else "NO"
+        win30_cell = "YES" if r.get("win30m") else "NO"
+        vic_cell = "YES" if r.get("victory") else "NO"
+        wave_cell = _format_peak_wave_cell(
+            int(r.get("peakWaveCost", 0)),
+            int(r.get("peakWaveUnits", 0)),
+            list(r.get("peakWaveTopTemplates") or []),
+        )
+        apm_val = r.get("realizedApm")
+        apm_cell = f"{float(apm_val):.2f}" if apm_val is not None else "-"
+        min_cash_val = r.get("minCash")
+        min_cash_cell = f"${int(min_cash_val):,}" if min_cash_val is not None else "-"
+        cfg_c = r.get("configuredInitialCash")
+        obs_c = r.get("initialCashObserved")
+        if r.get("initialCashMatch") is True:
+            ic_cell = f"OK (${int(obs_c):,})"
+        elif r.get("initialCashMatch") is False:
+            ic_cell = f"MISMATCH ({cfg_c}!={obs_c})"
+        else:
+            ic_cell = "-"
+        sha_val = str(r.get("eventsSha256") or "")
+        sha_cell = f"`{sha_val[:12]}`" if sha_val else "-"
+        win0_cell = "OK (0)" if r.get("windowsZero") else f"FAIL ({r.get('observedTopLevelWindows')})"
         lines.append(
-            f"| `{r['runId']}` | {r['outcome']} | {hold_cell} | `{r['passed']}` | {r['durationMinutes']:.2f} | "
-            f"{r['observedTopLevelWindows']} | {r['firstWaveMin'] if r['firstWaveMin'] is not None else '-'} | "
-            f"{r['peakWaveUnits']}u / ${r['peakWaveCost']} | {r['minCcHpPct']:.0f}% / {r['finalCcHpPct']:.0f}% | "
-            f"{k['easy']}/{k['medium']}/{k['hard']} | {r['spawnedChecksAlive']}/{r['spawnedChecksTotal']} |"
+            f"| `{r['runId']}` | {r['outcome']} | {hold_cell} | {held_only_cell} | {win30_cell} | {vic_cell} | "
+            f"{k['easy']}/{k['medium']}/{k['hard']} | {int(r.get('oilCaptures', 0))} | "
+            f"{int(r.get('garrisons', 0))} | {int(r.get('repairs', 0))} | {int(r.get('powersFired', 0))} | "
+            f"{wave_cell} | {apm_cell} | {min_cash_cell} | {ic_cell} | {int(r.get('jsonRetryCount', 0))} | "
+            f"{sha_cell} | {win0_cell} |"
         )
     for r in rows:
         if r["transportNotes"] or r["failedActions"]:
@@ -2575,6 +2868,8 @@ def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summari
     max_windows = max((int(m["maxObservedTopLevelWindows"] or 0) for m in map_summaries), default=0)
     total_runs = sum(int(m["totalRuns"]) for m in map_summaries)
     passed_runs = sum(sum(1 for r in m["runs"] if r["passed"]) for m in map_summaries)
+    total_json_retries = sum(int(m.get("totalJsonRetryCount", 0)) for m in map_summaries)
+    cash_mismatches = sum(int(m.get("initialCashMismatches", 0)) for m in map_summaries)
     rollup = {
         "general": gen_prof["key"],
         "generalLabel": gen_prof["label"],
@@ -2584,6 +2879,8 @@ def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summari
         "totalRuns": total_runs,
         "passedRuns": passed_runs,
         "maxObservedTopLevelWindows": max_windows,
+        "totalJsonRetryCount": total_json_retries,
+        "initialCashMismatches": cash_mismatches,
         "maps": map_summaries,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2592,10 +2889,10 @@ def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summari
     lines = [
         f"# Per-General Rollup: {gen_prof['label']} (`{gen_prof['key']}`)",
         "",
-        f"- **Difficulty**: `{difficulty}` | **Maps**: {len(map_summaries)} | **Runs Passed**: `{passed_runs}/{total_runs}` | **Max OS Windows**: `{max_windows}`",
+        f"- **Difficulty**: `{difficulty}` | **Maps**: {len(map_summaries)} | **Runs Passed**: `{passed_runs}/{total_runs}` | **Max OS Windows**: `{max_windows}` | **JSON Retries**: `{total_json_retries}` | **InitCash Mismatches**: `{cash_mismatches}`",
         "",
-        "| Map | Runs | Passed | Max Win | Outcomes |",
-        "| :--- | ---: | :---: | ---: | :--- |",
+        "| Map | Runs | Passed | Max Win | JSON Retries | InitCash Mismatches | Outcomes |",
+        "| :--- | ---: | :---: | ---: | ---: | ---: | :--- |",
     ]
     for m in map_summaries:
         p = sum(1 for r in m["runs"] if r["passed"])
@@ -2603,7 +2900,11 @@ def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summari
             f"`{r['runId']}`:{r['holdScore'] if r.get('holdReach') else r['outcome']}"
             for r in m["runs"]
         )
-        lines.append(f"| `{m['map']}` (`{m['mapName']}`) | {m['totalRuns']} | {p}/{m['totalRuns']} | {m['maxObservedTopLevelWindows']} | {outs} |")
+        lines.append(
+            f"| `{m['map']}` (`{m['mapName']}`) | {m['totalRuns']} | {p}/{m['totalRuns']} | "
+            f"{m['maxObservedTopLevelWindows']} | {int(m.get('totalJsonRetryCount', 0))} | "
+            f"{int(m.get('initialCashMismatches', 0))} | {outs} |"
+        )
     (out_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return rollup
 
@@ -2626,12 +2927,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-breach-probes", dest="breach_probes", action="store_true", default=None)
     parser.add_argument("--no-breach-probes", dest="breach_probes", action="store_false")
     parser.add_argument("--record-spatial", action="store_true", default=False, help="Enable opt-in per-tick spatial telemetry in events.jsonl")
-    parser.add_argument("--telemetry-interval", type=int, default=30, help="Frames between telemetry/spatial snapshots (default: 30)")
+    parser.add_argument("--telemetry-interval", type=int, default=30, help="Frames between telemetry/spatial snapshots (default: 30; recommend 90 for full 72/72 sweeps — no AI/sim speed change)")
     parser.add_argument("--supply-yield-copies", type=int, default=0, help="Inject Progressive Supply Income copies (0..6, +5%% each)")
     parser.add_argument("--supply-reserve-copies", type=int, default=0, help="Inject Progressive Supply Reserve copies (0..2, +40 boxes each)")
     parser.add_argument("--discount-copies", type=int, default=0, help="Inject Infantry/Vehicle/Aircraft Discount copies (0..2, 5%% each)")
     parser.add_argument("--capture-copies", type=int, default=0, help="Inject Capture Training copies (0..4, 5%% each)")
     parser.add_argument("--reinforcement-keys", default="", help="Comma-separated reinforcement keys from reinforcement_catalog.py")
+    parser.add_argument("--free-upgrades", default="", help="Comma-separated free-v3 upgrade keys (isolates exact upgrades without expanding Upgrade_Vehicles)")
     parser.add_argument("--extra-groups", default="", help="Comma-separated extra AP groupIds to inject alongside kit groups")
     parser.add_argument("--force-free-v3-upgrades", action="store_true", default=False, help="Enable free-v3 upgrade receipts for unlocked upgrade groups")
     parser.add_argument("--initial-cash-override", type=int, default=None, help="Explicit starting cash override (takes precedence over --cash-mode)")
@@ -2666,7 +2968,10 @@ def main(argv: list[str] | None = None) -> int:
     elif kits_arg == "all":
         selected_kits = [k for k in all_kits if not k.get("optInOnly")]
     else:
-        aliases = {"ap_hold_exact": "06b_ap_hold_exact"}
+        aliases = {
+            "ap_hold_exact": "06b_ap_hold_exact",
+            "ap_hold_exact_eco": "06c_ap_hold_exact_eco",
+        }
         wanted = {aliases.get(x.strip(), x.strip()) for x in args.kits.split(",") if x.strip()}
         selected_kits = [k for k in all_kits if k["id"] in wanted]
         if not selected_kits:
@@ -2702,37 +3007,62 @@ def main(argv: list[str] | None = None) -> int:
             def _exec_kit(kit: dict[str, Any], _cm: str = cm, _mk: str = mk, _mp: dict[str, Any] = map_prof, _mo: Path = map_out) -> dict[str, Any]:
                 if kit["kind"] == "smoke":
                     sp, od = _stage_smoke_run(gen_prof, _mk, _mp, _mo)
-                    return fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=min(args.timeout, 90.0))
-                if kit["kind"] == "probe":
+                    rec = fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=min(args.timeout, 90.0))
+                elif kit["kind"] == "probe":
                     sp, od = _stage_breach_probe(gen_prof, _mk, _mp, kit, args.difficulty, _mo)
-                    return fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=args.timeout)
-                ic: int | None = None
-                if args.initial_cash_override is not None:
-                    ic = int(args.initial_cash_override)
-                elif _cm == "ap-floor":
-                    is_win = kit["mode"] in ("win_no_sw", "win_full", "win_sw")
-                    ic = int(ap_logic_v2.cash_floor(_mk, "win" if is_win else "hold", "standard"))
-                return _run_macro_kit(
-                    gen_prof,
-                    _mk,
-                    _mp,
-                    kit,
-                    args.difficulty,
-                    _mo,
-                    args.timeout,
-                    stall_timeout_sec=args.stall_timeout,
-                    bot_mode=args.bot,
-                    initial_cash=ic,
-                    record_spatial=bool(args.record_spatial),
-                    telemetry_interval=max(1, int(args.telemetry_interval)),
-                    supply_yield_copies=int(args.supply_yield_copies),
-                    supply_reserve_copies=int(args.supply_reserve_copies),
-                    discount_copies=int(args.discount_copies),
-                    capture_copies=int(args.capture_copies),
-                    reinforcement_keys=[x.strip() for x in args.reinforcement_keys.split(",") if x.strip()],
-                    extra_groups=[x.strip() for x in args.extra_groups.split(",") if x.strip()],
-                    force_v3_free_upgrades=bool(args.force_free_v3_upgrades),
-                )
+                    rec = fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=args.timeout)
+                else:
+                    eff_sy = int(args.supply_yield_copies)
+                    if kit.get("applyHoldEconomyCredit") and eff_sy == 0 and _mk != "superweapon":
+                        eff_sy = int(kit.get("defaultSupplyYieldCopies", 4))
+                    ic: int | None = None
+                    if args.initial_cash_override is not None:
+                        ic = int(args.initial_cash_override)
+                    elif _cm == "ap-floor":
+                        is_win = kit["mode"] in ("win_no_sw", "win_full", "win_sw")
+                        base_floor = int(ap_logic_v2.cash_floor(_mk, "win" if is_win else "hold", "standard"))
+                        if kit.get("applyHoldEconomyCredit"):
+                            credit = _hold_economy_credit_for_kit(
+                                _mk,
+                                supply_yield_copies=eff_sy,
+                                has_free_capture=True,
+                            )
+                            ic = max(int(ap_logic_v2.cash_floor(_mk, "opening", "standard")), base_floor - credit)
+                        else:
+                            ic = base_floor
+                    return _run_macro_kit(
+                        gen_prof,
+                        _mk,
+                        _mp,
+                        kit,
+                        args.difficulty,
+                        _mo,
+                        args.timeout,
+                        stall_timeout_sec=args.stall_timeout,
+                        bot_mode=args.bot,
+                        initial_cash=ic,
+                        record_spatial=bool(args.record_spatial),
+                        telemetry_interval=max(1, int(args.telemetry_interval)),
+                        supply_yield_copies=eff_sy,
+                        supply_reserve_copies=int(args.supply_reserve_copies),
+                        discount_copies=int(args.discount_copies),
+                        capture_copies=int(args.capture_copies),
+                        reinforcement_keys=[x.strip() for x in args.reinforcement_keys.split(",") if x.strip()],
+                        free_upgrade_keys=[x.strip() for x in args.free_upgrades.split(",") if x.strip()],
+                        extra_groups=[x.strip() for x in args.extra_groups.split(",") if x.strip()],
+                        force_v3_free_upgrades=bool(args.force_free_v3_upgrades),
+                    )
+                if "eventsSha256" not in rec:
+                    _, emeta = _read_json_file_strict(od / "events.jsonl", is_jsonl=True)
+                    _, smeta = _read_json_file_strict(od / "summary.json", is_jsonl=False)
+                    rec["eventsSha256"] = emeta["sha256"]
+                    rec["summarySha256"] = smeta["sha256"]
+                    rec["jsonRetryCount"] = int(emeta["retryCount"]) + int(smeta["retryCount"])
+                    rec["uniqueJsonKeysVerified"] = bool(emeta["ok"]) and bool(smeta["ok"])
+                    if not rec["uniqueJsonKeysVerified"]:
+                        rec["passed"] = False
+                    (od / "runner-receipt.json").write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+                return rec
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, max(1, len(map_kits)))) as pool:
                 futs = {pool.submit(_exec_kit, k): k for k in map_kits}
