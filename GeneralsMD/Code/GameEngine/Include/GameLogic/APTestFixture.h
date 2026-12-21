@@ -64,6 +64,28 @@ public:
 		}
 	};
 
+	struct ActionTargetMeta
+	{
+		bool hasTarget;
+		Real targetX;
+		Real targetY;
+		bool hasOrigin;
+		Real originX;
+		Real originY;
+		std::string verb;
+		std::string subject;
+
+		ActionTargetMeta()
+			: hasTarget(false)
+			, targetX(0.0f)
+			, targetY(0.0f)
+			, hasOrigin(false)
+			, originX(0.0f)
+			, originY(0.0f)
+		{
+		}
+	};
+
 	struct PendingProductionTag
 	{
 		ObjectID producerId;
@@ -124,6 +146,7 @@ private:
 	void writeSummaryJson();
 	void appendEventJsonLine(const std::string& eventType, const std::string& payloadFieldsJson);
 	std::string buildTelemetryJsonFields(bool includeWallClockMs = true) const;
+	std::string buildSpatialTelemetryJsonFields() const;
 
 	// v2 interactive step/pause seam.
 	void pollExternalStepControl();
@@ -131,9 +154,9 @@ private:
 
 	// Action execution.
 	bool executeAction(size_t actionIndex, const ArchipelagoJson::JsonValue& action);
-	bool executeBuildAction(const ArchipelagoJson::JsonValue& action, std::string& detail);
+	bool executeBuildAction(const ArchipelagoJson::JsonValue& action, std::string& detail, ActionTargetMeta& targetMeta);
 	bool executeUpgradeAction(const ArchipelagoJson::JsonValue& action, std::string& detail);
-	bool executeCommandAction(const ArchipelagoJson::JsonValue& action, std::string& detail);
+	bool executeCommandAction(const ArchipelagoJson::JsonValue& action, std::string& detail, ActionTargetMeta& targetMeta);
 	bool executeBridgeInjectAction(const ArchipelagoJson::JsonValue& action, std::string& detail);
 	bool executeSaveLoadAction(const ArchipelagoJson::JsonValue& action, std::string& detail);
 	bool executeFastForwardAction(const ArchipelagoJson::JsonValue& action, std::string& detail);
@@ -213,6 +236,9 @@ private:
 	UnsignedInt m_maxFrames;
 	UnsignedInt m_maxWallClockSeconds;
 	UnsignedInt m_telemetryIntervalFrames;
+	Bool m_recordSpatialTelemetry;
+	Real m_mapWidth;
+	Real m_mapHeight;
 	UnsignedInt m_baseThreatRadius;
 	ULONGLONG m_startTickMs;
 	UnsignedInt m_lastTelemetryFrame;

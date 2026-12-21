@@ -48,6 +48,7 @@ class MacroBotV2Controller:
         self.tactics = TacticsManager(self.g, self.m, map_key, self.groups, self.mode)
 
         self.log: list[dict[str, Any]] = []
+        self.decisions: list[dict[str, Any]] = []
         self.stats: dict[str, Any] = {
             "botVersion": "v2",
             "totalOrders": 0,
@@ -91,15 +92,52 @@ class MacroBotV2Controller:
         wave_u = int(wave.get("unitCount", 0))
 
         if counters.get("victory") or counters.get("defeat"):
-            self._note(frame, f"mission_ended victory={counters.get('victory')} defeat={counters.get('defeat')}")
+            msg = f"mission_ended victory={counters.get('victory')} defeat={counters.get('defeat')}"
+            self._note(frame, msg)
+            self._record_decision(
+                frame=frame,
+                phase="END",
+                subsystem="controller",
+                note=msg,
+                why=f"victory={counters.get('victory')} defeat={counters.get('defeat')}",
+                action=None,
+                cash=cash,
+                army_cnt=int(status.get("armyCount", 0)),
+                mobile_combat_cnt=int(status.get("mobileCombatCount", status.get("armyCount", 0))),
+                wave_u=wave_u,
+            )
             self._sync_stats(frame)
             return {"sequence": self.seq, "command": "quit"}
         if frame >= self.horizon:
             self._note(frame, "reached_horizon")
+            self._record_decision(
+                frame=frame,
+                phase="END",
+                subsystem="controller",
+                note="reached_horizon",
+                why=f"horizon={self.horizon / 1800.0:.1f}m",
+                action=None,
+                cash=cash,
+                army_cnt=int(status.get("armyCount", 0)),
+                mobile_combat_cnt=int(status.get("mobileCombatCount", status.get("armyCount", 0))),
+                wave_u=wave_u,
+            )
             self._sync_stats(frame)
             return {"sequence": self.seq, "command": "quit"}
         if frame > 120 and cc_cnt == 0 and prod_cnt == 0:
             self._note(frame, "base_wiped_defeat")
+            self._record_decision(
+                frame=frame,
+                phase="END",
+                subsystem="controller",
+                note="base_wiped_defeat",
+                why="cc=0 prod=0",
+                action=None,
+                cash=cash,
+                army_cnt=int(status.get("armyCount", 0)),
+                mobile_combat_cnt=int(status.get("mobileCombatCount", status.get("armyCount", 0))),
+                wave_u=wave_u,
+            )
             self._sync_stats(frame)
             return {"sequence": self.seq, "command": "quit"}
 
@@ -189,32 +227,49 @@ class MacroBotV2Controller:
 
         # Strict priority queue capped by ApmGovernor (max 2 orders/step -> ~25-40 APM).
         candidates = (
-            self.economy.maybe_urgent_builder,
-            self.tactics.maybe_defend_base,
-            self.economy.maybe_core_infra,
-            self.defense.maybe_build_defense,
-            self.air_powers.maybe_build_airfield,
-            self.army.maybe_upgrade,
-            self.air_powers.maybe_fire_offensive_power,
-            self.air_powers.maybe_scout_scan,
-            self.army.maybe_produce_ground,
-            self.air_powers.maybe_produce_aircraft,
-            self.defense.maybe_garrison,
-            self.economy.maybe_capture_or_hack,
-            self.defense.maybe_repair,
-            self.air_powers.maybe_air_strike,
-            self.tactics.maybe_stage_forward,
-            self.tactics.maybe_scout_probe,
-            self.tactics.maybe_push_or_ferry,
+            ("ECON", "economy.urgent_builder", self.economy.maybe_urgent_builder),
+            ("DEFEND", "tactics.defend_base", self.tactics.maybe_defend_base),
+            ("ECON", "economy.core_infra", self.economy.maybe_core_infra),
+            ("DEFENSE", "defense.build_defense", self.defense.maybe_build_defense),
+            ("AIR", "air_powers.build_airfield", self.air_powers.maybe_build_airfield),
+            ("TECH", "army.upgrade", self.army.maybe_upgrade),
+            ("POWER", "air_powers.fire_offensive_power", self.air_powers.maybe_fire_offensive_power),
+            ("SCOUT", "air_powers.scout_scan", self.air_powers.maybe_scout_scan),
+            ("ARMY", "army.produce_ground", self.army.maybe_produce_ground),
+            ("AIR", "air_powers.produce_aircraft", self.air_powers.maybe_produce_aircraft),
+            ("DEFENSE", "defense.garrison", self.defense.maybe_garrison),
+            ("ECON", "economy.capture_or_hack", self.economy.maybe_capture_or_hack),
+            ("DEFENSE", "defense.repair", self.defense.maybe_repair),
+            ("AIR", "air_powers.air_strike", self.air_powers.maybe_air_strike),
+            ("STAGE", "tactics.stage_forward", self.tactics.maybe_stage_forward),
+            ("SCOUT", "tactics.scout_probe", self.tactics.maybe_scout_probe),
+            ("PUSH", "tactics.push_or_ferry", self.tactics.maybe_push_or_ferry),
         )
 
         actions: list[dict[str, Any]] = []
-        for fn in candidates:
+        for phase, subsystem, fn in candidates:
             if len(actions) >= self.apm.max_orders_per_step:
                 break
+            log_before = len(self.log)
+            cash_before = int(ctx["cash"])
             act = fn(ctx)
             if act is not None:
                 actions.append(act)
+                new_notes = [str(entry["action"]) for entry in self.log[log_before:]]
+                note_text = new_notes[-1] if new_notes else f"{act.get('type', 'action')} {act.get('verb') or act.get('template') or ''}".strip()
+                why = self._build_decision_why(ctx, status, cash_before, phase, subsystem, note_text)
+                self._record_decision(
+                    frame=frame,
+                    phase=phase,
+                    subsystem=subsystem,
+                    note=note_text,
+                    why=why,
+                    action=act,
+                    cash=cash_before,
+                    army_cnt=int(ctx["army_cnt"]),
+                    mobile_combat_cnt=int(ctx["mobile_combat_cnt"]),
+                    wave_u=wave_u,
+                )
 
         self.apm.commit_orders(len(actions))
         self._sync_stats(frame)
@@ -224,6 +279,67 @@ class MacroBotV2Controller:
         if actions:
             cmd["appendActions"] = actions
         return cmd
+
+    def _build_decision_why(
+        self,
+        ctx: dict[str, Any],
+        status: dict[str, Any],
+        cash_before: int,
+        phase: str,
+        subsystem: str,
+        note: str,
+    ) -> str:
+        parts = [f"cash=${cash_before}"]
+        if ctx["wave_u"] > 0:
+            parts.append(f"wave={ctx['wave_u']}u")
+        if subsystem == "economy.core_infra" or phase in ("ECON", "DEFENSE"):
+            parts.append(f"idle_b={ctx['idle_builders']}")
+            if self.g["faction"] != "gla" and "powerProduction" in status and "powerConsumption" in status:
+                parts.append(f"pwr={status['powerProduction']}/{status['powerConsumption']}")
+            if int(ctx.get("emergency_reserve", 0)) > 0:
+                parts.append(f"emerg=${int(ctx['emergency_reserve'])}")
+            elif int(ctx.get("save_reserve", 0)) > 0:
+                parts.append(f"save=${int(ctx['save_reserve'])}")
+        else:
+            parts.append(f"army={ctx['army_cnt']}(mob={ctx['mobile_combat_cnt']})")
+        if ctx.get("pushing") or note.startswith(("push ", "push_hole ", "regroup_pullback ", "blacklist_stuck_target ")):
+            parts.append(f"push={'on' if ctx.get('pushing') else 'off'}")
+        return " ".join(parts)
+
+    def _record_decision(
+        self,
+        *,
+        frame: int,
+        phase: str,
+        subsystem: str,
+        note: str,
+        why: str,
+        action: dict[str, Any] | None,
+        cash: int,
+        army_cnt: int,
+        mobile_combat_cnt: int,
+        wave_u: int,
+    ) -> None:
+        self.decisions.append(
+            {
+                "frame": frame,
+                "timeSec": round(frame / 30.0, 2),
+                "phase": phase,
+                "subsystem": subsystem,
+                "note": note,
+                "why": why,
+                "actionType": action.get("type") if action else "quit",
+                "verb": action.get("verb") if action else None,
+                "template": action.get("template") if action else None,
+                "specialPower": action.get("specialPower") if action else None,
+                "pos": action.get("pos") if action else None,
+                "cash": cash,
+                "armyCount": army_cnt,
+                "mobileCombatCount": mobile_combat_cnt,
+                "waveUnits": wave_u,
+                "realizedApm": self.apm.realized_apm(frame),
+            }
+        )
 
     def _sync_stats(self, frame: int) -> None:
         self.stats["totalOrders"] = self.apm.total_orders

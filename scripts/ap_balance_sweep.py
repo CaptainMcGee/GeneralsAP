@@ -1866,6 +1866,8 @@ def _run_macro_kit(
     stall_timeout_sec: float = 90.0,
     bot_mode: str = "v2",
     initial_cash: int | None = None,
+    record_spatial: bool = False,
+    telemetry_interval: int = 30,
 ) -> dict[str, Any]:
     kit_id = kit["id"]
     out_dir = map_out / kit_id
@@ -1904,13 +1906,15 @@ def _run_macro_kit(
         "difficulty": difficulty,
         "executionMode": "step_pause",
         "startPaused": True,
-        "telemetryIntervalFrames": 30,
+        "telemetryIntervalFrames": int(telemetry_interval),
         "maxFrames": int(kit["horizon"]) + 1200,
         "maxWallClockSeconds": int(timeout_sec),
         "initialSeedSlotDataFile": str(slot_file),
         "initialBridgeInboundFile": str(inbound_file),
         "actions": [],
     }
+    if record_spatial:
+        scenario_doc["recordSpatialTelemetry"] = True
     scenario_path.write_text(json.dumps(scenario_doc, indent=2) + "\n", encoding="utf-8")
 
     user_data_dir = out_dir / "UserData"
@@ -2000,6 +2004,52 @@ def _run_macro_kit(
     elapsed_sec = round(time.monotonic() - t0, 3)
     exit_code = proc.returncode if proc.returncode is not None else -1
     (out_dir / "controller-log.json").write_text(json.dumps(ctrl.log, indent=2) + "\n", encoding="utf-8")
+    decision_rows: list[dict[str, Any]]
+    if hasattr(ctrl, "decisions"):
+        decision_rows = list(ctrl.decisions)
+    else:
+        decision_rows = [
+            {
+                "frame": int(row.get("frame", 0)),
+                "timeSec": round(int(row.get("frame", 0)) / 30.0, 2),
+                "phase": "MACRO",
+                "subsystem": "v1",
+                "note": str(row.get("action", "")),
+                "why": "",
+                "actionType": "note",
+                "verb": None,
+                "template": None,
+                "specialPower": None,
+                "pos": None,
+                "cash": None,
+                "armyCount": None,
+                "mobileCombatCount": None,
+                "waveUnits": None,
+                "realizedApm": None,
+            }
+            for row in ctrl.log
+        ]
+    with (out_dir / "bot_decisions.jsonl").open("w", encoding="utf-8") as df:
+        for drow in decision_rows:
+            df.write(json.dumps(drow) + "\n")
+    match_meta = {
+        "general": gen_prof["key"],
+        "generalLabel": gen_prof["label"],
+        "faction": gen_prof["faction"],
+        "mapKey": map_key,
+        "mapName": map_prof["mapName"],
+        "kitId": kit_id,
+        "kitDesc": kit["desc"],
+        "mode": kit["mode"],
+        "difficulty": difficulty,
+        "cashMode": "ap-floor" if initial_cash is not None else "retail",
+        "configuredInitialCash": initial_cash if initial_cash is not None else 13000,
+        "horizon": int(kit["horizon"]),
+        "botVersion": bot_mode,
+        "recordSpatialTelemetry": bool(record_spatial),
+        "telemetryIntervalFrames": int(telemetry_interval),
+    }
+    (out_dir / "match_meta.json").write_text(json.dumps(match_meta, indent=2) + "\n", encoding="utf-8")
     if hasattr(ctrl, "stats"):
         stats_doc = dict(ctrl.stats)
         stats_doc["configuredInitialCash"] = initial_cash if initial_cash is not None else 13000
@@ -2309,6 +2359,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stall-timeout", type=float, default=90.0, help="Per-step status stall timeout in seconds")
     parser.add_argument("--include-breach-probes", dest="breach_probes", action="store_true", default=None)
     parser.add_argument("--no-breach-probes", dest="breach_probes", action="store_false")
+    parser.add_argument("--record-spatial", action="store_true", default=False, help="Enable opt-in per-tick spatial telemetry in events.jsonl")
+    parser.add_argument("--telemetry-interval", type=int, default=30, help="Frames between telemetry/spatial snapshots (default: 30)")
     parser.add_argument("--skip-stage", action="store_true")
     args = parser.parse_args(argv)
 
@@ -2394,6 +2446,8 @@ def main(argv: list[str] | None = None) -> int:
                     stall_timeout_sec=args.stall_timeout,
                     bot_mode=args.bot,
                     initial_cash=ic,
+                    record_spatial=bool(args.record_spatial),
+                    telemetry_interval=max(1, int(args.telemetry_interval)),
                 )
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, max(1, len(map_kits)))) as pool:
