@@ -128,6 +128,10 @@ class AirAndPowersManager:
         for sp in self.g.get("scoutPowers", []):
             if sp not in ready:
                 continue
+            if sp == "SpecialPowerRadarVanScan":
+                det_tmpl = self.g.get("detector", "")
+                if not det_tmpl or int(ctx["army_tmpls"].get(det_tmpl, 0)) <= 0:
+                    continue
             lm = MAP_LANDMARKS.get(self.map_key, {})
             # On GLA water map, periodically scan sneak-attack beachhead first!
             if self.faction == "gla" and lm.get("glaSneakPos") and self.scan_idx % 3 == 0:
@@ -143,6 +147,7 @@ class AirAndPowersManager:
                 "verb": "special_power",
                 "specialPower": sp,
                 "pos": {"x": float(sx), "y": float(sy)},
+                "softFailIfUnavailable": True,
             }
         return None
 
@@ -171,6 +176,7 @@ class AirAndPowersManager:
                 "verb": "special_power",
                 "specialPower": sp,
                 "pos": {"x": tx, "y": ty},
+                "softFailIfUnavailable": True,
             }
         return None
 

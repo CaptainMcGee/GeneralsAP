@@ -86,7 +86,7 @@ MAP_CLUSTER_CENTERS: dict[str, tuple[tuple[float, float, float], ...]] = {
     ),
     "laser": (
         (1418.0, 418.0, 150.0),   # lz_ranger_post_e1
-        (2538.0, 2778.0, 150.0),  # lz_crusader_column_m1
+        (1860.0, 340.0, 150.0),   # lz_crusader_column_m1 (mid-map dry land, north of Patriot wall)
         (2338.0, 1018.0, 155.0),  # lz_crusader_drone_h1
     ),
     # Terrain-audited dry-land, cliff-free centers on GC_SuperWeaponsGeneral (2490x2990, waterBarrierY=1340).
@@ -113,7 +113,7 @@ MAP_CLUSTER_CENTERS: dict[str, tuple[tuple[float, float, float], ...]] = {
     ),
     "toxin": (
         (178.0, 1258.0, 150.0),   # tx_rebel_patrol_e1
-        (2098.0, 178.0, 150.0),   # tx_scorpion_rocket_m1
+        (1180.0, 380.0, 150.0),   # tx_scorpion_rocket_m1 (mid-map dry land, west of canyon/Arms Dealer)
         (738.0, 1378.0, 155.0),   # tx_marauder_anthrax_h1
     ),
     # Single default-catalog Boss cluster (preserves 51 default / 35 minimal location contract).

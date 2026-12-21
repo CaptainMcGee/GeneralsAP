@@ -243,9 +243,9 @@ MAP_LANDMARKS: dict[str, dict[str, Any]] = {
     },
     "laser": {
         "midMapPatrols": [
-            (1400.0, 500.0),
-            (1650.0, 1600.0),
-            (2400.0, 2650.0),
+            (1150.0, 480.0),
+            (1800.0, 380.0),
+            (1350.0, 740.0),
         ],
         "enemyPerimeter": [
             (1200.0, 1150.0),
@@ -307,7 +307,7 @@ MAP_LANDMARKS: dict[str, dict[str, Any]] = {
     "toxin": {
         "midMapPatrols": [
             (1200.0, 400.0),
-            (2150.0, 240.0),
+            (1050.0, 650.0),
             (450.0, 1200.0),
         ],
         "enemyPerimeter": [

@@ -157,19 +157,38 @@ NON_LETHAL_OR_SUICIDE_KEYWORDS = (
 # Tiered starting-cash floors (`standard` preset).
 # Retail Normal starts at $13,000; AP `initial_cash` overrides lower starting banks and auto-promotes
 # the needed Progressive Starting Money copies into progression!
-# Phase C calibration (2026-12-20): raised air_force (0.33m, 18x Raptor / $19.8k peak wave) and
-# stealth (0.73m early rush, repeated hold wipes) to 6000/7000; kept tank at 5000/5500 pending a
-# clean full Phase B.2 9x8 re-sweep before tightening further.
+# v2.1 Final Calibration (2026-12-21, grounded in 864-run v2.1 matrix + 16 boundary runs):
+# - Raised tank 5000/5500 -> 6000/7000 (0 player-side Oil Derricks, CapFree=$0, worst ap-floor cliff:
+#   China 11/18 -> 1/18, GLA 3/18 -> 0/18, peak waves 24-124u).
+# - Raised air_force 6000/7000 -> 6500/7500 (0.33m Wave 1 rush, $20.5k peak wave, GLA 7/18 -> 0/18).
+# - Raised laser & toxin 5500/6500 -> 6000/7000 (GLA 2/18 -> 0/18 on both; laser has only 1 player-side Oil).
+# - Kept nuke/stealth at 6000/7000 (4 player-side Oils), superweapon at 6500/7500 (17/18 USA/CN, 12/18 GLA),
+#   and boss at 7500/8500 (preserves max_required_cash and 31-location tight pool fit).
 MAP_CASH_FLOORS: dict[str, dict[str, int]] = {
-    "tank": {"opening": 3500, "hold": 5000, "win": 5500},
-    "air_force": {"opening": 3500, "hold": 6000, "win": 7000},
-    "laser": {"opening": 3500, "hold": 5500, "win": 6500},
+    "tank": {"opening": 3500, "hold": 6000, "win": 7000},
+    "air_force": {"opening": 3500, "hold": 6500, "win": 7500},
+    "laser": {"opening": 3500, "hold": 6000, "win": 7000},
     "stealth": {"opening": 3500, "hold": 6000, "win": 7000},
-    "toxin": {"opening": 3500, "hold": 5500, "win": 6500},
+    "toxin": {"opening": 3500, "hold": 6000, "win": 7000},
     "nuke": {"opening": 3500, "hold": 6000, "win": 7000},
     "superweapon": {"opening": 3500, "hold": 6500, "win": 7500},
     "boss": {"opening": 3500, "hold": 7500, "win": 8500},
 }
+# Verified player-side Oil Derrick counts within 1500u of baseAnchor (from 864-run v2.1 telemetry).
+PLAYER_SIDE_OIL_COUNTS: dict[str, int] = {
+    "air_force": 2,
+    "laser": 1,
+    "superweapon": 4,
+    "tank": 0,
+    "nuke": 4,
+    "stealth": 4,
+    "toxin": 2,
+    "boss": 4,
+}
+HOLD_ECONOMY_CREDIT_CAP = 1000
+SUPPLY_YIELD_HOLD_CREDIT_PER_COPY = 150
+SUPPLY_YIELD_HOLD_CREDIT_MAX = 600
+FREE_CAPTURE_OIL_HOLD_CREDIT = 400
 COMFORT_NAMES = ("standard", "tight", "comfortable")
 COMFORT_CASH_DELTA = {"standard": 0, "tight": -1000, "comfortable": 1500}
 
@@ -273,6 +292,35 @@ def _effective_cash(policy: RewardPolicy | None, count_fn, player: int) -> int:
         return 13000  # Verified retail Normal starting cash across all 8 Challenge maps
     copies = count_fn(REWARD_ITEMS["starting_money"][0], player) if count_fn else 0
     return policy.initial_cash + policy.benefit("starting_money", copies)
+
+
+def _hold_economy_credit(
+    policy: RewardPolicy | None,
+    count_fn,
+    has_fn,
+    player: int,
+    map_key: str,
+) -> int:
+    """Bounded Hold/Win cash substitute credit for empirically verified AP economy items.
+
+    - Never applied to `opening` (only `hold` / `win`).
+    - `Progressive Supply Reserve`: $0 (0% dock dryout across all 24 (map, faction) pairs inside 15m).
+    - `Shared_AltMoneyBuildings`: $0 (net-negative before T_crit on every faction & map).
+    - `Progressive Supply Income`: +$150/copy (cap $600) on non-superweapon maps ($0 on superweapon,
+      where T_crit is 3.0-4.7m due to the 22s opening dock strike).
+    - Free `Capture Building`: +$400 when map has >= 2 player-side Oil Derricks ($0 on tank=0, laser=1).
+    """
+    if policy is None or policy.initial_cash == -1:
+        return 0
+    credit = 0
+    if map_key != "superweapon" and count_fn is not None and policy.copy_count("supply_yield") > 0:
+        sy_copies = int(count_fn(REWARD_ITEMS["supply_yield"][0], player))
+        if sy_copies > 0:
+            credit += min(SUPPLY_YIELD_HOLD_CREDIT_MAX, sy_copies * SUPPLY_YIELD_HOLD_CREDIT_PER_COPY)
+    if PLAYER_SIDE_OIL_COUNTS.get(map_key, 0) >= 2 and has_fn is not None:
+        if has_fn("Capture Building", player):
+            credit += FREE_CAPTURE_OIL_HOLD_CREDIT
+    return min(HOLD_ECONOMY_CREDIT_CAP, credit)
 
 
 def buildable_kit(
@@ -605,6 +653,8 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
     pmode = promotion_mode(world)
     sig = _state_sig(state, world.player)
     cash = _effective_cash(policy, state.count, world.player)
+    hold_credit = _hold_economy_credit(policy, state.count, ap_state_has(state), world.player, map_key)
+    hold_cash = cash + hold_credit
 
     kit_hold = buildable_kit(
         bundle, policy, scope, ap_state_has(state), state.count, world.player, route,
@@ -626,7 +676,7 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
     if not ok_open:
         miss_hold.append("opening")
     h_cash = cash_floor(map_key, "hold", comfort)
-    if cash < h_cash:
+    if hold_cash < h_cash:
         miss_hold.append(f"cash>={h_cash}")
 
     if map_key == "tank":
@@ -703,7 +753,7 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
     if not ok_hold:
         miss_win.append("hold")
     w_cash = cash_floor(map_key, "win", comfort)
-    if cash < w_cash:
+    if hold_cash < w_cash:
         miss_win.append(f"cash>={w_cash}")
     pillars = kit_win["baseBreakerPillars"]
     if map_key != "boss" and not pillars:
@@ -736,6 +786,7 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
         "mapKey": map_key,
         "comfort": comfort,
         "cash": cash,
+        "holdEconomyCredit": hold_credit,
         "opening": ok_open,
         "hold": ok_hold,
         "win": ok_win,

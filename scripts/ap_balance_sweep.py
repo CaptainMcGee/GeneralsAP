@@ -40,6 +40,7 @@ import ap_headless_fixture as fixture  # noqa: E402
 
 fixture._install_archipelago_import_stubs()
 from worlds.generalszh import ap_logic_v2  # noqa: E402
+from worlds.generalszh import reinforcements as ap_reinforcements  # noqa: E402
 from worlds.generalszh.constants import build_slot_data_shell  # noqa: E402
 from worlds.generalszh.optional_promotion_catalog import CATALOG as OPTIONAL_PROMO_CATALOG  # noqa: E402
 from worlds.generalszh.slot_data import (  # noqa: E402
@@ -841,10 +842,31 @@ def build_bridge_payloads(
     grant_promotions: list[str] | None = None,
     starting_cash_bonus: int = 0,
     initial_cash: int | None = None,
+    supply_yield_copies: int = 0,
+    supply_reserve_copies: int = 0,
+    discount_copies: int = 0,
+    capture_copies: int = 0,
+    reinforcement_keys: list[str] | None = None,
+    force_v3_free_upgrades: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     gen_id = int(gen_prof["id"])
-    use_v3 = (promotion_mode == "shuffled_optional") or (initial_cash is not None)
+    has_supply_econ = (supply_yield_copies > 0) or (supply_reserve_copies > 0)
+    has_unit_support = (discount_copies > 0) or (capture_copies > 0)
+    reinf_keys = [k.strip() for k in (reinforcement_keys or []) if k.strip()]
+    has_reinf = bool(reinf_keys)
+    use_v3 = (
+        (promotion_mode == "shuffled_optional")
+        or (initial_cash is not None)
+        or has_supply_econ
+        or has_unit_support
+        or has_reinf
+        or bool(force_v3_free_upgrades)
+    )
     money_policy: dict[str, Any] | None = None
+    work_policy: dict[str, Any] | None = None
+    supply_policy: dict[str, Any] | None = None
+    support_policy: dict[str, Any] | None = None
+    reinf_policy: dict[str, Any] | None = None
 
     if use_v3:
         starters = _starter_triplet(gen_id)
@@ -879,6 +901,41 @@ def build_bridge_payloads(
             slot_payload["logicModel"] = "generalszh-foundry-shared-cash-v1"
         else:
             slot_payload["logicModel"] = "generalszh-foundry-optional-promotions-v1"
+        if has_unit_support or has_supply_econ:
+            work_policy = {
+                "schemaVersion": 1,
+                "production": {"enabled": False, "step": 25, "cap": 100},
+                "repairs": {"enabled": False, "step": 10, "cap": 50},
+                "id": "work-rewards-v1:production:0:25:100:repairs:0:10:50",
+            }
+            slot_payload["workRewardPolicy"] = work_policy
+            support_policy = {
+                "schemaVersion": 1,
+                "infantry_discount": {"enabled": True, "step": 5, "cap": 10},
+                "vehicle_discount": {"enabled": True, "step": 5, "cap": 10},
+                "aircraft_discount": {"enabled": True, "step": 5, "cap": 10},
+                "capture": {"enabled": True, "step": 5, "cap": 20},
+                "id": "unit-support-v1:infantry_discount:1:5:10:vehicle_discount:1:5:10:aircraft_discount:1:5:10:capture:1:5:20",
+            }
+            slot_payload["unitSupportPolicy"] = support_policy
+            if not has_supply_econ and initial_cash is None:
+                slot_payload["logicModel"] = "generalszh-foundry-unit-support-v1"
+        if has_reinf:
+            reinf_policy = ap_reinforcements.policy(starters, budget=0)
+            slot_payload["reinforcementPolicy"] = reinf_policy
+            if not has_supply_econ:
+                slot_payload["logicModel"] = "generalszh-foundry-starting-reinforcements-v1"
+        if has_supply_econ:
+            supply_policy = {
+                "schemaVersion": 2,
+                "id": "supply-economy-v2:5:30:40:80",
+                "yieldStepPercent": 5,
+                "yieldCapPercent": 30,
+                "reserveBoxes": 40,
+                "reserveCapBoxes": 80,
+            }
+            slot_payload["supplyEconomyPolicy"] = supply_policy
+            slot_payload["logicModel"] = "generalszh-foundry-supply-economy-v2"
     else:
         starters = [gen_id]
         slot_payload = build_testing_slot_data(
@@ -913,6 +970,32 @@ def build_bridge_payloads(
         if pkey in PROMO_ITEM_IDS:
             rec["apItemId"] = PROMO_ITEM_IDS[pkey]
         received_items.append(rec)
+    for _ in range(max(0, min(6, int(supply_yield_copies)))):
+        seq += 1
+        received_items.append({"sequence": seq, "kind": "grant_supply", "groupId": "supply_yield", "apItemId": 270100407})
+    for _ in range(max(0, min(2, int(supply_reserve_copies)))):
+        seq += 1
+        received_items.append({"sequence": seq, "kind": "grant_supply", "groupId": "supply_reserve", "apItemId": 270100408})
+    for _ in range(max(0, min(2, int(discount_copies)))):
+        for ukey, uid in (
+            ("infantry_discount", 270100401),
+            ("vehicle_discount", 270100402),
+            ("aircraft_discount", 270100403),
+        ):
+            seq += 1
+            received_items.append({"sequence": seq, "kind": "grant_support", "groupId": ukey, "apItemId": uid})
+    for _ in range(max(0, min(4, int(capture_copies)))):
+        seq += 1
+        received_items.append({"sequence": seq, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404})
+    if has_reinf:
+        for rk in reinf_keys:
+            row = ap_reinforcements.BY_KEY.get(rk)
+            if row is None:
+                raise ValueError(f"Unknown reinforcement key: {rk!r}")
+            seq += 1
+            received_items.append(
+                {"sequence": seq, "kind": "grant_reinforcement", "groupId": rk, "apItemId": int(row["id"])}
+            )
 
     eff_cash_bonus = 0 if money_policy is not None else int(starting_cash_bonus)
     inbound_payload: dict[str, Any] = {
@@ -946,9 +1029,45 @@ def build_bridge_payloads(
         inbound_payload["upgradeMode"] = "free-v3"
     if money_policy is not None:
         inbound_payload["startingMoneyPolicy"] = copy.deepcopy(money_policy)
+    if work_policy is not None:
+        inbound_payload["workRewardPolicy"] = copy.deepcopy(work_policy)
+    if support_policy is not None:
+        inbound_payload["unitSupportPolicy"] = copy.deepcopy(support_policy)
+    if supply_policy is not None:
+        inbound_payload["supplyEconomyPolicy"] = copy.deepcopy(supply_policy)
+    if reinf_policy is not None:
+        inbound_payload["reinforcementPolicy"] = copy.deepcopy(reinf_policy)
     if map_key == "boss":
         inbound_payload["receivedVictoryMedals"] = list(ALL_VICTORY_MEDALS)
     return slot_payload, inbound_payload
+
+
+def _ap_hold_exact_groups(gen_prof: dict[str, Any], map_key: str) -> list[str]:
+    """Return the exact capability groups ap_logic_v2.py requires for Hold on (gen_prof, map_key)."""
+    faction = gen_prof["faction"]
+    groups = [
+        "Shared_BaseDefenses",
+        "Shared_WarFactoriesArmsDealers",
+        "Shared_MachineGunVehicles",
+        "Shared_InfantryVehicles",
+        "Shared_Tanks",
+        "Shared_RocketInfantry",
+        "Upgrade_CaptureBuilding",
+        "Upgrade_Vehicles",
+    ]
+    if faction == "usa":
+        groups.append("Shared_MiscVehicles")
+        # USA Avenger / Strategy Center unlocks + reliable Hold tools
+        groups.append("Shared_StrategyBuildings")
+    if map_key in ("air_force", "laser", "stealth", "toxin", "boss"):
+        groups.append("Upgrade_Radar")
+    if map_key in ("superweapon", "boss"):
+        groups.append("Shared_AltMoneyBuildings")
+        if faction in ("usa", "gla"):
+            groups.append("Shared_StrategyBuildings")
+        elif faction == "china":
+            groups.append("Shared_MiscInfantry")
+    return list(dict.fromkeys(groups))
 
 
 def _kit_defs(
@@ -1046,6 +1165,17 @@ def _kit_defs(
             "groups": list(dict.fromkeys(base_hold + ["Shared_MiscInfantry", "Shared_StrategyBuildings", "Upgrade_CaptureBuilding"])),
             "horizon": hold_h,
             "mode": "hold_tech",
+        },
+        {
+            "id": "06b_ap_hold_exact",
+            "desc": "Exact ap_logic_v2.py Hold kit (+RocketInfantry, Free Upgrades, Radar/SecondaryIncome where required).",
+            "kind": "macro",
+            "groups": list(dict.fromkeys(base_hold + ["Shared_RocketInfantry", "Upgrade_CaptureBuilding", "Upgrade_Vehicles"])),
+            "horizon": hold_h,
+            "mode": "hold_tech",
+            "dynamicHoldGroups": True,
+            "forceV3FreeUpgrades": True,
+            "optInOnly": True,
         },
         {
             "id": "07_win_siege_no_sw",
@@ -1868,8 +1998,24 @@ def _run_macro_kit(
     initial_cash: int | None = None,
     record_spatial: bool = False,
     telemetry_interval: int = 30,
+    supply_yield_copies: int = 0,
+    supply_reserve_copies: int = 0,
+    discount_copies: int = 0,
+    capture_copies: int = 0,
+    reinforcement_keys: list[str] | None = None,
+    extra_groups: list[str] | None = None,
+    force_v3_free_upgrades: bool = False,
 ) -> dict[str, Any]:
     kit_id = kit["id"]
+    eff_kit = dict(kit)
+    if kit.get("dynamicHoldGroups"):
+        eff_kit["groups"] = _ap_hold_exact_groups(gen_prof, map_key)
+    else:
+        eff_kit["groups"] = list(eff_kit["groups"])
+    if extra_groups:
+        eff_kit["groups"] = list(dict.fromkeys(eff_kit["groups"] + [g.strip() for g in extra_groups if g.strip()]))
+    if force_v3_free_upgrades:
+        eff_kit["forceV3FreeUpgrades"] = True
     out_dir = map_out / kit_id
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -1878,16 +2024,22 @@ def _run_macro_kit(
     scenario_path = map_out / "scenarios" / f"{kit_id}.json"
     scenario_path.parent.mkdir(parents=True, exist_ok=True)
 
-    promo_mode = kit.get("promotionMode", "earned")
+    promo_mode = eff_kit.get("promotionMode", "earned")
     slot_payload, inbound_payload = build_bridge_payloads(
         gen_prof=gen_prof,
         map_key=map_key,
         seed_id=f"{gen_prof['key']}-{map_key}-{kit_id}-{'ap' if initial_cash is not None else 'retail'}",
         nonce=f"nonce-{gen_prof['key']}-{map_key}-{kit_id}-{'ap' if initial_cash is not None else 'retail'}",
-        unlocked_groups=kit["groups"],
+        unlocked_groups=eff_kit["groups"],
         promotion_mode=promo_mode,
-        grant_promotions=kit.get("grantPromotions"),
+        grant_promotions=eff_kit.get("grantPromotions"),
         initial_cash=initial_cash,
+        supply_yield_copies=supply_yield_copies,
+        supply_reserve_copies=supply_reserve_copies,
+        discount_copies=discount_copies,
+        capture_copies=capture_copies,
+        reinforcement_keys=reinforcement_keys,
+        force_v3_free_upgrades=bool(eff_kit.get("forceV3FreeUpgrades", False)),
     )
     upgrade_mode = str(inbound_payload.get("upgradeMode", "legacy"))
 
@@ -1945,9 +2097,9 @@ def _run_macro_kit(
     startupinfo.wShowWindow = 0
 
     if bot_mode == "v2":
-        ctrl: Any = MacroBotV2Controller(gen_prof, map_prof, map_key, kit, upgrade_mode=upgrade_mode)
+        ctrl: Any = MacroBotV2Controller(gen_prof, map_prof, map_key, eff_kit, upgrade_mode=upgrade_mode)
     else:
-        ctrl = FactionMacroController(gen_prof, map_prof, map_key, kit)
+        ctrl = FactionMacroController(gen_prof, map_prof, map_key, eff_kit)
     _write_json_atomic(ctrl_path, ctrl.next_command(None))
 
     observed_windows: list[dict[str, Any]] = []
@@ -2032,6 +2184,15 @@ def _run_macro_kit(
     with (out_dir / "bot_decisions.jsonl").open("w", encoding="utf-8") as df:
         for drow in decision_rows:
             df.write(json.dumps(drow) + "\n")
+    perm_rewards = {
+        "supplyYieldCopies": int(supply_yield_copies),
+        "supplyReserveCopies": int(supply_reserve_copies),
+        "discountCopies": int(discount_copies),
+        "captureCopies": int(capture_copies),
+        "reinforcementKeys": list(reinforcement_keys or []),
+        "extraGroups": list(extra_groups or []),
+        "forceV3FreeUpgrades": bool(eff_kit.get("forceV3FreeUpgrades", False)),
+    }
     match_meta = {
         "general": gen_prof["key"],
         "generalLabel": gen_prof["label"],
@@ -2039,12 +2200,14 @@ def _run_macro_kit(
         "mapKey": map_key,
         "mapName": map_prof["mapName"],
         "kitId": kit_id,
-        "kitDesc": kit["desc"],
-        "mode": kit["mode"],
+        "kitDesc": eff_kit["desc"],
+        "mode": eff_kit["mode"],
+        "groups": list(eff_kit["groups"]),
         "difficulty": difficulty,
         "cashMode": "ap-floor" if initial_cash is not None else "retail",
         "configuredInitialCash": initial_cash if initial_cash is not None else 13000,
-        "horizon": int(kit["horizon"]),
+        "permanentRewards": perm_rewards,
+        "horizon": int(eff_kit["horizon"]),
         "botVersion": bot_mode,
         "recordSpatialTelemetry": bool(record_spatial),
         "telemetryIntervalFrames": int(telemetry_interval),
@@ -2054,6 +2217,7 @@ def _run_macro_kit(
         stats_doc = dict(ctrl.stats)
         stats_doc["configuredInitialCash"] = initial_cash if initial_cash is not None else 13000
         stats_doc["cashMode"] = "ap-floor" if initial_cash is not None else "retail"
+        stats_doc["permanentRewards"] = perm_rewards
         (out_dir / "controller-stats.json").write_text(json.dumps(stats_doc, indent=2) + "\n", encoding="utf-8")
 
     summary_path = out_dir / "summary.json"
@@ -2131,9 +2295,14 @@ def _score_medium_camp_reach(
     total = on_total + off_total
     reached = on_reached + off_reached
     all_reached = (total == 0 or reached == total)
-    all_on_island = (on_total == 0 or on_reached == on_total)
-    hold_reach = bool(outcome == "HELD_HORIZON" and all_on_island)
-    hold_score = "HOLD_REACH" if hold_reach else ("HELD_ONLY" if outcome == "HELD_HORIZON" else outcome)
+    if on_total == 0:
+        all_on_island: bool | None = None
+        hold_reach = False
+        hold_score = "N/A (0 med)" if outcome == "HELD_HORIZON" else outcome
+    else:
+        all_on_island = (on_reached == on_total)
+        hold_reach = bool(outcome == "HELD_HORIZON" and all_on_island)
+        hold_score = "HOLD_REACH" if hold_reach else ("HELD_ONLY" if outcome == "HELD_HORIZON" else outcome)
     return {
         "total": total,
         "reached": reached,
@@ -2375,10 +2544,13 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
             on_t = int(mr.get("onIslandTotal", 0))
             off_r = int(mr.get("offIslandReached", 0))
             off_t = int(mr.get("offIslandTotal", 0))
-            md = mr.get("minOnIslandDist")
-            md_txt = f", {md:.0f}u" if md is not None else ""
             off_txt = f" (+{off_r}/{off_t} off-isl)" if off_t > 0 else ""
-            hold_cell = f"{mr.get('holdScore', 'HELD_ONLY')} ({on_r}/{on_t}{md_txt}){off_txt}"
+            if on_t == 0:
+                hold_cell = f"N/A (0 med){off_txt}"
+            else:
+                md = mr.get("minOnIslandDist")
+                md_txt = f", {md:.0f}u" if md is not None else ""
+                hold_cell = f"{mr.get('holdScore', 'HELD_ONLY')} ({on_r}/{on_t}{md_txt}){off_txt}"
         else:
             hold_cell = "-"
         lines.append(
@@ -2455,6 +2627,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-breach-probes", dest="breach_probes", action="store_false")
     parser.add_argument("--record-spatial", action="store_true", default=False, help="Enable opt-in per-tick spatial telemetry in events.jsonl")
     parser.add_argument("--telemetry-interval", type=int, default=30, help="Frames between telemetry/spatial snapshots (default: 30)")
+    parser.add_argument("--supply-yield-copies", type=int, default=0, help="Inject Progressive Supply Income copies (0..6, +5%% each)")
+    parser.add_argument("--supply-reserve-copies", type=int, default=0, help="Inject Progressive Supply Reserve copies (0..2, +40 boxes each)")
+    parser.add_argument("--discount-copies", type=int, default=0, help="Inject Infantry/Vehicle/Aircraft Discount copies (0..2, 5%% each)")
+    parser.add_argument("--capture-copies", type=int, default=0, help="Inject Capture Training copies (0..4, 5%% each)")
+    parser.add_argument("--reinforcement-keys", default="", help="Comma-separated reinforcement keys from reinforcement_catalog.py")
+    parser.add_argument("--extra-groups", default="", help="Comma-separated extra AP groupIds to inject alongside kit groups")
+    parser.add_argument("--force-free-v3-upgrades", action="store_true", default=False, help="Enable free-v3 upgrade receipts for unlocked upgrade groups")
+    parser.add_argument("--initial-cash-override", type=int, default=None, help="Explicit starting cash override (takes precedence over --cash-mode)")
     parser.add_argument("--skip-stage", action="store_true")
     args = parser.parse_args(argv)
 
@@ -2484,9 +2664,10 @@ def main(argv: list[str] | None = None) -> int:
         wanted = {"00_default_catalog_smoke", "05_hold_combined", "08b_breach_probe"}
         selected_kits = [k for k in all_kits if k["id"] in wanted]
     elif kits_arg == "all":
-        selected_kits = list(all_kits)
+        selected_kits = [k for k in all_kits if not k.get("optInOnly")]
     else:
-        wanted = {x.strip() for x in args.kits.split(",") if x.strip()}
+        aliases = {"ap_hold_exact": "06b_ap_hold_exact"}
+        wanted = {aliases.get(x.strip(), x.strip()) for x in args.kits.split(",") if x.strip()}
         selected_kits = [k for k in all_kits if k["id"] in wanted]
         if not selected_kits:
             raise ValueError(f"No matching kits for {args.kits!r}")
@@ -2526,7 +2707,9 @@ def main(argv: list[str] | None = None) -> int:
                     sp, od = _stage_breach_probe(gen_prof, _mk, _mp, kit, args.difficulty, _mo)
                     return fixture.run_scenario(sp, runtime_dir=fixture.DEFAULT_RUNTIME_DIR, out_dir=od, timeout_sec=args.timeout)
                 ic: int | None = None
-                if _cm == "ap-floor":
+                if args.initial_cash_override is not None:
+                    ic = int(args.initial_cash_override)
+                elif _cm == "ap-floor":
                     is_win = kit["mode"] in ("win_no_sw", "win_full", "win_sw")
                     ic = int(ap_logic_v2.cash_floor(_mk, "win" if is_win else "hold", "standard"))
                 return _run_macro_kit(
@@ -2542,6 +2725,13 @@ def main(argv: list[str] | None = None) -> int:
                     initial_cash=ic,
                     record_spatial=bool(args.record_spatial),
                     telemetry_interval=max(1, int(args.telemetry_interval)),
+                    supply_yield_copies=int(args.supply_yield_copies),
+                    supply_reserve_copies=int(args.supply_reserve_copies),
+                    discount_copies=int(args.discount_copies),
+                    capture_copies=int(args.capture_copies),
+                    reinforcement_keys=[x.strip() for x in args.reinforcement_keys.split(",") if x.strip()],
+                    extra_groups=[x.strip() for x in args.extra_groups.split(",") if x.strip()],
+                    force_v3_free_upgrades=bool(args.force_free_v3_upgrades),
                 )
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, max(1, len(map_kits)))) as pool:

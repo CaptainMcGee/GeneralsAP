@@ -2433,6 +2433,8 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 			return false;
 		}
 
+		const bool softFailIfUnavailable = optBool(action, "softFailIfUnavailable", false);
+
 		if (spTemplate == nullptr)
 		{
 			detail = "SpecialPowerTemplate not found";
@@ -2441,6 +2443,11 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 
 		if (actor == nullptr)
 		{
+			if (softFailIfUnavailable)
+			{
+				detail = "skipped special_power (unavailable/owner dead): " + std::string(spTemplate->getName().str());
+				return true;
+			}
 			detail = "no alive local object owns SpecialPowerModule for " + std::string(spTemplate->getName().str());
 			return false;
 		}
@@ -2448,6 +2455,11 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		SpecialPowerModuleInterface* spMod = actor->getSpecialPowerModule(spTemplate);
 		if (spMod == nullptr)
 		{
+			if (softFailIfUnavailable)
+			{
+				detail = "skipped special_power (unavailable/owner dead): " + std::string(spTemplate->getName().str());
+				return true;
+			}
 			detail = "selected actor does not own SpecialPowerModule for " + std::string(spTemplate->getName().str());
 			return false;
 		}
@@ -2455,6 +2467,11 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		const bool forced = optBool(action, "force", false);
 		if (!forced && (actor->isDisabled() || !spMod->isReady() || TheSpecialPowerStore == nullptr || !TheSpecialPowerStore->canUseSpecialPower(actor, spTemplate)))
 		{
+			if (softFailIfUnavailable)
+			{
+				detail = "skipped special_power (unavailable/owner dead): " + std::string(spTemplate->getName().str());
+				return true;
+			}
 			detail = "special_power is not ready or cannot be used by actor: " + std::string(spTemplate->getName().str());
 			return false;
 		}

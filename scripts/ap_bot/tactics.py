@@ -393,6 +393,7 @@ class TacticsManager:
                     "verb": "special_power",
                     "specialPower": "SuperweaponSneakAttack",
                     "pos": {"x": float(gx), "y": float(gy)},
+                    "softFailIfUnavailable": True,
                 }
             if self.ferry_stage == "sneak_open" and (frame - self.ferry_stage_frame) >= 180:
                 self.ferry_stage = "sneak_push"

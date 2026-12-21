@@ -131,14 +131,30 @@ class ApLogicV2Tests(unittest.TestCase):
             "Shared Miscellaneous Vehicles", "Shared Base Defenses", "Upgrade Radar",
             "Income Buildings", "Superweapon Buildings",
         ]
-        # At $5,000 standard: Tank Hold ($5k) passes, Tank Win ($5.5k) needs +1 cash, Boss Hold ($7.5k) needs +5, Boss Win ($8.5k) needs +7
-        self.assertTrue(self.v2.hold_access(w_std, self.bundle, "tank", route, FakeState(full_gla)))
-        self.assertFalse(self.v2.win_access(w_std, self.bundle, "tank", route, FakeState(full_gla)))
-        self.assertTrue(self.v2.win_access(w_std, self.bundle, "tank", route, FakeState([*full_gla, "Progressive Starting Money"])))
+        # At $5,000 standard (v2.1 calibrated): Tank Hold ($6k) needs +2 cash, Tank Win ($7k) needs +4, Boss Hold ($7.5k) needs +5, Boss Win ($8.5k) needs +7
+        self.assertFalse(self.v2.hold_access(w_std, self.bundle, "tank", route, FakeState(full_gla)))
+        self.assertTrue(self.v2.hold_access(w_std, self.bundle, "tank", route, FakeState([*full_gla, *(["Progressive Starting Money"] * 2)])))
+        self.assertFalse(self.v2.win_access(w_std, self.bundle, "tank", route, FakeState([*full_gla, *(["Progressive Starting Money"] * 3)])))
+        self.assertTrue(self.v2.win_access(w_std, self.bundle, "tank", route, FakeState([*full_gla, *(["Progressive Starting Money"] * 4)])))
         self.assertFalse(self.v2.win_access(w_std, self.bundle, "boss", route, FakeState([*full_gla, *(["Progressive Starting Money"] * 6)])))
         self.assertTrue(self.v2.win_access(w_std, self.bundle, "boss", route, FakeState([*full_gla, *(["Progressive Starting Money"] * 7)])))
-        # Tight preset drops floors by $1,000: Tank Win ($4.5k) passes immediately at $5,000
-        self.assertTrue(self.v2.win_access(w_tight, self.bundle, "tank", route, FakeState(full_gla)))
+        # Tight preset drops floors by $1,000: Tank Hold ($5k) passes immediately at $5,000
+        self.assertTrue(self.v2.hold_access(w_tight, self.bundle, "tank", route, FakeState(full_gla)))
+
+        # Bounded AP Economy Substitute Credits:
+        # - tank has 0 player-side Oils -> free Capture Building grants $0 on tank, +$400 on nuke.
+        # - Progressive Supply Income grants +$150/copy (cap $600) on non-superweapon maps, $0 on superweapon.
+        # - Opening never receives slow-economy credits.
+        w_eco = FakeWorld(self.bundle, cash=5000, comfort=0)
+        w_eco._reward_configuration_locked = True
+        w_eco._locked_reward_policy = self.RewardPolicy(initial_cash=5000, supply_economy_enabled=True, supply_economy_version=2)
+        st_cap_only = FakeState([*full_gla, "Capture Building"])
+        self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "tank", route, st_cap_only)["holdEconomyCredit"], 0)
+        self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "nuke", route, st_cap_only)["holdEconomyCredit"], 400)
+        st_sy = FakeState([*full_gla, *(["Progressive Supply Income"] * 6), "Capture Building"])
+        self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "nuke", route, st_sy)["holdEconomyCredit"], 1000)
+        self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "superweapon", route, st_sy)["holdEconomyCredit"], 400)
+        self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "tank", route, st_sy)["holdEconomyCredit"], 600)
 
         # 31-location single-map slice fits tight preset ($7.5k Boss floor = 5 Starting Money copies);
         # standard preset ($8.5k = 7 copies) fits the 8-map candidate cleanly!

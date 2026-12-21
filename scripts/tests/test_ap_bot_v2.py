@@ -403,6 +403,82 @@ class TestApBotV2(unittest.TestCase):
         self.assertTrue(s_sw["offIslandRequiresWaterCross"])
         self.assertFalse(s_sw["allReached"])
 
+        # Boss has 0 medium clusters -> must NOT trivially score HOLD_REACH.
+        s_boss = sweep._score_medium_camp_reach(
+            "boss",
+            {"total": 0, "reached": 0, "allReached": True, "threshold": 300.0, "clusters": []},
+            "HELD_HORIZON",
+        )
+        self.assertFalse(s_boss["holdReach"])
+        self.assertIsNone(s_boss["allOnIslandReached"])
+        self.assertEqual(s_boss["holdScore"], "N/A (0 med)")
+
+    def test_radar_van_scan_guard_and_soft_fail_flag(self) -> None:
+        from ap_bot.air_powers import AirAndPowersManager
+        from ap_bot.config import merge_general_config
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["stealth"])
+        m = sweep.MAP_PROFILES["toxin"]
+        ap = AirAndPowersManager(g, m, "toxin", {"Upgrade_Radar"}, "win_full")
+        notes: list[str] = []
+        ctx = {
+            "frame": 5000,
+            "ready_powers": {"SpecialPowerRadarVanScan"},
+            "army_tmpls": {},
+            "visible_enemy": [],
+            "note": notes.append,
+        }
+        # No alive Radar Van -> must skip scan.
+        self.assertIsNone(ap.maybe_scout_scan(ctx))
+        # Alive Radar Van -> emits scan with softFailIfUnavailable=True.
+        ctx["army_tmpls"] = {g["detector"]: 1}
+        act = ap.maybe_scout_scan(ctx)
+        self.assertIsNotNone(act)
+        self.assertEqual(act["specialPower"], "SpecialPowerRadarVanScan")
+        self.assertTrue(act["softFailIfUnavailable"])
+
+    def test_permanent_rewards_payload_and_ap_hold_exact_groups(self) -> None:
+        slot, inbound = sweep.build_bridge_payloads(
+            gen_prof=sweep.GENERAL_PROFILES["infantry"],
+            map_key="tank",
+            seed_id="perm-test",
+            nonce="perm-nonce",
+            unlocked_groups=sweep._ap_hold_exact_groups(sweep.GENERAL_PROFILES["infantry"], "superweapon"),
+            initial_cash=5000,
+            supply_yield_copies=4,
+            supply_reserve_copies=2,
+            discount_copies=2,
+            capture_copies=2,
+            force_v3_free_upgrades=True,
+        )
+        self.assertEqual(slot["logicModel"], "generalszh-foundry-supply-economy-v2")
+        self.assertEqual(slot["workRewardPolicy"]["id"], "work-rewards-v1:production:0:25:100:repairs:0:10:50")
+        self.assertEqual(inbound["workRewardPolicy"], slot["workRewardPolicy"])
+        self.assertEqual(slot["supplyEconomyPolicy"]["id"], "supply-economy-v2:5:30:40:80")
+        self.assertEqual(inbound["supplyEconomyPolicy"], slot["supplyEconomyPolicy"])
+        self.assertEqual(
+            slot["unitSupportPolicy"]["id"],
+            "unit-support-v1:infantry_discount:1:5:10:vehicle_discount:1:5:10:aircraft_discount:1:5:10:capture:1:5:20",
+        )
+        self.assertEqual(inbound["unitSupportPolicy"], slot["unitSupportPolicy"])
+        supply_ids = [r["groupId"] for r in inbound["receivedItems"] if r["kind"] == "grant_supply"]
+        self.assertEqual(supply_ids.count("supply_yield"), 4)
+        self.assertEqual(supply_ids.count("supply_reserve"), 2)
+        support_ids = [r["groupId"] for r in inbound["receivedItems"] if r["kind"] == "grant_support"]
+        self.assertEqual(support_ids.count("infantry_discount"), 2)
+        self.assertEqual(support_ids.count("vehicle_discount"), 2)
+        self.assertEqual(support_ids.count("aircraft_discount"), 2)
+        self.assertEqual(support_ids.count("capture"), 2)
+
+        # China superweapon Hold kit includes RocketInfantry, Upgrade_Vehicles, AltMoneyBuildings, and MiscInfantry (Hacker).
+        cn_sw = set(sweep._ap_hold_exact_groups(sweep.GENERAL_PROFILES["infantry"], "superweapon"))
+        for req in ("Shared_RocketInfantry", "Upgrade_Vehicles", "Shared_AltMoneyBuildings", "Shared_MiscInfantry"):
+            self.assertIn(req, cn_sw)
+        # USA laser Hold kit includes Upgrade_Radar and StrategyBuildings.
+        usa_lz = set(sweep._ap_hold_exact_groups(sweep.GENERAL_PROFILES["superweapon"], "laser"))
+        for req in ("Shared_RocketInfantry", "Upgrade_Vehicles", "Upgrade_Radar", "Shared_StrategyBuildings"):
+            self.assertIn(req, usa_lz)
+
 
 if __name__ == "__main__":
     unittest.main()
