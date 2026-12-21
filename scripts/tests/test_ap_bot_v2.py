@@ -302,6 +302,107 @@ class TestApBotV2(unittest.TestCase):
         self.assertFalse(tm.pushing)
         self.assertEqual(tm.regroup_until_frame, 21800)
 
+    def test_mid_map_patrol_and_guards(self) -> None:
+        from ap_bot.config import MAP_LANDMARKS, merge_general_config
+        from ap_bot.tactics import TacticsManager
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["superweapon"])
+        m = sweep.MAP_PROFILES["tank"]
+        tm = TacticsManager(g, m, "tank", {"Shared_BaseDefenses", "Shared_WarFactoriesArmsDealers", "Shared_InfantryVehicles"}, "hold_combined")
+        notes: list[str] = []
+        base_ctx = {
+            "frame": 7200,
+            "wave_u": 0,
+            "has_core_defenses": True,
+            "mobile_combat_cnt": 5,
+            "mobile_combat_cost": 4000,
+            "note": notes.append,
+        }
+
+        # Too early -> None
+        self.assertIsNone(tm.maybe_mid_map_patrol({**base_ctx, "frame": 7199}))
+        # Under wave pressure -> None
+        self.assertIsNone(tm.maybe_mid_map_patrol({**base_ctx, "wave_u": 1}))
+        # Without core defenses -> None
+        self.assertIsNone(tm.maybe_mid_map_patrol({**base_ctx, "has_core_defenses": False}))
+        # While pushing -> None
+        tm.pushing = True
+        self.assertIsNone(tm.maybe_mid_map_patrol(base_ctx))
+        tm.pushing = False
+
+        # Healthy between-waves patrol cycles through midMapPatrols.
+        pts = MAP_LANDMARKS["tank"]["midMapPatrols"]
+        a1 = tm.maybe_mid_map_patrol(base_ctx)
+        self.assertIsNotNone(a1)
+        self.assertEqual(a1["verb"], "attack_move")
+        self.assertTrue(a1["combatOnly"])
+        self.assertTrue(a1["excludeGarrisoned"])
+        self.assertEqual(a1["pos"], {"x": pts[0][0], "y": pts[0][1]})
+        # Respects 900-frame cooldown.
+        self.assertIsNone(tm.maybe_mid_map_patrol({**base_ctx, "frame": 8099}))
+        a2 = tm.maybe_mid_map_patrol({**base_ctx, "frame": 8100})
+        self.assertIsNotNone(a2)
+        self.assertEqual(a2["pos"], {"x": pts[1][0], "y": pts[1][1]})
+
+    def test_score_medium_camp_reach_on_and_off_island(self) -> None:
+        # On-island reached -> HOLD_REACH
+        s_ok = sweep._score_medium_camp_reach(
+            "tank",
+            {
+                "total": 1,
+                "reached": 1,
+                "allReached": True,
+                "threshold": 300.0,
+                "clusters": [{"clusterId": "c01", "x": 1380.6, "y": 791.4, "minDist": 142.3, "reached": True, "reachedFrame": 12000}],
+            },
+            "HELD_HORIZON",
+        )
+        self.assertTrue(s_ok["holdReach"])
+        self.assertEqual(s_ok["holdScore"], "HOLD_REACH")
+        self.assertEqual(s_ok["onIslandReached"], 1)
+        self.assertEqual(s_ok["onIslandTotal"], 1)
+        self.assertEqual(s_ok["offIslandTotal"], 0)
+        self.assertAlmostEqual(s_ok["minOnIslandDist"], 142.3)
+
+        # On-island NOT reached -> HELD_ONLY
+        s_miss = sweep._score_medium_camp_reach(
+            "tank",
+            {
+                "total": 1,
+                "reached": 0,
+                "allReached": False,
+                "threshold": 300.0,
+                "clusters": [{"clusterId": "c01", "x": 1380.6, "y": 791.4, "minDist": 512.0, "reached": False, "reachedFrame": None}],
+            },
+            "HELD_HORIZON",
+        )
+        self.assertFalse(s_miss["holdReach"])
+        self.assertEqual(s_miss["holdScore"], "HELD_ONLY")
+
+        # Superweapon off-island medium camp (y > 1340) tracked separately from on-island camps.
+        s_sw = sweep._score_medium_camp_reach(
+            "superweapon",
+            {
+                "total": 2,
+                "reached": 1,
+                "allReached": False,
+                "threshold": 300.0,
+                "clusters": [
+                    {"clusterId": "c01", "x": 2100.0, "y": 820.0, "minDist": 220.0, "reached": True, "reachedFrame": 9900},
+                    {"clusterId": "c02", "x": 1080.0, "y": 1485.0, "minDist": 950.0, "reached": False, "reachedFrame": None},
+                ],
+            },
+            "HELD_HORIZON",
+        )
+        self.assertTrue(s_sw["holdReach"])
+        self.assertEqual(s_sw["holdScore"], "HOLD_REACH")
+        self.assertEqual(s_sw["onIslandTotal"], 1)
+        self.assertEqual(s_sw["onIslandReached"], 1)
+        self.assertEqual(s_sw["offIslandTotal"], 1)
+        self.assertEqual(s_sw["offIslandReached"], 0)
+        self.assertTrue(s_sw["offIslandRequiresWaterCross"])
+        self.assertFalse(s_sw["allReached"])
+
 
 if __name__ == "__main__":
     unittest.main()

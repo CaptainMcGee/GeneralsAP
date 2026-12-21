@@ -66,6 +66,8 @@ class TacticsManager:
         self.last_scout_frame = -9999
         self.last_push_frame = -9999
         self.last_reinforce_frame = -9999
+        self.last_patrol_frame = -9999
+        self.patrol_idx = 0
         self.current_push_target_id: int | None = None
         self.push_target_started_frame = -9999
         self.push_target_best_hp = 100.0
@@ -96,7 +98,7 @@ class TacticsManager:
             "type": "command",
             "verb": "attack_move",
             "near": {"anchor": "local_cc"},
-            "radius": 1100.0,
+            "radius": 2200.0,
             "combatOnly": True,
             "includeSupport": True,
             "excludeGarrisoned": True,
@@ -301,6 +303,42 @@ class TacticsManager:
                 "allowEmptySelector": True,
             }
         return None
+
+    def maybe_mid_map_patrol(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        """Between waves, send a mobile squad across pure Zero Hour mid-map control points."""
+        if self.pushing or ctx["wave_u"] > 0:
+            return None
+        if self.mode in ("baseline", "def_only", "def_rpg"):
+            return None
+        if not ctx.get("has_core_defenses"):
+            return None
+        frame = ctx["frame"]
+        if frame < 7200:
+            return None
+        mob = int(ctx.get("mobile_combat_cnt", 0))
+        mob_cost = int(ctx.get("mobile_combat_cost", 0))
+        if mob < 5 and mob_cost < 3500:
+            return None
+        if (frame - self.last_patrol_frame) < 900:
+            return None
+        pts = MAP_LANDMARKS.get(self.map_key, {}).get("midMapPatrols")
+        if not pts:
+            return None
+        px, py = pts[self.patrol_idx % len(pts)]
+        self.patrol_idx += 1
+        self.last_patrol_frame = frame
+        ctx["note"](f"mid_map_patrol ({mob}mob) -> ({px:.0f},{py:.0f})")
+        return {
+            "type": "command",
+            "verb": "attack_move",
+            "combatOnly": True,
+            "groundOnly": True,
+            "includeSupport": True,
+            "excludeGarrisoned": True,
+            "maxCount": 6,
+            "pos": {"x": float(px), "y": float(py)},
+            "allowEmptySelector": True,
+        }
 
     def _water_barrier_step(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
         """Cross-water air push + Chinook/Helix/SneakAttack ferry for GC_SuperWeaponsGeneral."""

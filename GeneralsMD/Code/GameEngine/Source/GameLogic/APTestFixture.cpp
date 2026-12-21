@@ -510,6 +510,49 @@ namespace
 			return "production";
 		return "other";
 	}
+
+	bool isStingerOrTurretCrewName(const std::string& tname)
+	{
+		if (tname.empty())
+			return false;
+		const std::string lower = toLowerCopy(tname);
+		return lower.find("stingersoldier") != std::string::npos;
+	}
+
+	bool isStructureContainedInfantry(const Object* obj)
+	{
+		if (obj == nullptr || !obj->isKindOf(KINDOF_INFANTRY))
+			return false;
+		const Object* container = obj->getContainedBy();
+		return container != nullptr && container->isKindOf(KINDOF_STRUCTURE);
+	}
+
+	bool isArmedMobileCombatUnit(Object* obj, const std::string& tname)
+	{
+		if (obj == nullptr || obj->isEffectivelyDead())
+			return false;
+		if (!obj->isKindOf(KINDOF_INFANTRY) && !obj->isKindOf(KINDOF_VEHICLE) && !obj->isKindOf(KINDOF_AIRCRAFT))
+			return false;
+		if (obj->getAIUpdateInterface() == nullptr)
+			return false;
+		if (obj->getContainedBy() != nullptr)
+			return false;
+		if (obj->isKindOf(KINDOF_DOZER) || obj->isKindOf(KINDOF_HARVESTER) || obj->isKindOf(KINDOF_MONEY_HACKER)
+			|| obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_NO_SELECT)
+			|| obj->isKindOf(KINDOF_EMP_HARDENED) || obj->isKindOf(KINDOF_DRONE) || obj->isKindOf(KINDOF_PARACHUTE))
+		{
+			return false;
+		}
+		if (tname.compare(0, 13, "ToxicInfantry") == 0
+			|| tname == "ChinaArtilleryCannon"
+			|| isStingerOrTurretCrewName(tname))
+		{
+			return false;
+		}
+		if (obj->isKindOf(KINDOF_TRANSPORT) && !obj->isKindOf(KINDOF_CAN_ATTACK) && !obj->hasAnyWeapon())
+			return false;
+		return true;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -770,6 +813,7 @@ bool APTestFixture::loadScenarioFile(std::string& outError)
 	}
 
 	m_actions.clear();
+	m_mediumCampReach.clear();
 	const JsonValue* actionsNode = m_scenarioDoc.get("actions");
 	if (actionsNode != nullptr)
 	{
@@ -1142,6 +1186,7 @@ void APTestFixture::onPostFrameTick()
 	if (m_lastTelemetryFrame == 0xFFFFFFFFu || (frame >= m_lastTelemetryFrame + m_telemetryIntervalFrames))
 	{
 		m_lastTelemetryFrame = frame;
+		updateMediumCampReachTracking(frame);
 		appendEventJsonLine("telemetry", buildTelemetryJsonFields(false));
 		if (m_recordSpatialTelemetry)
 		{
@@ -4522,10 +4567,14 @@ std::vector<Object*> APTestFixture::findObjectsForSelector(const ArchipelagoJson
 			if (obj->getTemplate() != nullptr)
 			{
 				const std::string cTname = obj->getTemplate()->getName().str();
-				if (cTname.compare(0, 13, "ToxicInfantry") == 0 || cTname == "ChinaArtilleryCannon")
+				if (cTname.compare(0, 13, "ToxicInfantry") == 0
+					|| cTname == "ChinaArtilleryCannon"
+					|| isStingerOrTurretCrewName(cTname))
 					continue;
 			}
-			if (!includeTransports && obj->isKindOf(KINDOF_TRANSPORT))
+			if (isStructureContainedInfantry(obj))
+				continue;
+			if (!includeTransports && obj->isKindOf(KINDOF_TRANSPORT) && !obj->isKindOf(KINDOF_CAN_ATTACK) && !obj->hasAnyWeapon())
 				continue;
 			if (!includeSupport && !obj->isKindOf(KINDOF_CAN_ATTACK))
 				continue;
@@ -5177,25 +5226,31 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 					&& !obj->isKindOf(KINDOF_DRONE)
 					&& !obj->isKindOf(KINDOF_PARACHUTE)
 					&& objTname.compare(0, 13, "ToxicInfantry") != 0
-					&& objTname != "ChinaArtilleryCannon")
+					&& objTname != "ChinaArtilleryCannon"
+					&& !isStingerOrTurretCrewName(objTname))
 				{
-					++armyCount;
-					const Int unitCost = obj->getTemplate() ? obj->getTemplate()->calcCostToBuild(local) : 0;
-					if (obj->getTemplate())
+					if (isStructureContainedInfantry(obj))
 					{
-						armyTotalCost += unitCost;
-						++localArmyTemplates[objTname];
+						// Keep player-trained garrisoned infantry visible in localArmyTemplates
+						// so bot garrison replenishment math stays aligned, while excluding
+						// stationary turret/structure-bound infantry from armyCount/mobileCombatCount.
+						if (obj->getTemplate())
+							++localArmyTemplates[objTname];
 					}
-					if (obj->getContainedBy() == nullptr
-						&& !obj->isKindOf(KINDOF_DOZER)
-						&& !obj->isKindOf(KINDOF_HARVESTER)
-						&& !obj->isKindOf(KINDOF_MONEY_HACKER)
-						&& !obj->isKindOf(KINDOF_TRANSPORT)
-						&& !obj->isKindOf(KINDOF_INERT)
-						&& !obj->isKindOf(KINDOF_NO_SELECT))
+					else
 					{
-						++mobileCombatCount;
-						mobileCombatCost += unitCost;
+						++armyCount;
+						const Int unitCost = obj->getTemplate() ? obj->getTemplate()->calcCostToBuild(local) : 0;
+						if (obj->getTemplate())
+						{
+							armyTotalCost += unitCost;
+							++localArmyTemplates[objTname];
+						}
+						if (isArmedMobileCombatUnit(obj, objTname))
+						{
+							++mobileCombatCount;
+							mobileCombatCost += unitCost;
+						}
 					}
 				}
 
@@ -5668,7 +5723,8 @@ std::string APTestFixture::buildSpatialTelemetryJsonFields() const
 						|| obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_PROP)
 						|| obj->isKindOf(KINDOF_EMP_HARDENED) || obj->isKindOf(KINDOF_NO_SELECT)
 						|| tname.compare(0, 13, "ToxicInfantry") == 0
-						|| tname == "ChinaArtilleryCannon")
+						|| tname == "ChinaArtilleryCannon"
+						|| isStingerOrTurretCrewName(tname))
 					{
 						continue;
 					}
@@ -5827,6 +5883,135 @@ void APTestFixture::appendEventJsonLine(const std::string& eventType, const std:
 	out.flush();
 }
 
+void APTestFixture::updateMediumCampReachTracking(UnsignedInt frame)
+{
+	if (TheGameLogic == nullptr || !TheGameLogic->isInGame())
+		return;
+
+	if (TheUnlockableCheckSpawner != nullptr)
+	{
+		struct ClusterAccum
+		{
+			Real sumX;
+			Real sumY;
+			Int count;
+			ClusterAccum() : sumX(0.0f), sumY(0.0f), count(0) {}
+		};
+		std::map<std::string, ClusterAccum> accum;
+		for (size_t i = 0; i < TheUnlockableCheckSpawner->m_spawnedUnits.size(); ++i)
+		{
+			const UnlockableCheckSpawner::SpawnedUnitRuntimeEntry& entry = TheUnlockableCheckSpawner->m_spawnedUnits[i];
+			Object* o = TheGameLogic->findObjectByID(entry.objectId);
+			if (o == nullptr || o->isEffectivelyDead())
+				continue;
+			const std::string tier = toLowerCopy(TheUnlockableCheckSpawner->getCampTier(o).str());
+			if (tier != "medium")
+				continue;
+			const std::string cid = entry.clusterId.str();
+			if (cid.empty())
+				continue;
+			ClusterAccum& a = accum[cid];
+			a.sumX += entry.guardPos.x;
+			a.sumY += entry.guardPos.y;
+			++a.count;
+		}
+		for (std::map<std::string, ClusterAccum>::const_iterator it = accum.begin(); it != accum.end(); ++it)
+		{
+			if (m_mediumCampReach.find(it->first) == m_mediumCampReach.end() && it->second.count > 0)
+			{
+				MediumCampReachEntry e;
+				e.clusterId = it->first;
+				e.x = it->second.sumX / static_cast<Real>(it->second.count);
+				e.y = it->second.sumY / static_cast<Real>(it->second.count);
+				m_mediumCampReach[it->first] = e;
+			}
+		}
+	}
+
+	if (m_mediumCampReach.empty())
+		return;
+
+	Player* local = getLocalPlayer();
+	if (local == nullptr)
+		return;
+
+	static const Real kReachThreshold = 300.0f;
+	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+	{
+		if (obj->getControllingPlayer() != local)
+			continue;
+		const std::string tname = obj->getTemplate() ? obj->getTemplate()->getName().str() : "";
+		if (!isArmedMobileCombatUnit(obj, tname))
+			continue;
+		const Coord3D* pos = obj->getPosition();
+		if (pos == nullptr)
+			continue;
+		for (std::map<std::string, MediumCampReachEntry>::iterator it = m_mediumCampReach.begin(); it != m_mediumCampReach.end(); ++it)
+		{
+			MediumCampReachEntry& entry = it->second;
+			const Real dx = pos->x - entry.x;
+			const Real dy = pos->y - entry.y;
+			const Real dist = static_cast<Real>(std::sqrt(static_cast<double>(dx) * static_cast<double>(dx) + static_cast<double>(dy) * static_cast<double>(dy)));
+			if (!entry.hasValidDist || dist < entry.minDist)
+			{
+				entry.minDist = dist;
+				entry.hasValidDist = TRUE;
+			}
+			if (dist <= kReachThreshold && !entry.reached)
+			{
+				entry.reached = TRUE;
+				entry.reachedFrame = frame;
+			}
+		}
+	}
+}
+
+std::string APTestFixture::buildMediumCampReachJson() const
+{
+	size_t total = m_mediumCampReach.size();
+	size_t reached = 0;
+	std::ostringstream clusters;
+	clusters << '[';
+	bool first = true;
+	for (std::map<std::string, MediumCampReachEntry>::const_iterator it = m_mediumCampReach.begin(); it != m_mediumCampReach.end(); ++it)
+	{
+		const MediumCampReachEntry& e = it->second;
+		if (e.reached)
+			++reached;
+		if (!first)
+			clusters << ',';
+		first = false;
+		clusters << std::fixed << std::setprecision(1)
+			<< "{\"clusterId\":" << jsonQuote(e.clusterId)
+			<< ",\"x\":" << e.x
+			<< ",\"y\":" << e.y
+			<< ",\"minDist\":";
+		if (e.hasValidDist)
+			clusters << e.minDist;
+		else
+			clusters << "null";
+		clusters << ",\"reached\":" << (e.reached ? "true" : "false")
+			<< ",\"reachedFrame\":";
+		if (e.reached)
+			clusters << e.reachedFrame;
+		else
+			clusters << "null";
+		clusters << '}';
+	}
+	clusters << ']';
+	const bool allReached = (total == 0 || reached == total);
+
+	std::ostringstream out;
+	out << std::fixed << std::setprecision(1)
+		<< "{\"total\":" << total
+		<< ",\"reached\":" << reached
+		<< ",\"allReached\":" << (allReached ? "true" : "false")
+		<< ",\"threshold\":300.0"
+		<< ",\"clusters\":" << clusters.str()
+		<< '}';
+	return out.str();
+}
+
 void APTestFixture::failScenario(const std::string& reason, const std::string& category)
 {
 	if (m_finished)
@@ -5837,6 +6022,9 @@ void APTestFixture::failScenario(const std::string& reason, const std::string& c
 	m_exitCode = 1;
 	m_failureReason = reason;
 
+	const UnsignedInt endFrame = TheGameLogic ? TheGameLogic->getFrame() : m_totalFramesObserved;
+	updateMediumCampReachTracking(endFrame);
+
 	fprintf(stderr, "[APTestFixture FAIL] (%s) %s\n", category.c_str(), reason.c_str());
 	fflush(stderr);
 
@@ -5844,6 +6032,7 @@ void APTestFixture::failScenario(const std::string& reason, const std::string& c
 	fields << "\"passed\":false"
 		<< ",\"category\":" << jsonQuote(category)
 		<< ",\"reason\":" << jsonQuote(reason)
+		<< ",\"mediumCampReach\":" << buildMediumCampReachJson()
 		<< "," << buildTelemetryJsonFields(false);
 	appendEventJsonLine("scenario_end", fields.str());
 	writeSummaryJson();
@@ -5862,9 +6051,13 @@ void APTestFixture::completeScenarioSuccess(const std::string& reason)
 	m_exitCode = 0;
 	m_completionReason = reason;
 
+	const UnsignedInt endFrame = TheGameLogic ? TheGameLogic->getFrame() : m_totalFramesObserved;
+	updateMediumCampReachTracking(endFrame);
+
 	std::ostringstream fields;
 	fields << "\"passed\":true"
 		<< ",\"reason\":" << jsonQuote(reason)
+		<< ",\"mediumCampReach\":" << buildMediumCampReachJson()
 		<< "," << buildTelemetryJsonFields(false);
 	appendEventJsonLine("scenario_end", fields.str());
 	writeSummaryJson();
@@ -5898,6 +6091,7 @@ void APTestFixture::writeSummaryJson()
 		<< "  \"finalFrame\": " << frame << ",\n"
 		<< "  \"durationMs\": " << wallMs << ",\n"
 		<< "  \"headless\": " << ((TheGlobalData && TheGlobalData->m_headless) ? "true" : "false") << ",\n"
+		<< "  \"mediumCampReach\": " << buildMediumCampReachJson() << ",\n"
 		<< "  \"telemetry\": { " << buildTelemetryJsonFields() << " }\n"
 		<< "}\n";
 

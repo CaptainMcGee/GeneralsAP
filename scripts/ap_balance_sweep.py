@@ -2093,14 +2093,75 @@ def _run_macro_kit(
     return receipt
 
 
-def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
+def _score_medium_camp_reach(
+    map_key: str | None,
+    medium_reach: dict[str, Any] | None,
+    outcome: str,
+) -> dict[str, Any]:
+    raw = medium_reach if isinstance(medium_reach, dict) else {}
+    raw_clusters = raw.get("clusters") or []
+    clusters_out: list[dict[str, Any]] = []
+    on_total = 0
+    on_reached = 0
+    off_total = 0
+    off_reached = 0
+    on_dists: list[float] = []
+    mk = (map_key or "").strip().lower()
+    for c in raw_clusters:
+        if not isinstance(c, dict):
+            continue
+        cy = float(c.get("y", 0.0))
+        is_off_island = (mk == "superweapon" and cy > 1340.0)
+        is_reached = bool(c.get("reached", False))
+        min_d = c.get("minDist")
+        if is_off_island:
+            off_total += 1
+            if is_reached:
+                off_reached += 1
+        else:
+            on_total += 1
+            if is_reached:
+                on_reached += 1
+            if min_d is not None:
+                on_dists.append(float(min_d))
+        item = dict(c)
+        item["onIsland"] = not is_off_island
+        clusters_out.append(item)
+
+    total = on_total + off_total
+    reached = on_reached + off_reached
+    all_reached = (total == 0 or reached == total)
+    all_on_island = (on_total == 0 or on_reached == on_total)
+    hold_reach = bool(outcome == "HELD_HORIZON" and all_on_island)
+    hold_score = "HOLD_REACH" if hold_reach else ("HELD_ONLY" if outcome == "HELD_HORIZON" else outcome)
+    return {
+        "total": total,
+        "reached": reached,
+        "allReached": all_reached,
+        "threshold": float(raw.get("threshold", 300.0)),
+        "onIslandTotal": on_total,
+        "onIslandReached": on_reached,
+        "allOnIslandReached": all_on_island,
+        "offIslandTotal": off_total,
+        "offIslandReached": off_reached,
+        "offIslandRequiresWaterCross": off_total > 0,
+        "minOnIslandDist": round(min(on_dists), 1) if on_dists else None,
+        "holdReach": hold_reach,
+        "holdScore": hold_score,
+        "clusters": clusters_out,
+    }
+
+
+def _analyze_run_dir(run_dir: Path, label: str, map_key: str | None = None) -> dict[str, Any] | None:
     events_p = run_dir / "events.jsonl"
     if not events_p.is_file():
         return None
     receipt_p = run_dir / "runner-receipt.json"
     summary_p = run_dir / "summary.json"
+    meta_p = run_dir / "match_meta.json"
     receipt = json.loads(receipt_p.read_text(encoding="utf-8")) if receipt_p.is_file() else {}
     summary = json.loads(summary_p.read_text(encoding="utf-8")) if summary_p.is_file() else {}
+    meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.is_file() else {}
     events = [json.loads(line) for line in events_p.read_text(encoding="utf-8").splitlines() if line.strip()]
     stats_p = run_dir / "controller-stats.json"
     ctrl_stats = json.loads(stats_p.read_text(encoding="utf-8")) if stats_p.is_file() else {}
@@ -2155,6 +2216,8 @@ def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
     cash_final = int((in_game_tel[-1] if in_game_tel else {}).get("cash", 0))
     peak_army_cnt = max((int(e.get("armyCount", 0)) for e in in_game_tel), default=0)
     peak_army_cost = max((int(e.get("armyTotalCost", 0)) for e in in_game_tel), default=0)
+    peak_mobile_cnt = max((int(e.get("mobileCombatCount", 0)) for e in in_game_tel), default=0)
+    peak_mobile_cost = max((int(e.get("mobileCombatCost", 0)) for e in in_game_tel), default=0)
 
     tier_kills = {"easy": 0, "medium": 0, "hard": 0}
     for k in kills:
@@ -2199,6 +2262,16 @@ def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
     else:
         outcome = "FAILED"
 
+    eff_map_key = map_key or meta.get("mapKey") or meta.get("map")
+    if not eff_map_key:
+        ms = str(summary.get("mapSpec") or meta.get("mapName") or "").strip().lower()
+        for mk_cand, mp_cand in MAP_PROFILES.items():
+            if ms in (mk_cand, str(mp_cand.get("mapName", "")).lower()):
+                eff_map_key = mk_cand
+                break
+    raw_med_reach = summary.get("mediumCampReach") or end_ev.get("mediumCampReach") or {}
+    med_reach = _score_medium_camp_reach(eff_map_key, raw_med_reach, outcome)
+
     return {
         "runId": rid,
         "label": label,
@@ -2212,6 +2285,9 @@ def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
         "finalFrame": final_frame,
         "durationMinutes": round(final_frame / 1800.0, 2),
         "outcome": outcome,
+        "holdReach": med_reach["holdReach"],
+        "holdScore": med_reach["holdScore"],
+        "mediumCampReach": med_reach,
         "cashMode": ctrl_stats.get("cashMode", "retail"),
         "configuredInitialCash": ctrl_stats.get("configuredInitialCash", 13000),
         "initialCashObserved": initial_cash_obs,
@@ -2222,6 +2298,7 @@ def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
         "garrisonOrders": ctrl_stats.get("garrisonOrders", 0),
         "superweaponOrPowerOrders": ctrl_stats.get("superweaponOrPowerOrders", 0),
         "scoutScanOrders": ctrl_stats.get("scoutScanOrders", 0),
+        "patrolOrders": ctrl_stats.get("patrolOrders", 0),
         "firstWaveMin": round(first_pressure / 1800.0, 2) if first_pressure is not None else None,
         "peakWaveUnits": peak_wave_u[0],
         "peakWaveCost": peak_wave_u[1],
@@ -2234,6 +2311,8 @@ def _analyze_run_dir(run_dir: Path, label: str) -> dict[str, Any] | None:
         "cashFinal": cash_final,
         "peakArmyCount": peak_army_cnt,
         "peakArmyCost": peak_army_cost,
+        "peakMobileCombatCount": peak_mobile_cnt,
+        "peakMobileCombatCost": peak_mobile_cost,
         "spawnedChecksTotal": int(sc_final.get("total", 0)),
         "spawnedChecksAlive": int(sc_final.get("alive", 0)),
         "killsByTier": tier_kills,
@@ -2259,7 +2338,7 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
         kid = k["id"]
         if kid in seen_ids:
             continue
-        row = _analyze_run_dir(map_out / kid, kit_desc_by_id.get(kid, kid))
+        row = _analyze_run_dir(map_out / kid, kit_desc_by_id.get(kid, kid), map_key=map_key)
         if row is not None:
             rows.append(row)
             seen_ids.add(kid)
@@ -2285,13 +2364,25 @@ def _write_map_report(gen_prof: dict[str, Any], map_key: str, map_prof: dict[str
         f"- **Difficulty**: `{difficulty}`",
         f"- **Runs**: {len(rows)} | **All Passed**: `{all_passed}` | **Max OS Windows**: `{max_windows}`",
         "",
-        "| Run | Outcome | Pass | Dur (m) | Win | 1st Wave (m) | Peak Wave | CC min/end | Kills (E/M/H) | Alive/Tot |",
-        "| :--- | :--- | :---: | ---: | ---: | ---: | :--- | :---: | :---: | :---: |",
+        "| Run | Outcome | Hold Reach | Pass | Dur (m) | Win | 1st Wave (m) | Peak Wave | CC min/end | Kills (E/M/H) | Alive/Tot |",
+        "| :--- | :--- | :--- | :---: | ---: | ---: | ---: | :--- | :---: | :---: | :---: |",
     ]
     for r in rows:
         k = r["killsByTier"]
+        mr = r.get("mediumCampReach") or {}
+        if r["outcome"] == "HELD_HORIZON":
+            on_r = int(mr.get("onIslandReached", 0))
+            on_t = int(mr.get("onIslandTotal", 0))
+            off_r = int(mr.get("offIslandReached", 0))
+            off_t = int(mr.get("offIslandTotal", 0))
+            md = mr.get("minOnIslandDist")
+            md_txt = f", {md:.0f}u" if md is not None else ""
+            off_txt = f" (+{off_r}/{off_t} off-isl)" if off_t > 0 else ""
+            hold_cell = f"{mr.get('holdScore', 'HELD_ONLY')} ({on_r}/{on_t}{md_txt}){off_txt}"
+        else:
+            hold_cell = "-"
         lines.append(
-            f"| `{r['runId']}` | {r['outcome']} | `{r['passed']}` | {r['durationMinutes']:.2f} | "
+            f"| `{r['runId']}` | {r['outcome']} | {hold_cell} | `{r['passed']}` | {r['durationMinutes']:.2f} | "
             f"{r['observedTopLevelWindows']} | {r['firstWaveMin'] if r['firstWaveMin'] is not None else '-'} | "
             f"{r['peakWaveUnits']}u / ${r['peakWaveCost']} | {r['minCcHpPct']:.0f}% / {r['finalCcHpPct']:.0f}% | "
             f"{k['easy']}/{k['medium']}/{k['hard']} | {r['spawnedChecksAlive']}/{r['spawnedChecksTotal']} |"
@@ -2336,7 +2427,10 @@ def _write_general_rollup(gen_prof: dict[str, Any], difficulty: str, map_summari
     ]
     for m in map_summaries:
         p = sum(1 for r in m["runs"] if r["passed"])
-        outs = ", ".join(f"`{r['runId']}`:{r['outcome']}" for r in m["runs"])
+        outs = ", ".join(
+            f"`{r['runId']}`:{r['holdScore'] if r.get('holdReach') else r['outcome']}"
+            for r in m["runs"]
+        )
         lines.append(f"| `{m['map']}` (`{m['mapName']}`) | {m['totalRuns']} | {p}/{m['totalRuns']} | {m['maxObservedTopLevelWindows']} | {outs} |")
     (out_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return rollup

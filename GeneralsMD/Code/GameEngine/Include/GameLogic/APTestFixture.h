@@ -99,6 +99,27 @@ public:
 		}
 	};
 
+	struct MediumCampReachEntry
+	{
+		std::string clusterId;
+		Real x;
+		Real y;
+		Real minDist;
+		Bool reached;
+		UnsignedInt reachedFrame;
+		Bool hasValidDist;
+
+		MediumCampReachEntry()
+			: x(0.0f)
+			, y(0.0f)
+			, minDist(999999.0f)
+			, reached(FALSE)
+			, reachedFrame(0u)
+			, hasValidDist(FALSE)
+		{
+		}
+	};
+
 public:
 	APTestFixture();
 	~APTestFixture();
@@ -147,6 +168,8 @@ private:
 	void appendEventJsonLine(const std::string& eventType, const std::string& payloadFieldsJson);
 	std::string buildTelemetryJsonFields(bool includeWallClockMs = true) const;
 	std::string buildSpatialTelemetryJsonFields() const;
+	void updateMediumCampReachTracking(UnsignedInt frame);
+	std::string buildMediumCampReachJson() const;
 
 	// v2 interactive step/pause seam.
 	void pollExternalStepControl();
@@ -267,6 +290,7 @@ private:
 	std::vector<PendingProductionTag> m_pendingProductionTags;
 	std::map<std::string, UnsignedInt> m_namedCashSnapshots;
 	std::vector<SavedSpawnerUnitExpectation> m_lastSavedSpawnerUnits;
+	std::map<std::string, MediumCampReachEntry> m_mediumCampReach;
 
 	Int m_checkKillCount;
 	Int m_lockRefusalCount;

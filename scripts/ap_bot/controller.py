@@ -58,6 +58,7 @@ class MacroBotV2Controller:
             "garrisonOrders": 0,
             "superweaponOrPowerOrders": 0,
             "scoutScanOrders": 0,
+            "patrolOrders": 0,
             "initialCashObserved": None,
         }
 
@@ -73,6 +74,8 @@ class MacroBotV2Controller:
             self.stats["superweaponOrPowerOrders"] += 1
         elif msg.startswith("scout_scan "):
             self.stats["scoutScanOrders"] += 1
+        elif msg.startswith("mid_map_patrol "):
+            self.stats["patrolOrders"] += 1
 
     def next_command(self, status: dict[str, Any] | None) -> dict[str, Any]:
         self.seq += 1
@@ -244,6 +247,7 @@ class MacroBotV2Controller:
             ("STAGE", "tactics.stage_forward", self.tactics.maybe_stage_forward),
             ("SCOUT", "tactics.scout_probe", self.tactics.maybe_scout_probe),
             ("PUSH", "tactics.push_or_ferry", self.tactics.maybe_push_or_ferry),
+            ("PATROL", "tactics.mid_map_patrol", self.tactics.maybe_mid_map_patrol),
         )
 
         actions: list[dict[str, Any]] = []

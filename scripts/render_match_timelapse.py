@@ -23,7 +23,9 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
 from typing import Any
 
@@ -84,9 +86,65 @@ PHASE_COLORS_RGB: dict[str, tuple[int, int, int]] = {
     "SCOUT": (140, 220, 165),
     "STAGE": (170, 185, 205),
     "PUSH": (255, 135, 70),
+    "PATROL": (100, 220, 210),
     "END": (145, 235, 140),
     "MACRO": (180, 195, 215),
 }
+
+DEFAULT_FFMPEG_FALLBACK = Path(r"C:\Tools\filediver\ffmpeg.exe")
+CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+def find_ffmpeg() -> Path | None:
+    found = shutil.which("ffmpeg")
+    if found:
+        return Path(found)
+    if DEFAULT_FFMPEG_FALLBACK.is_file():
+        return DEFAULT_FFMPEG_FALLBACK
+    return None
+
+
+def transcode_to_h264(
+    src_mp4: Path,
+    dst_mp4: Path,
+    ffmpeg_path: Path | None = None,
+) -> tuple[bool, str]:
+    ff = ffmpeg_path if ffmpeg_path is not None else find_ffmpeg()
+    if ff is None or not Path(ff).is_file():
+        return False, "mp4v"
+    cmd = [
+        str(ff),
+        "-y",
+        "-i",
+        str(src_mp4),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        "23",
+        "-preset",
+        "fast",
+        "-movflags",
+        "+faststart",
+        "-an",
+        str(dst_mp4),
+    ]
+    res = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    if res.returncode == 0 and dst_mp4.is_file() and dst_mp4.stat().st_size > 0:
+        return True, "h264"
+    if dst_mp4.exists():
+        try:
+            dst_mp4.unlink()
+        except OSError:
+            pass
+    return False, "mp4v"
 
 ORDER_STYLES: dict[str, tuple[tuple[int, int, int], float, str]] = {
     "attack_move": ((85, 120, 255), 110.0, "AMV"),
@@ -1353,6 +1411,7 @@ def render_match(
     fps: int = 20,
     map_file: Path | None = None,
     hold_end_sec: float = 2.0,
+    h264: bool = True,
 ) -> dict[str, Any]:
     run_dir = run_dir.resolve()
     out_dir = out_dir.resolve()
@@ -1468,9 +1527,15 @@ def render_match(
     hud_mp4 = out_dir / "decisions_hud.mp4"
     comb_mp4 = out_dir / "combined.mp4"
 
-    w_map = cv2.VideoWriter(str(map_mp4), fourcc, float(fps), (MAP_W, MAP_H))
-    w_hud = cv2.VideoWriter(str(hud_mp4), fourcc, float(fps), (HUD_W, HUD_H))
-    w_comb = cv2.VideoWriter(str(comb_mp4), fourcc, float(fps), (COMB_W, COMB_H))
+    ffmpeg_path = find_ffmpeg() if h264 else None
+    use_tmp = ffmpeg_path is not None
+    raw_map_mp4 = (out_dir / "._raw_map_timelapse.mp4") if use_tmp else map_mp4
+    raw_hud_mp4 = (out_dir / "._raw_decisions_hud.mp4") if use_tmp else hud_mp4
+    raw_comb_mp4 = (out_dir / "._raw_combined.mp4") if use_tmp else comb_mp4
+
+    w_map = cv2.VideoWriter(str(raw_map_mp4), fourcc, float(fps), (MAP_W, MAP_H))
+    w_hud = cv2.VideoWriter(str(raw_hud_mp4), fourcc, float(fps), (HUD_W, HUD_H))
+    w_comb = cv2.VideoWriter(str(raw_comb_mp4), fourcc, float(fps), (COMB_W, COMB_H))
     if not (w_map.isOpened() and w_hud.isOpened() and w_comb.isOpened()):
         w_map.release()
         w_hud.release()
@@ -1546,6 +1611,34 @@ def render_match(
         w_hud.release()
         w_comb.release()
 
+    codecs: dict[str, str] = {}
+    for key, raw_p, dst_p in (
+        ("map_timelapse", raw_map_mp4, map_mp4),
+        ("decisions_hud", raw_hud_mp4, hud_mp4),
+        ("combined", raw_comb_mp4, comb_mp4),
+    ):
+        if use_tmp:
+            ok_h264, codec = transcode_to_h264(raw_p, dst_p, ffmpeg_path=ffmpeg_path)
+            if ok_h264:
+                try:
+                    raw_p.unlink()
+                except OSError:
+                    pass
+            else:
+                if dst_p.exists():
+                    dst_p.unlink()
+                raw_p.replace(dst_p)
+            codecs[key] = codec
+        else:
+            codecs[key] = "mp4v"
+
+    map_info = verify_mp4(map_mp4, MAP_W, MAP_H)
+    hud_info = verify_mp4(hud_mp4, HUD_W, HUD_H)
+    comb_info = verify_mp4(comb_mp4, COMB_W, COMB_H)
+    map_info["codec"] = codecs["map_timelapse"]
+    hud_info["codec"] = codecs["decisions_hud"]
+    comb_info["codec"] = codecs["combined"]
+
     manifest = {
         "runDir": str(run_dir),
         "outDir": str(out_dir),
@@ -1559,10 +1652,12 @@ def render_match(
         "spatialSnapshots": len(sp_list),
         "telemetrySnapshots": len(tel_list),
         "decisionRows": len(data["decisions"]),
+        "h264Requested": bool(h264),
+        "ffmpegPath": str(ffmpeg_path) if ffmpeg_path is not None else None,
         "videos": {
-            "map_timelapse": verify_mp4(map_mp4, MAP_W, MAP_H),
-            "decisions_hud": verify_mp4(hud_mp4, HUD_W, HUD_H),
-            "combined": verify_mp4(comb_mp4, COMB_W, COMB_H),
+            "map_timelapse": map_info,
+            "decisions_hud": hud_info,
+            "combined": comb_info,
         },
         "keyframes": saved_keyframes,
     }
@@ -1578,6 +1673,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fps", type=int, default=20, help="Output video framerate (default: 20)")
     parser.add_argument("--map-file", type=Path, default=None, help="Explicit path to Zero Hour .map file")
     parser.add_argument("--hold-end-sec", type=float, default=2.0, help="Seconds to hold final outcome frame")
+    parser.add_argument("--no-h264", dest="h264", action="store_false", default=True, help="Skip automatic ffmpeg H.264 transcoding")
     args = parser.parse_args(argv)
 
     out_dir = args.out_dir if args.out_dir is not None else args.run_dir
@@ -1588,6 +1684,7 @@ def main(argv: list[str] | None = None) -> int:
         fps=max(5, int(args.fps)),
         map_file=args.map_file,
         hold_end_sec=max(0.0, float(args.hold_end_sec)),
+        h264=bool(args.h264),
     )
     print(json.dumps(
         {

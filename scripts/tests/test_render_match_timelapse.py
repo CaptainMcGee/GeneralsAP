@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import cv2
 
@@ -293,8 +294,12 @@ class RenderMatchTimelapseTests(unittest.TestCase):
             )
 
             manifest = rmt.render_match(run_dir, out_dir, speed="15", fps=10, hold_end_sec=0.5)
+            ff = rmt.find_ffmpeg()
+            expected_codec = "h264" if ff is not None else "mp4v"
+            self.assertEqual(manifest["h264Requested"], True)
             for key, (ew, eh) in (("map_timelapse", (1080, 1080)), ("decisions_hud", (840, 1080)), ("combined", (1920, 1080))):
                 info = manifest["videos"][key]
+                self.assertEqual(info["codec"], expected_codec)
                 self.assertTrue(info["decodable"])
                 self.assertGreater(info["fileBytes"], 0)
                 self.assertEqual((info["width"], info["height"]), (ew, eh))
@@ -308,6 +313,23 @@ class RenderMatchTimelapseTests(unittest.TestCase):
                     cap.release()
             for kf in ("keyframe_early.png", "keyframe_mid.png", "keyframe_late.png"):
                 self.assertTrue((out_dir / kf).is_file())
+
+            # Graceful fallback when ffmpeg is absent.
+            out_fb = Path(tmp) / "out_fallback"
+            with mock.patch.object(rmt, "find_ffmpeg", return_value=None):
+                fb_manifest = rmt.render_match(run_dir, out_fb, speed="15", fps=10, hold_end_sec=0.5)
+            self.assertIsNone(fb_manifest["ffmpegPath"])
+            for key in ("map_timelapse", "decisions_hud", "combined"):
+                self.assertEqual(fb_manifest["videos"][key]["codec"], "mp4v")
+                self.assertTrue(fb_manifest["videos"][key]["decodable"])
+
+            # Explicit --no-h264 skip.
+            out_no = Path(tmp) / "out_no_h264"
+            no_manifest = rmt.render_match(run_dir, out_no, speed="15", fps=10, hold_end_sec=0.5, h264=False)
+            self.assertFalse(no_manifest["h264Requested"])
+            for key in ("map_timelapse", "decisions_hud", "combined"):
+                self.assertEqual(no_manifest["videos"][key]["codec"], "mp4v")
+                self.assertTrue(no_manifest["videos"][key]["decodable"])
 
 
 if __name__ == "__main__":
