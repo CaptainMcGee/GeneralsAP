@@ -4697,8 +4697,13 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 			Color brd = (act || hov) ? th.panelBorderStrong.toColor() : th.panelBorder.toColor();
 			drawBevelBox(tabX, btnY, tabW, btnH, bg, brd, act || hov);
 			Color tc = (act || hov) ? th.cornerTick.toColor() : th.textPrimary.toColor();
-			drawText(g_view.fontBodyBold, tabX + sc(6), btnY + (btnH - measureTextH(g_view.fontBodyBold)) / 2,
-				tabNames[ti], tc, tabW - sc(12), TRUE);
+			GameFont* tabFont = (measureTextW(g_view.fontBodyBold, tabNames[ti]) + sc(14, 8) <= tabW)
+				? g_view.fontBodyBold
+				: (measureTextW(g_view.fontSmallBold, tabNames[ti]) + sc(10, 6) <= tabW
+					? g_view.fontSmallBold
+					: g_view.fontMicroBold);
+			drawText(tabFont, tabX + sc(4, 2), btnY + (btnH - measureTextH(tabFont)) / 2,
+				tabNames[ti], tc, tabW - sc(8, 4), TRUE);
 			pushHit(tabX, btnY, tabW, btnH, HIT_TAB, ti);
 			tabX += tabW + tabGap;
 		}
@@ -5096,6 +5101,7 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	Int swGap = sc(6, 3);
 	Int swW = (leftW - pad * 2 - swGap * (kMapCount - 1)) / kMapCount;
 	const char* mapBarNames[kMapCount] = { "AirForce", "Laser", "SuperWep", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
+	const char* mapBarShortNames[kMapCount] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
 	for (Int i = 0; i < kMapCount; ++i)
 	{
 		std::string mk = kMapOrder[i];
@@ -5126,17 +5132,24 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			else if (open) dotCol = th.stateYellow.toColor();
 		}
 		Int dotR = sc(5, 4);
-		fillTierShape(sx + sc(12), curY + swH / 2, dotR, "easy", dotCol);
+		fillTierShape(sx + sc(11, 8), curY + swH / 2, dotR, "easy", dotCol);
 
-		std::string lbl = isLive ? ("*" + std::string(mapBarNames[i])) : std::string(mapBarNames[i]);
+		Bool ownedMedal = hasMedalOwned(mk);
+		Int rightPad = ownedMedal ? sc(20, 14) : sc(6, 4);
+		Int textX = sx + sc(18, 14);
+		Int textW = (std::max)(20, sx + swW - rightPad - textX);
+		std::string fullLbl = isLive ? ("*" + std::string(mapBarNames[i])) : std::string(mapBarNames[i]);
+		std::string shortLbl = isLive ? ("*" + std::string(mapBarShortNames[i])) : std::string(mapBarShortNames[i]);
+		std::string lbl = (measureTextW(g_view.fontSmallBold, fullLbl) <= textW) ? fullLbl : shortLbl;
+		GameFont* tabLblFont = (measureTextW(g_view.fontSmallBold, lbl) <= textW) ? g_view.fontSmallBold : g_view.fontMicroBold;
 		Color tc = (sel || hov) ? th.cornerTick.toColor()
 			: isMirror ? th.textMuted.toColor()
 			: (open ? th.textPrimary.toColor() : th.textSecondary.toColor());
-		drawText(g_view.fontSmallBold, sx + sc(19), curY + (swH - measureTextH(g_view.fontSmallBold)) / 2,
-			lbl, tc, swW - sc(24), TRUE);
+		drawText(tabLblFont, textX, curY + (swH - measureTextH(tabLblFont)) / 2,
+			lbl, tc, textW, TRUE);
 
-		if (hasMedalOwned(mk))
-			drawPentagram(sx + swW - sc(12), curY + swH / 2, static_cast<Real>(sc(6, 4)), 1.6f * strokeUnit(), th.stateYellow.toColor());
+		if (ownedMedal)
+			drawPentagram(sx + swW - sc(12, 8), curY + swH / 2, static_cast<Real>(sc(6, 4)), 1.6f * strokeUnit(), th.stateYellow.toColor());
 
 		pushHit(sx, curY, swW, swH, HIT_SELECT_MAP, 0, mk);
 	}
@@ -5520,21 +5533,23 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 		// Conditional Live Radar + HUD Minimap Dots toggles (F9 overlay on live map only)
 		if (isOverlay && g_view.selectedMap == g_view.liveMissionMapKey && TheRadar)
 		{
-			Int lrw = sc(96, 70);
+			const char* lrLbl = g_view.showLiveRadar ? "RADAR" : "MAP";
+			Int lrw = (std::max)(sc(78, 52), measureTextW(g_view.fontMicro, lrLbl) + sc(22, 14));
 			rx -= lrw;
-			drawPillButton(rx, btnY, lrw, btnH, g_view.showLiveRadar ? "RADAR" : "MAP", g_view.fontMicro,
+			drawPillButton(rx, btnY, lrw, btnH, lrLbl, g_view.fontMicro,
 				g_view.showLiveRadar ? th.buttonLaunchBg.toColor() : th.buttonBg.toColor(), th.buttonBgHover.toColor(),
 				g_view.showLiveRadar ? th.stateGreenStrong.toColor() : th.panelBorder.toColor(),
 				th.textPrimary.toColor(), mx, my, HIT_TOGGLE_LIVE_RADAR);
-			rx -= sc(8);
+			rx -= sc(8, 5);
 
-			Int dcw = sc(108, 78);
+			const char* dcLbl = g_view.radarLogicColors ? "DOTS: LOGIC" : "DOTS: RNBW";
+			Int dcw = (std::max)(sc(114, 78), measureTextW(g_view.fontMicro, dcLbl) + sc(22, 14));
 			rx -= dcw;
-			drawPillButton(rx, btnY, dcw, btnH, g_view.radarLogicColors ? "DOTS: LOGIC" : "DOTS: RNBW", g_view.fontMicro,
+			drawPillButton(rx, btnY, dcw, btnH, dcLbl, g_view.fontMicro,
 				g_view.radarLogicColors ? th.tabBgActive.toColor() : th.buttonBg.toColor(), th.buttonBgHover.toColor(),
 				g_view.radarLogicColors ? th.stateGreenStrong.toColor() : th.panelBorder.toColor(),
 				g_view.radarLogicColors ? th.cornerTick.toColor() : th.textPrimary.toColor(), mx, my, HIT_TOGGLE_RADAR_COLORS);
-			rx -= sc(8);
+			rx -= sc(8, 5);
 		}
 
 		// Left visual token legend (only when portrait key is NOT already displayed)

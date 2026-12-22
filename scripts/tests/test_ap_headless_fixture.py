@@ -393,6 +393,13 @@ class APHeadlessFixtureUnitAndEdgeTests(unittest.TestCase):
                             {"type": "fast_forward", "frames": 15, "untilSpawnedChecksMin": 6, "maxFrames": 240},
                             {
                                 "type": "spawn_unit",
+                                "template": "SupW_AmericaPowerPlant",
+                                "owner": "local",
+                                "tag": "pp",
+                                "pos": {"anchor": "local_cc", "dx": -180, "dy": -60},
+                            },
+                            {
+                                "type": "spawn_unit",
                                 "template": "SupW_AmericaStrategyCenter",
                                 "owner": "local",
                                 "tag": "strat",
@@ -404,6 +411,7 @@ class APHeadlessFixtureUnitAndEdgeTests(unittest.TestCase):
                                 "verb": "special_power",
                                 "tag": "strat",
                                 "commandButton": "Command_CIAIntelligence",
+                                "force": True,
                             },
                             {
                                 "type": "command",
