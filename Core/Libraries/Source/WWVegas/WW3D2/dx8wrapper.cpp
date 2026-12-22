@@ -98,6 +98,7 @@ DX8FrameStatistics DX8Wrapper::FrameStatistics;
 static DX8FrameStatistics LastFrameStatistics;
 
 bool DX8Wrapper_IsWindowed = true;
+bool DX8Wrapper_IsBorderless = false;
 
 // FPU_PRESERVE
 int DX8Wrapper_PreserveFPU = 0;
@@ -659,6 +660,11 @@ bool DX8Wrapper::Reset_Device(bool reload_assets)
 		else
 			return false;	//device is lost and can't be reset.
 
+		if (IsWindowed && DX8Wrapper_IsBorderless)
+		{
+			Resize_And_Position_Window();
+		}
+
 		if (reload_assets)
 		{
 			DX8TextureManagerClass::Recreate_Textures();
@@ -893,11 +899,65 @@ void DX8Wrapper::Get_Format_Name(unsigned int format, StringClass *tex_format)
 		}
 }
 
+static void Sync_Borderless_Window_Style(HWND hwnd, bool isWindowed, bool isBorderless)
+{
+	if (!hwnd || !isWindowed || !isBorderless)
+		return;
+
+	const DWORD style = (DWORD)::GetWindowLong(hwnd, GWL_STYLE);
+	const DWORD targetStyle = (style & ~(WS_CAPTION | WS_DLGFRAME | WS_MINIMIZEBOX | WS_SYSMENU | WS_THICKFRAME)) | WS_POPUP | WS_VISIBLE;
+	if (style != targetStyle)
+	{
+		::SetWindowLong(hwnd, GWL_STYLE, (LONG)targetStyle);
+		::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+	}
+}
+
 void DX8Wrapper::Resize_And_Position_Window()
 {
+	if (!_Hwnd)
+		return;
+
+	Sync_Borderless_Window_Style(_Hwnd, IsWindowed, DX8Wrapper_IsBorderless);
+
 	// Get the current dimensions of the 'render area' of the window
 	RECT rect = { 0 };
 	::GetClientRect (_Hwnd, &rect);
+
+	const DWORD dwstyle = (DWORD)::GetWindowLong (_Hwnd, GWL_STYLE);
+	if (IsWindowed && (dwstyle & WS_CAPTION) == 0)
+	{
+		MONITORINFO mi = { sizeof(MONITORINFO) };
+		GetMonitorInfo(MonitorFromWindow(_Hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+		const int monitorW = mi.rcMonitor.right - mi.rcMonitor.left;
+		const int monitorH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+		const int width = ResolutionWidth;
+		const int height = ResolutionHeight;
+
+		int left = mi.rcMonitor.left;
+		int top = mi.rcMonitor.top;
+		if (ResolutionWidth != monitorW || ResolutionHeight != monitorH)
+		{
+			left = (mi.rcWork.left + mi.rcWork.right - width) / 2;
+			top = (mi.rcWork.top + mi.rcWork.bottom - height) / 2;
+			RECT rectClient = { left, top, left + width, top + height };
+			MoveRectIntoOtherRect(rectClient, mi.rcMonitor, &left, &top);
+		}
+
+		RECT windowRect = { 0 };
+		::GetWindowRect(_Hwnd, &windowRect);
+		if ((rect.right - rect.left) != ResolutionWidth ||
+			(rect.bottom - rect.top) != ResolutionHeight ||
+			windowRect.left != left ||
+			windowRect.top != top ||
+			(windowRect.right - windowRect.left) != width ||
+			(windowRect.bottom - windowRect.top) != height)
+		{
+			::SetWindowPos(_Hwnd, nullptr, left, top, width, height, SWP_NOZORDER);
+			DEBUG_LOG(("Borderless window positioned to x:%d y:%d, resized to w:%d h:%d", left, top, width, height));
+		}
+		return;
+	}
 
 	// Is the window the correct size for this resolution?
 	if ((rect.right-rect.left) != ResolutionWidth ||
@@ -909,7 +969,6 @@ void DX8Wrapper::Resize_And_Position_Window()
 		rect.top = 0;
 		rect.right = ResolutionWidth;
 		rect.bottom = ResolutionHeight;
-		DWORD dwstyle = ::GetWindowLong (_Hwnd, GWL_STYLE);
 		AdjustWindowRect (&rect, dwstyle, FALSE);
 		int width = rect.right-rect.left;
 		int height = rect.bottom-rect.top;

@@ -125,6 +125,12 @@ public:
 	Bool m_headless;
 
 	Bool m_windowed;
+	Bool m_borderlessWindow;
+	Bool m_borderlessWindowCliOverride;
+	Bool m_disableZoomLimit;
+	Bool m_disableZoomLimitCliOverride;
+	Bool m_maxCameraHeightCliOverride;
+	Int m_playAudioInBackgroundOverride;
 	Int m_xResolution;
 	Int m_yResolution;
 	Int m_maxShellScreens;  ///< this many shells layouts can be loaded at once

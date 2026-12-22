@@ -206,7 +206,7 @@ void View::setHeightAboveGround(Real z)
 	}
 	else
 	{
-		m_heightAboveGround = z;
+		m_heightAboveGround = std::max(z, m_minHeightAboveGround);
 	}
 }
 

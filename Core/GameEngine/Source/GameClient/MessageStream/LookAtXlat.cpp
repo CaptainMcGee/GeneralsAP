@@ -117,7 +117,7 @@ Bool LookAtTranslator::canScrollAtScreenEdge() const
 	if (!TheMouse->isCursorCaptured())
 		return false;
 
-	if (TheDisplay->getWindowed())
+	if (TheDisplay->getWindowed() && !(TheGlobalData && TheGlobalData->m_borderlessWindow))
 	{
 		if ((m_screenEdgeScrollMode & ScreenEdgeScrollMode_EnabledInWindowedApp) == 0)
 			return false;

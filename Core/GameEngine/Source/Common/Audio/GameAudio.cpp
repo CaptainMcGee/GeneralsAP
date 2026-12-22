@@ -53,6 +53,7 @@
 #include "Common/AudioSettings.h"
 #include "Common/FileSystem.h"
 #include "Common/GameEngine.h"
+#include "Common/GlobalData.h"
 #include "Common/GameMusic.h"
 #include "Common/GameSounds.h"
 #include "Common/MiscAudio.h"
@@ -1128,7 +1129,16 @@ void INI::parseAudioSettingsDefinition( INI *ini )
 	TheAudio->friend_getAudioSettings()->m_preferredSpeechVolume	= prefs.getSpeechVolume() / 100.0f;
 	TheAudio->friend_getAudioSettings()->m_preferredMusicVolume		= prefs.getMusicVolume() / 100.0f;
 	TheAudio->friend_getAudioSettings()->m_preferredMoneyTransactionVolume = prefs.getMoneyTransactionVolume() / 100.0f;
-	TheAudio->friend_getAudioSettings()->m_playAudioInBackground = prefs.getPlayAudioInBackground();
+
+	Bool playAudioInBackground = prefs.getPlayAudioInBackground();
+	if (TheGlobalData)
+	{
+		if (TheGlobalData->m_headless)
+			playAudioInBackground = FALSE;
+		else if (TheGlobalData->m_playAudioInBackgroundOverride >= 0)
+			playAudioInBackground = (TheGlobalData->m_playAudioInBackgroundOverride != 0);
+	}
+	TheAudio->friend_getAudioSettings()->m_playAudioInBackground = playAudioInBackground;
 }
 
 //-------------------------------------------------------------------------------------------------

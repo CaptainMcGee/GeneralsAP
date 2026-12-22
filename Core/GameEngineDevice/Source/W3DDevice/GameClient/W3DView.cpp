@@ -67,6 +67,9 @@
 
 #include "GameLogic/AI.h"			///< For AI debug (yes, I'm cheating for now)
 #include "GameLogic/AIPathfind.h"			///< For AI debug (yes, I'm cheating for now)
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#endif
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -848,12 +851,22 @@ void W3DView::setCameraTransform(const Matrix3D &transform)
 	}
 }
 
+static Bool isEffectiveZoomLimitDisabled()
+{
+	Bool apUnlockZoom = FALSE;
+#if defined(RTS_ZEROHOUR)
+	apUnlockZoom = (TheArchipelagoState && TheArchipelagoState->isZoomLimitDisabled());
+#endif
+	return (TheGlobalData && TheGlobalData->m_disableZoomLimit) || apUnlockZoom;
+}
+
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 void W3DView::init()
 {
 	// extend View functionality
 	View::init();
+	setZoomLimited(!isEffectiveZoomLimitDisabled());
 	setName("W3DView");
 	// set default camera "look at" point
 	Coord3D pos;
@@ -915,6 +928,10 @@ void W3DView::set3DCameraLookAt(const Coord3D &pos, const Coord3D &dir, Real rol
 void W3DView::reset()
 {
 	View::reset();
+
+	setZoomLimited(!isEffectiveZoomLimitDisabled());
+	if (TheGlobalData)
+		m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight;
 
 	// Just in case...
 	setTimeMultiplier(1); // Set time rate back to 1.

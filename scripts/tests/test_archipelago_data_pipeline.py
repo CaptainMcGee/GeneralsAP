@@ -1243,7 +1243,7 @@ def test_release_manifest_and_packaging_contract() -> None:
     assert "nonhuman-release-checks.json" in nonhuman_release_script
     assert "LocalBridgeFixture" in clean_runtime_smoke_script
 
-    command_line_source = (REPO / "GeneralsMD/Code/GameEngine/Source/Common/CommandLine.cpp").read_text(encoding="utf-8", errors="ignore")
+    command_line_source = (REPO / "Core/GameEngine/Source/Common/CommandLine.cpp").read_text(encoding="utf-8", errors="ignore")
     game_engine_source = (REPO / "GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp").read_text(encoding="utf-8", errors="ignore")
     assert "#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)" in command_line_source
     assert '{ "-file", parseFile }' in command_line_source

@@ -699,6 +699,12 @@ GlobalData::GlobalData()
 	m_chipSetType = 0;
 	m_headless = FALSE;
 	m_windowed = 0;
+	m_borderlessWindow = FALSE;
+	m_borderlessWindowCliOverride = FALSE;
+	m_disableZoomLimit = FALSE;
+	m_disableZoomLimitCliOverride = FALSE;
+	m_maxCameraHeightCliOverride = FALSE;
+	m_playAudioInBackgroundOverride = -1;
 	m_xResolution = DEFAULT_DISPLAY_WIDTH;
 	m_yResolution = DEFAULT_DISPLAY_HEIGHT;
 	m_maxShellScreens = 0;
@@ -1189,6 +1195,18 @@ GlobalData *GlobalData::newOverride()
 void GlobalData::init()
 {
 	m_exeCRC = generateExeCRC();
+
+	OptionPreferences optionPref;
+	if (!m_borderlessWindowCliOverride)
+	{
+		m_borderlessWindow = optionPref.getBorderlessWindowEnabled();
+		if (m_borderlessWindow)
+			m_windowed = TRUE;
+	}
+	if (!m_disableZoomLimitCliOverride)
+	{
+		m_disableZoomLimit = optionPref.getZoomLimitDisabled();
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1322,6 +1340,23 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 
 	TheWritableGlobalData->m_xResolution = xres;
 	TheWritableGlobalData->m_yResolution = yres;
+
+	if (!TheWritableGlobalData->m_borderlessWindowCliOverride)
+	{
+		TheWritableGlobalData->m_borderlessWindow = optionPref.getBorderlessWindowEnabled();
+		if (TheWritableGlobalData->m_borderlessWindow)
+			TheWritableGlobalData->m_windowed = TRUE;
+	}
+	if (!TheWritableGlobalData->m_disableZoomLimitCliOverride)
+	{
+		TheWritableGlobalData->m_disableZoomLimit = optionPref.getZoomLimitDisabled();
+	}
+	if (!TheWritableGlobalData->m_maxCameraHeightCliOverride)
+	{
+		const Real prefMaxCameraHeight = optionPref.getMaxCameraHeight();
+		if (prefMaxCameraHeight > 0.0f)
+			TheWritableGlobalData->m_maxCameraHeight = prefMaxCameraHeight;
+	}
 }
 
 void GlobalData::parseCustomDefinition()
@@ -1330,6 +1365,24 @@ void GlobalData::parseCustomDefinition()
 	{
 		// TheSuperHackers @tweak xezon 03/08/2025 Force full viewport for 'Control Bar Pro' Addons like GenTool did it.
 		m_viewportHeightScale = 1.0f;
+	}
+
+	OptionPreferences optionPref;
+	if (!m_borderlessWindowCliOverride)
+	{
+		m_borderlessWindow = optionPref.getBorderlessWindowEnabled();
+		if (m_borderlessWindow)
+			m_windowed = TRUE;
+	}
+	if (!m_disableZoomLimitCliOverride)
+	{
+		m_disableZoomLimit = optionPref.getZoomLimitDisabled();
+	}
+	if (!m_maxCameraHeightCliOverride)
+	{
+		const Real prefMaxCameraHeight = optionPref.getMaxCameraHeight();
+		if (prefMaxCameraHeight > 0.0f)
+			m_maxCameraHeight = prefMaxCameraHeight;
 	}
 }
 

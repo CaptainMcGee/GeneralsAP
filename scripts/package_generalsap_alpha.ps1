@@ -402,7 +402,7 @@ This overlay package is valid only for harness or overlay inspection. For releas
     Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE.md") -Destination (Join-Path $docsRoot "LICENSE.md") -Force
 
     $runLaunchLine = if ($EnableQoLLaunchFlags) {
-        'start "" "generalszh.exe" -win -quickstart -winCursors -userDataDir ".\UserData\"'
+        'start "" "generalszh.exe" -win -borderless -quickstart -winCursors -userDataDir ".\UserData\"'
     }
     else {
         'start "" "generalszh.exe" -win -userDataDir ".\UserData\"'
@@ -534,10 +534,10 @@ The game and bridge share the selected clone's UserData\Archipelago directory.
         "No external d3d8.dll wrapper is bundled. Retail-1.04 GenTool is binary-incompatible with custom-compiled SuperHackers executables; pass -D3d8DllPath <path> only if supplying a compatible DX8 wrapper (e.g., d3d8to9/DXVK)."
     }
     $qolNote = if ($EnableQoLLaunchFlags) {
-        "Run-GeneralsAP.cmd enables native SuperHackers QoL launch flags (-quickstart -winCursors)."
+        "Run-GeneralsAP.cmd enables native SuperHackers QoL launch flags (-borderless -quickstart -winCursors). Optional CLI flags: -noZoomLimit, -maxCameraHeight <height>, -playAudioInBackground, -noAudioInBackground, -noFPSLimit. User-configurable in Options.ini: BorderlessWindow, DisableZoomLimit, MaxCameraHeight, PlayAudioInBackground."
     }
     else {
-        "Run-GeneralsAP.cmd uses default flags (-win -userDataDir "".\UserData\""). Pass -EnableQoLLaunchFlags to enable -quickstart -winCursors, or add -fps <N>, -noFPSLimit, or -noCameraConstraints manually."
+        "Run-GeneralsAP.cmd uses default flags (-win -userDataDir "".\UserData\""). Pass -EnableQoLLaunchFlags to enable -borderless -quickstart -winCursors, or add -borderless, -noZoomLimit, -maxCameraHeight <height>, -playAudioInBackground, -noAudioInBackground, or -noFPSLimit manually (or configure BorderlessWindow, DisableZoomLimit, MaxCameraHeight, PlayAudioInBackground in Options.ini)."
     }
     @"
 $packagePurpose

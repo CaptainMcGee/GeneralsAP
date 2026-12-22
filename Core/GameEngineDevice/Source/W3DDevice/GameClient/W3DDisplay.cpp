@@ -361,6 +361,15 @@ StatDumpClass TheStatDump("StatisticsDump.txt");
 // DEFINITIONS ////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////
 
+static Bool isEffectiveZoomLimitDisabled()
+{
+	Bool apUnlockZoom = FALSE;
+#if defined(RTS_ZEROHOUR)
+	apUnlockZoom = (TheArchipelagoState && TheArchipelagoState->isZoomLimitDisabled());
+#endif
+	return (TheGlobalData && TheGlobalData->m_disableZoomLimit) || apUnlockZoom;
+}
+
 //=============================================================================
 RTS3DScene *W3DDisplay::m_3DScene = nullptr;
 RTS2DScene *W3DDisplay::m_2DScene = nullptr;
@@ -867,6 +876,19 @@ void W3DDisplay::init()
 		WW3D::Set_Screen_UV_Bias( TRUE );  ///< this makes text look good :)
 
 		setWindowed( TheGlobalData->m_windowed );
+
+		extern bool DX8Wrapper_IsBorderless;
+		DX8Wrapper_IsBorderless = (TheGlobalData->m_windowed && TheGlobalData->m_borderlessWindow);
+		if (ApplicationHWnd && DX8Wrapper_IsBorderless)
+		{
+			const LONG_PTR style = ::GetWindowLongPtr(ApplicationHWnd, GWL_STYLE);
+			const LONG_PTR targetStyle = (style & ~(WS_CAPTION | WS_DLGFRAME | WS_MINIMIZEBOX | WS_SYSMENU | WS_THICKFRAME)) | WS_POPUP | WS_VISIBLE;
+			if (style != targetStyle)
+			{
+				::SetWindowLongPtr(ApplicationHWnd, GWL_STYLE, targetStyle);
+				::SetWindowPos(ApplicationHWnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+			}
+		}
 
 		// create a 2D renderer helper
 		m_2DRender = NEW Render2DClass;
@@ -1909,6 +1931,16 @@ void W3DDisplay::update()
 	if (TheGlobalData->m_headless)
 		return;
 
+	{
+		static Bool s_lastEffectiveDisableZoomLimit = FALSE;
+		const Bool effectiveDisableZoomLimit = isEffectiveZoomLimitDisabled();
+		if (TheTacticalView && (effectiveDisableZoomLimit || s_lastEffectiveDisableZoomLimit != effectiveDisableZoomLimit))
+		{
+			TheTacticalView->setZoomLimited(!m_letterBoxEnabled && !effectiveDisableZoomLimit);
+		}
+		s_lastEffectiveDisableZoomLimit = effectiveDisableZoomLimit;
+	}
+
 	// TheSuperHackers @bugfix The client updates have moved here from W3DDisplay::draw, so that
 	// they also advance when the draw is skipped, for example when the window is minimized.
 
@@ -1967,6 +1999,16 @@ void W3DDisplay::draw()
 
 	if (TheGlobalData->m_headless)
 		return;
+
+	{
+		static Bool s_lastEffectiveDisableZoomLimit = FALSE;
+		const Bool effectiveDisableZoomLimit = isEffectiveZoomLimitDisabled();
+		if (TheTacticalView && (effectiveDisableZoomLimit || s_lastEffectiveDisableZoomLimit != effectiveDisableZoomLimit))
+		{
+			TheTacticalView->setZoomLimited(!m_letterBoxEnabled && !effectiveDisableZoomLimit);
+		}
+		s_lastEffectiveDisableZoomLimit = effectiveDisableZoomLimit;
+	}
 
 	// TheSuperHackers @feature bobtista 10/07/2026 Show messages for screenshots finished by the screenshot thread.
 	W3D_UpdateScreenshotMessages();
@@ -2362,11 +2404,8 @@ void W3DDisplay::toggleLetterBox()
 	//WST  9/18/2002 This is not a script api to prevent cheat. JSC Integrated 5/20/03
 	if( TheTacticalView )
 	{
-#if defined(RTS_ZEROHOUR)
-		TheTacticalView->setZoomLimited( (TheArchipelagoState && TheArchipelagoState->isZoomLimitDisabled()) ? FALSE : !m_letterBoxEnabled );
-#else
-		TheTacticalView->setZoomLimited( !m_letterBoxEnabled );
-#endif
+		const Bool effectiveDisableZoomLimit = isEffectiveZoomLimitDisabled();
+		TheTacticalView->setZoomLimited(!m_letterBoxEnabled && !effectiveDisableZoomLimit);
 	}
 }
 
@@ -2383,7 +2422,7 @@ void W3DDisplay::enableLetterBox(Bool enable)
 			//WST  9/18/2002 - This is not a script api to prevent cheat.  JSC Integrated 5/20/03
 			if( TheTacticalView )
 			{
-				TheTacticalView->setZoomLimited( 0 );
+				TheTacticalView->setZoomLimited( FALSE );
 			}
 		}
 	}
@@ -2398,11 +2437,8 @@ void W3DDisplay::enableLetterBox(Bool enable)
 			//WST  9/18/2002. JSC Integrated 5/20/03
 			if( TheTacticalView )
 			{
-#if defined(RTS_ZEROHOUR)
-				TheTacticalView->setZoomLimited( (TheArchipelagoState && TheArchipelagoState->isZoomLimitDisabled()) ? FALSE : TRUE );
-#else
-				TheTacticalView->setZoomLimited( 1 );
-#endif
+				const Bool effectiveDisableZoomLimit = isEffectiveZoomLimitDisabled();
+				TheTacticalView->setZoomLimited(!m_letterBoxEnabled && !effectiveDisableZoomLimit);
 			}
 		}
 	}

@@ -717,7 +717,14 @@ static void saveOptions()
 		AsciiString prefString;
 		prefString = enabled ? "yes" : "no";
 		(*pref)["PlayAudioInBackground"] = prefString;
-		TheAudio->friend_getAudioSettings()->m_playAudioInBackground = enabled;
+		if (TheGlobalData && TheGlobalData->m_playAudioInBackgroundOverride >= 0)
+		{
+			enabled = (TheGlobalData->m_playAudioInBackgroundOverride != 0);
+		}
+		if (TheAudio)
+		{
+			TheAudio->friend_getAudioSettings()->m_playAudioInBackground = enabled;
+		}
 	}
 
  	//-------------------------------------------------------------------------------------------------
@@ -833,6 +840,36 @@ static void saveOptions()
 		prefString.format("%g", speed);
 		(*pref)["GameWindowTransitionSpeedMultiplier"] = prefString;
 		TheWritableGlobalData->m_gameWindowTransitionSpeedMultiplier = speed;
+	}
+
+	//-------------------------------------------------------------------------------------------------
+	// Preserve QoL Options.ini preferences without overwriting with transient CLI overrides
+	if (pref->find("BorderlessWindow") != pref->end())
+	{
+		(*pref)["BorderlessWindow"] = pref->getBorderlessWindowEnabled() ? "yes" : "no";
+	}
+	if (pref->find("DisableZoomLimit") != pref->end())
+	{
+		const Bool disabled = pref->getZoomLimitDisabled();
+		(*pref)["DisableZoomLimit"] = disabled ? "yes" : "no";
+		if (TheWritableGlobalData && !TheGlobalData->m_disableZoomLimitCliOverride)
+		{
+			TheWritableGlobalData->m_disableZoomLimit = disabled;
+		}
+	}
+	if (pref->find("MaxCameraHeight") != pref->end())
+	{
+		const Real maxHeight = pref->getMaxCameraHeight();
+		if (maxHeight > 0.0f)
+		{
+			AsciiString prefString;
+			prefString.format("%g", maxHeight);
+			(*pref)["MaxCameraHeight"] = prefString;
+			if (TheWritableGlobalData && !TheGlobalData->m_maxCameraHeightCliOverride)
+			{
+				TheWritableGlobalData->m_maxCameraHeight = maxHeight;
+			}
+		}
 	}
 
 	//-------------------------------------------------------------------------------------------------

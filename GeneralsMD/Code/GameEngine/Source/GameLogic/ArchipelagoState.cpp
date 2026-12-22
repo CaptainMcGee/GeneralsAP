@@ -589,7 +589,8 @@ void ArchipelagoState::update( void )
 		&& TheGameLogic->isInGame()
 		&& !TheGameLogic->isInShellGame());
 
-	if (inLiveTacticalGame && m_disableZoomLimit)
+	const Bool effectiveDisableZoomLimit = (TheGlobalData != NULL && TheGlobalData->m_disableZoomLimit) || m_disableZoomLimit;
+	if (inLiveTacticalGame && effectiveDisableZoomLimit)
 	{
 		if (TheTacticalView != NULL && TheTacticalView->isZoomLimited())
 			TheTacticalView->setZoomLimited(FALSE);

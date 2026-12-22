@@ -57,7 +57,7 @@ OptionPreferences::~OptionPreferences()
 
 Bool OptionPreferences::loadFromIniFile()
 {
-	if (rts::ClientInstance::getInstanceId() > 1u)
+	if (rts::ClientInstance::isInitialized() && rts::ClientInstance::getInstanceId() > 1u)
 	{
 		AsciiString fname;
 		fname.format("Options_Instance%.2u.ini", rts::ClientInstance::getInstanceId());
@@ -793,7 +793,7 @@ Bool OptionPreferences::getPlayAudioInBackground() const
 {
 	OptionPreferences::const_iterator it = find("PlayAudioInBackground");
 	if (it == end())
-		return TheAudio->getAudioSettings()->m_playAudioInBackground;
+		return TheAudio ? TheAudio->getAudioSettings()->m_playAudioInBackground : FALSE;
 
 	if (stricmp(it->second.str(), "yes") == 0)
 	{
@@ -907,4 +907,42 @@ Real OptionPreferences::getGameWindowTransitionSpeedMultiplier() const
 
 	Real speed = (Real) atof(it->second.str());
 	return clamp(1.0f, speed, 1000.0f);
+}
+
+Bool OptionPreferences::getBorderlessWindowEnabled() const
+{
+	OptionPreferences::const_iterator it = find("BorderlessWindow");
+	if (it == end())
+		return FALSE;
+
+	if (stricmp(it->second.str(), "yes") == 0)
+		return TRUE;
+
+	return FALSE;
+}
+
+Bool OptionPreferences::getZoomLimitDisabled() const
+{
+	OptionPreferences::const_iterator it = find("DisableZoomLimit");
+	if (it == end())
+		return FALSE;
+
+	if (stricmp(it->second.str(), "yes") == 0)
+		return TRUE;
+
+	return FALSE;
+}
+
+Real OptionPreferences::getMaxCameraHeight() const
+{
+	OptionPreferences::const_iterator it = find("MaxCameraHeight");
+	if (it == end())
+		return 0.0f;
+
+	const Real height = (Real)atof(it->second.str());
+	if (height <= 0.0f)
+		return 0.0f;
+
+	const Real minHeight = TheGlobalData ? TheGlobalData->m_minCameraHeight : 100.0f;
+	return clamp(minHeight, height, 5000.0f);
 }

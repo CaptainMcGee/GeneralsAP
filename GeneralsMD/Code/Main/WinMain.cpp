@@ -48,6 +48,7 @@
 #include "Common/GameSounds.h"
 #include "Common/Debug.h"
 #include "Common/GameMemory.h"
+#include "Common/OptionPreferences.h"
 #include "Common/StackDump.h"
 #include "Common/MessageStream.h"
 #include "Common/PlayerList.h"
@@ -711,22 +712,58 @@ static Bool initializeAppWindows( HINSTANCE hInstance, Int nCmdShow, Bool runWin
   RegisterClass( &wndClass );
 
    // Create our main window
+	const Bool isBorderlessWindowed = runWindowed && TheGlobalData && TheGlobalData->m_borderlessWindow;
 	windowStyle =  WS_POPUP|WS_VISIBLE;
 	if (runWindowed)
-		windowStyle |= WS_MINIMIZEBOX | WS_SYSMENU | WS_DLGFRAME | WS_CAPTION;
+	{
+		if (!isBorderlessWindowed)
+			windowStyle |= WS_MINIMIZEBOX | WS_SYSMENU | WS_DLGFRAME | WS_CAPTION;
+	}
 	else
 		windowStyle |= WS_EX_TOPMOST | WS_SYSMENU;
 
-	RECT rect;
-	rect.left = 0;
-	rect.top = 0;
-	rect.right = startWidth;
-	rect.bottom = startHeight;
-	AdjustWindowRect (&rect, windowStyle, FALSE);
-	if (runWindowed) {
-		// Makes the normal debug 800x600 window center in the screen.
-		startWidth = DEFAULT_DISPLAY_WIDTH;
-		startHeight= DEFAULT_DISPLAY_HEIGHT;
+	Int windowX = (GetSystemMetrics( SM_CXSCREEN ) / 2) - (startWidth / 2);
+	Int windowY = (GetSystemMetrics( SM_CYSCREEN ) / 2) - (startHeight / 2);
+	Int windowW = 0;
+	Int windowH = 0;
+
+	if (isBorderlessWindowed)
+	{
+		POINT pt = { 0, 0 };
+		GetCursorPos(&pt);
+		MONITORINFO mi = { sizeof(MONITORINFO) };
+		if (GetMonitorInfo(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi))
+		{
+			windowX = mi.rcMonitor.left;
+			windowY = mi.rcMonitor.top;
+			windowW = mi.rcMonitor.right - mi.rcMonitor.left;
+			windowH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+		}
+		else
+		{
+			windowX = 0;
+			windowY = 0;
+			windowW = GetSystemMetrics( SM_CXSCREEN );
+			windowH = GetSystemMetrics( SM_CYSCREEN );
+		}
+	}
+	else
+	{
+		RECT rect;
+		rect.left = 0;
+		rect.top = 0;
+		rect.right = startWidth;
+		rect.bottom = startHeight;
+		AdjustWindowRect (&rect, windowStyle, FALSE);
+		if (runWindowed) {
+			// Makes the normal debug 800x600 window center in the screen.
+			startWidth = DEFAULT_DISPLAY_WIDTH;
+			startHeight= DEFAULT_DISPLAY_HEIGHT;
+		}
+		windowX = (GetSystemMetrics( SM_CXSCREEN ) / 2) - (startWidth / 2);
+		windowY = (GetSystemMetrics( SM_CYSCREEN ) / 2) - (startHeight / 2);
+		windowW = rect.right-rect.left;
+		windowH = rect.bottom-rect.top;
 	}
 
 	gInitializing = true;
@@ -734,15 +771,10 @@ static Bool initializeAppWindows( HINSTANCE hInstance, Int nCmdShow, Bool runWin
   HWND hWnd = CreateWindow( TEXT("Game Window"),
                             TEXT("Command and Conquer Generals"),
                             windowStyle,
-														(GetSystemMetrics( SM_CXSCREEN ) / 2) - (startWidth / 2), // original position X
-														(GetSystemMetrics( SM_CYSCREEN ) / 2) - (startHeight / 2),// original position Y
-														// Lorenzen nudged the window higher
-														// so the constantdebug report would
-														// not get obliterated by assert windows, thank you.
-														//(GetSystemMetrics( SM_CXSCREEN ) / 2) - (startWidth / 2),   //this works with any screen res
-														//(GetSystemMetrics( SM_CYSCREEN ) / 25) - (startHeight / 25),//this works with any screen res
-														rect.right-rect.left,
-														rect.bottom-rect.top,
+														windowX,
+														windowY,
+														windowW,
+														windowH,
 														nullptr,
 														nullptr,
 														hInstance,
@@ -886,6 +918,16 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #endif
 
 		// register windows class and create application window
+		if (!TheGlobalData->m_headless && !TheGlobalData->m_borderlessWindowCliOverride)
+		{
+			OptionPreferences optionPref;
+			if (optionPref.getBorderlessWindowEnabled())
+			{
+				TheWritableGlobalData->m_borderlessWindow = TRUE;
+				TheWritableGlobalData->m_windowed = TRUE;
+			}
+		}
+
 		if(!TheGlobalData->m_headless && initializeAppWindows(hInstance, nCmdShow, TheGlobalData->m_windowed) == false)
 		{
 			return exitcode;

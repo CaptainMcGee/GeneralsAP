@@ -46,6 +46,7 @@
 Bool TheDebugIgnoreSyncErrors = FALSE;
 Bool TheDebugIgnoreReplaySyncErrors = FALSE;
 extern Int DX8Wrapper_PreserveFPU;
+extern bool DX8Wrapper_IsBorderless;
 #if defined(RTS_ZEROHOUR)
 Bool g_archipelagoSmokeChallengeLaunch = FALSE;
 Int g_archipelagoSmokeChallengePlayerGeneral = 2;
@@ -127,6 +128,51 @@ Int parseNoLogOrCrash(char *args[], int)
 Int parseWin(char *args[], int)
 {
 	TheWritableGlobalData->m_windowed = true;
+
+	return 1;
+}
+
+Int parseBorderless(char *args[], int)
+{
+	TheWritableGlobalData->m_windowed = TRUE;
+	TheWritableGlobalData->m_borderlessWindow = TRUE;
+	TheWritableGlobalData->m_borderlessWindowCliOverride = TRUE;
+	DX8Wrapper_IsBorderless = true;
+
+	return 1;
+}
+
+Int parseNoZoomLimit(char *args[], int)
+{
+	TheWritableGlobalData->m_disableZoomLimit = TRUE;
+	TheWritableGlobalData->m_disableZoomLimitCliOverride = TRUE;
+
+	return 1;
+}
+
+Int parseMaxCameraHeight(char *args[], int num)
+{
+	if (num > 1)
+	{
+		const Real minHeight = TheGlobalData ? TheGlobalData->m_minCameraHeight : 100.0f;
+		const Real requestedHeight = (Real)atof(args[1]);
+		TheWritableGlobalData->m_maxCameraHeight = clamp(minHeight, requestedHeight, 5000.0f);
+		TheWritableGlobalData->m_maxCameraHeightCliOverride = TRUE;
+		return 2;
+	}
+	return 1;
+}
+
+Int parsePlayAudioInBackground(char *args[], int)
+{
+	TheWritableGlobalData->m_playAudioInBackgroundOverride = 1;
+
+	return 1;
+}
+
+Int parseNoAudioInBackground(char *args[], int)
+{
+	TheWritableGlobalData->m_playAudioInBackgroundOverride = 0;
 
 	return 1;
 }
@@ -386,6 +432,9 @@ Int parseNoAudio(char *args[], int)
 Int parseNoWin(char *args[], int)
 {
 	TheWritableGlobalData->m_windowed = false;
+	TheWritableGlobalData->m_borderlessWindow = FALSE;
+	TheWritableGlobalData->m_borderlessWindowCliOverride = TRUE;
+	DX8Wrapper_IsBorderless = false;
 
 	return 1;
 }
@@ -437,6 +486,7 @@ Int parseHeadless(char *args[], int num)
 	// including during shutdown after TheGlobalData has been destroyed.
 	extern bool DX8Wrapper_IsWindowed;
 	DX8Wrapper_IsWindowed = false;
+	DX8Wrapper_IsBorderless = false;
 
 	// Never collide with desktop Zero Hour or parallel headless workers.
 	if (!rts::ClientInstance::isInitialized())
@@ -1250,6 +1300,7 @@ Int parseClearDebugLevel(char *args[], int num)
 static CommandLineParam paramsForStartup[] =
 {
 	{ "-win", parseWin },
+	{ "-borderless", parseBorderless },
 	{ "-fullscreen", parseNoWin },
 
 	// TheSuperHackers @feature helmutbuhler 11/04/2025
@@ -1298,6 +1349,12 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-quickstart", parseQuickStart },
 	{ "-useWaveEditor", parseUseWaveEditor },
 	{ "-noFPSLimit", parseNoFPSLimit },
+	{ "-borderless", parseBorderless },
+	{ "-noZoomLimit", parseNoZoomLimit },
+	{ "-maxCameraHeight", parseMaxCameraHeight },
+	{ "-playAudioInBackground", parsePlayAudioInBackground },
+	{ "-noAudioInBackground", parseNoAudioInBackground },
+	{ "-winCursors", parseWinCursors },
 	{ "-headless", parseHeadless },
 
 	// TheSuperHackers @feature bobtista 22/07/2026 Load a save game file from the command line.
@@ -1422,7 +1479,6 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-nofx", parseNoFX },
 	{ "-ignoresync", parseSync },
 	{ "-shellmap", parseShellMap },
-	{ "-winCursors", parseWinCursors },
 	{ "-constantDebug", parseConstantDebug },
 	{ "-seed", parseSeed },
 	{ "-noagpfix", parseIncrAGPBuf },

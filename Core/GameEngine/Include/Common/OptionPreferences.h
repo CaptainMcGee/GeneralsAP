@@ -132,4 +132,8 @@ public:
 	Bool getShowMoneyPerMinute() const;
 
 	Real getGameWindowTransitionSpeedMultiplier() const;
+
+	Bool getBorderlessWindowEnabled() const;
+	Bool getZoomLimitDisabled() const;
+	Real getMaxCameraHeight() const;
 };
