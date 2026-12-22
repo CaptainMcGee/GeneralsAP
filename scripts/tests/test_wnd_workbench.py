@@ -371,6 +371,101 @@ def test_ap_action_controls_live_in_expected_panels() -> None:
             )
 
 
+AP_SHELL_SCREENS = ("ArchipelagoHub.wnd", "APConnect.wnd", "APCheckTracker.wnd", "APMissionIntel.wnd")
+AP_POLISHED_SCREENS = ("ArchipelagoHub.wnd", "APConnect.wnd", "APCheckTracker.wnd")
+
+
+def _flat_ap(wnd_name: str) -> dict[str, dict]:
+    path = REPO / "Data/Archipelago/UI/Wnd" / wnd_name
+    parsed = parse_wnd_text(path.read_text(encoding="latin-1"))
+    return {record["name"]: record for record in flatten_windows(parsed["windows"])}
+
+
+def _rect(record: dict) -> tuple[int, int, int, int]:
+    rect = record["screen_rect"]
+    return (*rect["UPPERLEFT"], *rect["BOTTOMRIGHT"])
+
+
+def _walk_nodes(wnd_name: str):
+    path = REPO / "Data/Archipelago/UI/Wnd" / wnd_name
+    stack = list(parse_wnd_text(path.read_text(encoding="latin-1"))["windows"])
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(node.children)
+
+
+def test_ap_shell_text_boxes_fit_their_fonts() -> None:
+    """Every text box is at least 1.5x its point size tall (descender-clip guard)."""
+    for wnd_name in AP_POLISHED_SCREENS:
+        for node in _walk_nodes(wnd_name):
+            match = re.search(r"SIZE: (\d+)", node.get_raw("FONT"))
+            if not match or node.get_raw("WINDOWTYPE") == "USER":
+                continue
+            rect = node.get_raw("SCREENRECT")
+            ys = [int(v) for v in re.findall(r"(?:UPPERLEFT|BOTTOMRIGHT): \d+ (\d+)", rect)]
+            need = -(-int(match.group(1)) * 3 // 2)
+            assert ys[1] - ys[0] >= need, f"{node.get_name()} is {ys[1] - ys[0]}px tall for size {match.group(1)} (need {need})"
+
+
+def test_ap_shell_screens_share_one_frame() -> None:
+    """Frame, header, footer and BACK sit on the same grid on every AP screen."""
+    expected = {
+        "PanelMain": (32, 32, 768, 568),
+        "PanelHeader": (48, 48, 752, 96),
+        "PanelFooter": (48, 488, 752, 552),
+        "ButtonBack": (616, 498, 736, 542),
+        "LabelTitle": (64, 55, 488, 89),
+    }
+    for wnd_name in AP_SHELL_SCREENS:
+        by_name = _flat_ap(wnd_name)
+        for short, rect in expected.items():
+            assert _rect(by_name[f"{wnd_name}:{short}"]) == rect, f"{wnd_name}:{short} off the shared grid"
+        assert f"{wnd_name}:MainMenuBackground" not in by_name, f"{wnd_name} still draws the crushed main-menu rail"
+
+
+def test_ap_shell_value_labels_are_not_boxed() -> None:
+    """Only status pills/chips keep a border; values and captions sit directly on cards."""
+    allowed = {
+        "ArchipelagoHub.wnd:LabelConnectionState",
+        "APConnect.wnd:LabelStatus",
+        "APCheckTracker.wnd:LabelSummary",
+    }
+    for wnd_name in AP_POLISHED_SCREENS:
+        for node in _walk_nodes(wnd_name):
+            if node.get_raw("WINDOWTYPE") == "STATICTEXT" and "BORDER" in node.get_raw("STATUS"):
+                assert node.get_name() in allowed, f"{node.get_name()} reintroduces a boxed value well"
+
+
+def test_ap_shell_hidden_private_controls_are_not_transition_targets() -> None:
+    """Transitions must not flash controls C++ hides while private actions are unverified."""
+    transitions = (REPO / "Data/INI/WindowTransitions.ini").read_text(encoding="latin-1")
+    for name in ("APConnect.wnd:ButtonConnect", "APConnect.wnd:ButtonDisconnect", "APConnect.wnd:PanelPrivateFields"):
+        assert f"WinName = {name}" not in transitions, name
+    targets = set(re.findall(r"WinName = ((?:ArchipelagoHub|APConnect|APCheckTracker|APMissionIntel)\.wnd:\w+)", transitions))
+    known = set()
+    for wnd_name in AP_SHELL_SCREENS:
+        known |= set(_flat_ap(wnd_name))
+    assert not (targets - known), f"transition targets missing from layouts: {sorted(targets - known)}"
+
+
+def test_ap_shell_resolution_fonts_are_applied() -> None:
+    source = (REPO / "GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/ArchipelagoShell.cpp").read_text(encoding="latin-1")
+    init = source[source.index("static void initScreen("):source.index("static void shutdownScreen(")]
+    assert "applyResolutionFonts(parent);" in init
+    assert "TheGlobalLanguageData->adjustFontSize(font->pointSize)" in source
+    assert "m_headerTemplateName = AP_SCALED_FONT_MARKER" in source
+
+
+def test_ap_shell_strings_cover_layout_keys() -> None:
+    strings = json.loads((REPO / "Data/Archipelago/UI/ap_shell_strings.json").read_text(encoding="utf-8"))
+    assert strings["GUI:Archipelago"] == strings["GUI:Archipelago"].upper(), "main menu entry must match ZH all-caps"
+    for wnd_name in AP_POLISHED_SCREENS:
+        text = (REPO / "Data/Archipelago/UI/Wnd" / wnd_name).read_text(encoding="latin-1")
+        for key in set(re.findall(r'TEXT = "(GUI:AP\w+)"', text)):
+            assert key in strings, f"{wnd_name} uses {key} without an ap_shell_strings.json entry"
+
+
 def main() -> int:
     tests = [
         test_wnd_working_set_exists,
@@ -383,6 +478,12 @@ def main() -> int:
         test_ap_wnd_fonts_follow_reset_palette,
         test_mission_intel_uses_map_first_controls,
         test_ap_action_controls_live_in_expected_panels,
+        test_ap_shell_text_boxes_fit_their_fonts,
+        test_ap_shell_screens_share_one_frame,
+        test_ap_shell_value_labels_are_not_boxed,
+        test_ap_shell_hidden_private_controls_are_not_transition_targets,
+        test_ap_shell_resolution_fonts_are_applied,
+        test_ap_shell_strings_cover_layout_keys,
     ]
     failed = 0
     for test in tests:

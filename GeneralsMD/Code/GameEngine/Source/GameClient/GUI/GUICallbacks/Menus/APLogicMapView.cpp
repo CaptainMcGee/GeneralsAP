@@ -1150,6 +1150,19 @@ static void drawText(GameFont* font, Int x, Int y, const std::string& text, Colo
 	drawTextEx(font, x, y, text, col, maxWidth, centerX, TRUE);
 }
 
+// Small filled down-pointing caret for dropdown pills (replaces the old ASCII " v" suffix).
+static void drawCaretDown(Int cx, Int cy, Int halfW, Color col)
+{
+	if (!TheDisplay || halfW <= 0) return;
+	const Int rows = (std::max)(1, (halfW * 3) / 4 + 1);
+	const Int top = cy - rows / 2;
+	for (Int r = 0; r < rows; ++r)
+	{
+		const Int span = halfW - (r * halfW) / rows;
+		TheDisplay->drawFillRect(cx - span, top + r, span * 2 + 1, 1, col);
+	}
+}
+
 // Word-wrapped multi-line text renderer returning total pixel height drawn.
 static Int drawWrappedText(GameFont* font, Int x, Int y, const std::string& text, Color col, Int maxWidth, Int lineGap = 2)
 {
@@ -3186,8 +3199,9 @@ static void drawInteractiveReadinessCard(
 	std::string activeGenLbl = g_view.selectedGeneral.empty()
 		? (rGen.empty() ? "Auto" : generalShortLabel(rGen))
 		: generalShortLabel(g_view.selectedGeneral);
-	std::string genBtnTxt = "AS: " + activeGenLbl + " v";
-	Int genW = (std::max)(sc(112, 82), measureTextW(g_view.fontMicroBold, genBtnTxt) + sc(18));
+	std::string genBtnTxt = "AS: " + activeGenLbl;
+	const Int genCaretW = sc(14, 9);
+	Int genW = (std::max)(sc(112, 82), measureTextW(g_view.fontMicroBold, genBtnTxt) + genCaretW + sc(18));
 	Int rightEdge = x + w - padX;
 
 	// Quiet status pill (far right)
@@ -3203,7 +3217,9 @@ static void drawInteractiveReadinessCard(
 	drawInfoCard(genX, ry, genW, badgeH, genHov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(115),
 		genHov ? th.panelBorderStrong.toColor() : gCol.withAlpha(145), genHov);
 	drawText(g_view.fontMicroBold, genX + 2, ry + (badgeH - measureTextH(g_view.fontMicroBold)) / 2,
-		genBtnTxt, genHov ? th.cornerTick.toColor() : th.textPrimary.toColor(), genW - 4, TRUE);
+		genBtnTxt, genHov ? th.cornerTick.toColor() : th.textPrimary.toColor(), genW - 4 - genCaretW, TRUE);
+	drawCaretDown(genX + genW - sc(6, 4) - genCaretW / 2, ry + badgeH / 2, sc(4, 3),
+		genHov ? th.cornerTick.toColor() : th.textSecondary.toColor());
 	pushHit(genX, ry, genW, badgeH, HIT_TOGGLE_GENERAL_PICKER);
 
 	// Big Challenge Title ("VS. Tank General" so enemy challenge is unmistakable from playable general!)
@@ -4505,8 +4521,11 @@ static void drawUniversalInspectorDossier(
 	}
 	else
 	{
+		// Narrow displays (800x600): use the short idle hint instead of ellipsizing the long one.
+		const std::string idleShort = "Hover a defender or chip for details.";
+		const std::string idleText = (measureTextW(g_view.fontMicro, detailBody) <= detailBox.w - sc(22)) ? detailBody : idleShort;
 		drawText(g_view.fontMicro, detailBox.x + sc(14), detailBox.y + (detailBox.h - measureTextH(g_view.fontMicro)) / 2,
-			detailBody, th.textMuted.toColor(), detailBox.w - sc(22));
+			idleText, th.textMuted.toColor(), detailBox.w - sc(22));
 	}
 }
 
@@ -4644,9 +4663,10 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	if (activePlayKey.empty() && !snap.unlockedGenerals.empty())
 		activePlayKey = snap.unlockedGenerals[0];
 	std::string playVal = g_view.selectedGeneral.empty()
-		? (activePlayKey.empty() ? "Auto (Best) v" : ("Auto: " + generalShortLabel(activePlayKey) + " v"))
-		: (generalShortLabel(g_view.selectedGeneral) + " v");
-	Int playW = (std::max)(sc(178, 108), (std::max)(measureTextW(g_view.fontSmallBold, playVal), measureTextW(g_view.fontTag, "PLAYING AS")) + sc(32, 16));
+		? (activePlayKey.empty() ? "Auto (Best)" : ("Auto: " + generalShortLabel(activePlayKey)))
+		: generalShortLabel(g_view.selectedGeneral);
+	const Int playCaretW = sc(16, 10);
+	Int playW = (std::max)(sc(178, 108), (std::max)(measureTextW(g_view.fontSmallBold, playVal) + playCaretW, measureTextW(g_view.fontTag, "PLAYING AS")) + sc(32, 16));
 	rightCursor -= playW;
 	RGBA playAcc = activePlayKey.empty() ? th.panelBorderStrong : factionRgbaForKey(activePlayKey);
 	Bool playHov = isHovered(rightCursor, btnY, playW, btnH, mx, my);
@@ -4660,7 +4680,9 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	drawText(g_view.fontTag, rightCursor + sc(14, 8), btnY + playPadT, "PLAYING AS",
 		th.textSecondary.toColor(), playW - sc(20, 12));
 	drawText(g_view.fontSmallBold, rightCursor + sc(14, 8), btnY + playPadT + tagH + 2,
-		playVal, playAct ? th.cornerTick.toColor() : th.textPrimary.toColor(), playW - sc(20, 12));
+		playVal, playAct ? th.cornerTick.toColor() : th.textPrimary.toColor(), playW - sc(20, 12) - playCaretW);
+	drawCaretDown(rightCursor + playW - sc(10, 6) - playCaretW / 2, btnY + playPadT + tagH + 2 + valSmallH / 2,
+		sc(5, 3), playAct ? th.cornerTick.toColor() : th.textSecondary.toColor());
 	g_view.generalPickerAnchor = RectI{ rightCursor, btnY, playW, btnH };
 	pushHit(rightCursor, btnY, playW, btnH, HIT_TOGGLE_GENERAL_PICKER);
 	rightCursor -= sc(10, 6);
@@ -4679,6 +4701,7 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 
 	// Center: 4 Big Zero Hour Navigation Tabs (MAP | CAMPAIGN | ITEMS | HINTS)
 	const char* tabNames[4] = { "MAP", "CAMPAIGN", "ITEMS", "HINTS" };
+	const char* tabShortNames[4] = { "MAP", "CAMP", "ITEMS", "HINTS" };
 	Int tabGap = sc(8, 4);
 	Int titleRight = titleBarX + sc(14, 8) + measureTextW(g_view.fontTitle, th.title) + sc(14, 8);
 	Int tabAreaL = (std::min)(outer.x + sc(332), titleRight);
@@ -4697,13 +4720,15 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 			Color brd = (act || hov) ? th.panelBorderStrong.toColor() : th.panelBorder.toColor();
 			drawBevelBox(tabX, btnY, tabW, btnH, bg, brd, act || hov);
 			Color tc = (act || hov) ? th.cornerTick.toColor() : th.textPrimary.toColor();
-			GameFont* tabFont = (measureTextW(g_view.fontBodyBold, tabNames[ti]) + sc(14, 8) <= tabW)
+			const char* tabLabel = (measureTextW(g_view.fontSmallBold, tabNames[ti]) + sc(10, 6) <= tabW)
+				? tabNames[ti] : tabShortNames[ti];
+			GameFont* tabFont = (measureTextW(g_view.fontBodyBold, tabLabel) + sc(14, 8) <= tabW)
 				? g_view.fontBodyBold
-				: (measureTextW(g_view.fontSmallBold, tabNames[ti]) + sc(10, 6) <= tabW
+				: (measureTextW(g_view.fontSmallBold, tabLabel) + sc(10, 6) <= tabW
 					? g_view.fontSmallBold
 					: g_view.fontMicroBold);
 			drawText(tabFont, tabX + sc(4, 2), btnY + (btnH - measureTextH(tabFont)) / 2,
-				tabNames[ti], tc, tabW - sc(8, 4), TRUE);
+				tabLabel, tc, tabW - sc(8, 4), TRUE);
 			pushHit(tabX, btnY, tabW, btnH, HIT_TAB, ti);
 			tabX += tabW + tabGap;
 		}
@@ -5102,6 +5127,7 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	Int swW = (leftW - pad * 2 - swGap * (kMapCount - 1)) / kMapCount;
 	const char* mapBarNames[kMapCount] = { "AirForce", "Laser", "SuperWep", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
 	const char* mapBarShortNames[kMapCount] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
+	const char* mapBarCodeNames[kMapCount] = { "AIR", "LASR", "SUPW", "TANK", "NUKE", "STLH", "TOXN", "BOSS" };
 	for (Int i = 0; i < kMapCount; ++i)
 	{
 		std::string mk = kMapOrder[i];
@@ -5142,6 +5168,12 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 		std::string shortLbl = isLive ? ("*" + std::string(mapBarShortNames[i])) : std::string(mapBarShortNames[i]);
 		std::string lbl = (measureTextW(g_view.fontSmallBold, fullLbl) <= textW) ? fullLbl : shortLbl;
 		GameFont* tabLblFont = (measureTextW(g_view.fontSmallBold, lbl) <= textW) ? g_view.fontSmallBold : g_view.fontMicroBold;
+		if (measureTextW(tabLblFont, lbl) > textW)
+		{
+			// Last tier before ellipsizing: the 4-letter emblem codes used elsewhere in the shell.
+			lbl = isLive ? ("*" + std::string(mapBarCodeNames[i])) : std::string(mapBarCodeNames[i]);
+			tabLblFont = g_view.fontMicroBold;
+		}
 		Color tc = (sel || hov) ? th.cornerTick.toColor()
 			: isMirror ? th.textMuted.toColor()
 			: (open ? th.textPrimary.toColor() : th.textSecondary.toColor());
