@@ -32,6 +32,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GameLogic/APCombatBehavior.h"
 
 #include "Common/BitFlagsIO.h"
 #include "Common/GameAudio.h"
@@ -746,6 +747,7 @@ void OpenContain::removeFromContainViaIterator( ContainedItemsList::iterator it,
 	// trigger an onRemovedFrom event for 'remove'
 	DEBUG_ASSERTCRASH(getObject()->getContain() == this, ("hmm, wrong container 2"));
 	rider->onRemovedFrom( getObject() );
+	TheAPCombatBehavior->onPassengerReleased(rider, getObject());
 
 }
 

@@ -40,6 +40,9 @@
 #include "Common/version.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/ChallengeGenerals.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameClient/APLogicMapView.h"
+#endif
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GadgetListBox.h"
@@ -52,6 +55,10 @@
 #include "GameClient/Shell.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/WindowVideoManager.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/APMapNames.h"
+#endif
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ScriptEngine.h"
 
@@ -96,6 +103,10 @@ static WindowVideoManager *wndVideoManager = nullptr;
 static Int	initialGadgetDelay = 2;
 static Bool justEntered = FALSE;
 static Bool isShuttingDown = FALSE;
+#if defined(RTS_ZEROHOUR)
+static Bool isAPMissionSelection = FALSE;
+static Bool s_apAutoLaunchPending = FALSE;
+#endif
 
 static Int lastButtonIndex = -1;
 Int lastHilitedIndex = -1;
@@ -122,6 +133,93 @@ AudioHandle lastPreviewSound = 0;
 static Int introAudioMagicNumber = 0;
 static Bool hasPlayedIntroAudio = FALSE;
 
+#if defined(RTS_ZEROHOUR)
+static Int getArchipelagoGeneralIndexForPersona(const GeneralPersona &persona)
+{
+	const AsciiString &templateName = persona.getPlayerTemplateName();
+	if (templateName.compareNoCase("FactionAmericaAirForceGeneral") == 0)
+		return ArchipelagoState::GENERAL_USA_AIRFORCE;
+	if (templateName.compareNoCase("FactionAmericaLaserGeneral") == 0)
+		return ArchipelagoState::GENERAL_USA_LASER;
+	if (templateName.compareNoCase("FactionAmericaSuperWeaponGeneral") == 0)
+		return ArchipelagoState::GENERAL_USA_SUPERWEAPON;
+	if (templateName.compareNoCase("FactionChinaTankGeneral") == 0)
+		return ArchipelagoState::GENERAL_CHINA_TANK;
+	if (templateName.compareNoCase("FactionChinaInfantryGeneral") == 0)
+		return ArchipelagoState::GENERAL_CHINA_INFANTRY;
+	if (templateName.compareNoCase("FactionChinaNukeGeneral") == 0)
+		return ArchipelagoState::GENERAL_CHINA_NUKE;
+	if (templateName.compareNoCase("FactionGLAToxinGeneral") == 0)
+		return ArchipelagoState::GENERAL_GLA_TOXIN;
+	if (templateName.compareNoCase("FactionGLADemolitionGeneral") == 0)
+		return ArchipelagoState::GENERAL_GLA_DEMOLITION;
+	if (templateName.compareNoCase("FactionGLAStealthGeneral") == 0)
+		return ArchipelagoState::GENERAL_GLA_STEALTH;
+
+	return -1;
+}
+
+static const Mission* findAPChallengeMission( Int buttonIndex )
+{
+	if (buttonIndex < 0 || buttonIndex >= NUM_GENERALS || !TheArchipelagoState || !TheChallengeGenerals
+		|| !TheCampaignManager || !ThePlayerTemplateStore)
+		return NULL;
+	const ArchipelagoSlotMap* selected = TheArchipelagoState->getPendingChallengeMission();
+	if (!selected) return NULL;
+	const GeneralPersona& persona = TheChallengeGenerals->getChallengeGenerals()[buttonIndex];
+	const Int general = getArchipelagoGeneralIndexForPersona(persona);
+	if (general < 0 || !TheArchipelagoState->canEnterChallengeMapAsGeneral(selected->mapLeafName,general)) return NULL;
+	const Int templateNum = ThePlayerTemplateStore->getTemplateNumByName(persona.getPlayerTemplateName());
+	if (templateNum < 0 || templateNum >= ThePlayerTemplateStore->getPlayerTemplateCount()
+		|| !ThePlayerTemplateStore->getNthPlayerTemplate(templateNum)) return NULL;
+	const Campaign* campaign = TheCampaignManager->findCampaign(persona.getCampaign());
+	if (!campaign || !campaign->m_isChallengeCampaign) return NULL;
+	const Mission* found = NULL;
+	for (Campaign::MissionList::const_iterator it = campaign->m_missions.begin(); it != campaign->m_missions.end(); ++it)
+	{
+		const Mission* mission = *it;
+		if (mission && mission->m_name.isNotEmpty()
+			&& APMapNames::matches(selected->mapKey.str(), APMapNames::leafFromPath(mission->m_mapName.str()).c_str()))
+		{
+			if (found) return NULL;
+			found = mission;
+		}
+	}
+	return found; // Missing/self-match/ambiguous routes never become the first mission.
+}
+
+static Bool configureAPGeneralCampaign( Int buttonIndex )
+{
+	const Mission* mission = findAPChallengeMission(buttonIndex);
+	if (!mission || !TheChallengeGameInfo) return FALSE;
+	const GeneralPersona& persona = TheChallengeGenerals->getChallengeGenerals()[buttonIndex];
+	const Int templateNum = ThePlayerTemplateStore->getTemplateNumByName(persona.getPlayerTemplateName());
+	TheCampaignManager->setCampaignAndMission(persona.getCampaign(), mission->m_name);
+	if (TheCampaignManager->getCurrentMission() != mission) return FALSE;
+	TheChallengeGenerals->setCurrentPlayerTemplateNum(templateNum);
+	GameSlot slot;
+	slot.setState(SLOT_PLAYER, ThePlayerTemplateStore->getNthPlayerTemplate(templateNum)->getDisplayName());
+	slot.setPlayerTemplate(templateNum);
+	TheChallengeGameInfo->setSlot(0, slot);
+	return TRUE;
+}
+
+static Bool validateAPChallengeStart( Int buttonIndex )
+{
+	const Mission* mission = findAPChallengeMission(buttonIndex);
+	if (!mission || !TheChallengeGameInfo || !TheWritableGlobalData) return FALSE;
+	const GeneralPersona& persona = TheChallengeGenerals->getChallengeGenerals()[buttonIndex];
+	const Int templateNum = ThePlayerTemplateStore->getTemplateNumByName(persona.getPlayerTemplateName());
+	const GameSlot* slot = TheChallengeGameInfo->getConstSlot(0);
+	return TheCampaignManager->getCurrentMission() == mission
+		&& TheCampaignManager->getCurrentCampaign() == TheCampaignManager->findCampaign(persona.getCampaign())
+		&& TheChallengeGenerals->getCurrentPlayerTemplateNum() == templateNum
+		&& slot && slot->isOccupied() && slot->getPlayerTemplate() == templateNum
+		&& TheChallengeGameInfo->getMap() == mission->m_mapName
+		&& TheWritableGlobalData->m_pendingFile == mission->m_mapName;
+}
+#endif
+
 
 //-------------------------------------------------------------------------------------------------
 // returns the index of the General Position button selected, or -1 if not found
@@ -145,8 +243,21 @@ void setEnabledButtons()
 	for (Int i = 0; i < NUM_GENERALS; i++)
 	{
 		const GeneralPersona* generals = TheChallengeGenerals->getChallengeGenerals();
+#if defined(RTS_ZEROHOUR)
+		Bool enabled = generals[i].isStartingEnabled();
+		if ( TheArchipelagoState )
+		{
+			const Int archipelagoGeneralIndex = getArchipelagoGeneralIndexForPersona(generals[i]);
+			enabled = archipelagoGeneralIndex >= 0 ? TheArchipelagoState->isGeneralUnlocked(archipelagoGeneralIndex) : FALSE;
+		}
+		if (isAPMissionSelection)
+			enabled = enabled && findAPChallengeMission(i) != NULL;
+		buttonGeneralPosition[i]->winEnable( enabled );
+		buttonGeneralPosition[i]->winHide( !enabled );
+#else
 		buttonGeneralPosition[i]->winEnable(generals[i].isStartingEnabled());
 		buttonGeneralPosition[i]->winHide(! generals[i].isStartingEnabled());
+#endif
 
 		Int templateNum = ThePlayerTemplateStore->getTemplateNumByName(generals[i].getPlayerTemplateName());
 		const PlayerTemplate *playerTemplate = ThePlayerTemplateStore->getNthPlayerTemplate(templateNum);
@@ -326,6 +437,11 @@ Bool updateBio(Int frames)
 //-------------------------------------------------------------------------------------------------
 void ChallengeMenuInit( WindowLayout *layout, void *userData )
 {
+#if defined(RTS_ZEROHOUR)
+	// Intent is separate from validity: a revoked AP request must never become retail play.
+	isAPMissionSelection = TheArchipelagoState && TheArchipelagoState->hasPendingChallengeMissionSelection();
+	if (isAPMissionSelection) lastButtonIndex = -1;
+#endif
 	if( !TheChallengeGameInfo )
 		TheChallengeGameInfo = NEW SkirmishGameInfo;
 
@@ -398,6 +514,31 @@ void ChallengeMenuInit( WindowLayout *layout, void *userData )
 	lastPreviewSound = 0;
 	hasPlayedIntroAudio = FALSE;
 
+#if defined(RTS_ZEROHOUR)
+	// If launched from the AP Logic Map with a chosen general, pre-select it when legal & unlocked
+	// and auto-launch on the first update so the player skips the redundant Challenge world map.
+	s_apAutoLaunchPending = FALSE;
+	const Int preferredGen = APLogicMapConsumePreferredGeneralIndex();
+	if (isAPMissionSelection && preferredGen >= 0 && TheChallengeGenerals && parentMenu)
+	{
+		for (Int i = 0; i < NUM_GENERALS; ++i)
+		{
+			if (!buttonGeneralPosition[i]) continue;
+			const GeneralPersona& p = TheChallengeGenerals->getChallengeGenerals()[i];
+			if (getArchipelagoGeneralIndexForPersona(p) == preferredGen && findAPChallengeMission(i) != NULL)
+			{
+				TheWindowManager->winSendSystemMsg(parentMenu, GBM_SELECTED, (WindowMsgData)buttonGeneralPosition[i], buttonGeneralPositionID[i]);
+				if (lastButtonIndex == i && buttonPlay)
+				{
+					s_apAutoLaunchPending = TRUE;
+					layout->hide(TRUE);
+				}
+				break;
+			}
+		}
+	}
+#endif
+
 }
 
 
@@ -406,6 +547,26 @@ void ChallengeMenuInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void ChallengeMenuUpdate( WindowLayout *layout, void *userData )
 {
+#if defined(RTS_ZEROHOUR)
+	if(TheArchipelagoState&&(isAPMissionSelection||TheArchipelagoState->hasMissionEntryPolicy()))for(Int i=0;i<NUM_GENERALS;++i)if(buttonGeneralPosition[i]){
+		const Bool enabled=isAPMissionSelection?findAPChallengeMission(i)!=NULL
+			:TheChallengeGenerals&&TheArchipelagoState->isGeneralUnlocked(getArchipelagoGeneralIndexForPersona(TheChallengeGenerals->getChallengeGenerals()[i]));
+		buttonGeneralPosition[i]->winEnable(enabled);buttonGeneralPosition[i]->winHide(!enabled);
+	}
+	if (isAPMissionSelection && buttonPlay)
+		buttonPlay->winEnable(findAPChallengeMission(lastButtonIndex) != NULL);
+	if (s_apAutoLaunchPending)
+	{
+		s_apAutoLaunchPending = FALSE;
+		if (isAPMissionSelection && parentMenu && buttonPlay && findAPChallengeMission(lastButtonIndex) != NULL)
+		{
+			TheWindowManager->winSendSystemMsg(parentMenu, GBM_SELECTED, (WindowMsgData)buttonPlay, buttonPlayID);
+			return;
+		}
+		if (layout)
+			layout->hide(FALSE);
+	}
+#endif
 	if(justEntered)
 	{
 		if(initialGadgetDelay == 1)
@@ -457,6 +618,9 @@ void ChallengeMenuShutdown( WindowLayout *layout, void *userData )
 	delete wndVideoManager;
 	wndVideoManager = nullptr;
 
+#if defined(RTS_ZEROHOUR)
+	s_apAutoLaunchPending = FALSE;
+#endif
 	lastButtonIndex = -1;
 
 	buttonSequenceStep = 0;
@@ -608,6 +772,10 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 			Int buttonIndex = findPositionButton(controlID);
 			if( buttonIndex != -1)
 			{
+#if defined(RTS_ZEROHOUR)
+				if (isAPMissionSelection && !findAPChallengeMission(buttonIndex))
+					return MSG_HANDLED;
+#endif
 				// partial radio button behavior (I'm not using actual radio buttons
 				// because it limits options on how the interface can work, which is a
 				// bad thing when the design is constantly in flux.)
@@ -639,11 +807,20 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 				lastButtonIndex = buttonIndex;
 
 				buttonPlay->winHide(FALSE);
+#if defined(RTS_ZEROHOUR)
+				if (isAPMissionSelection) buttonPlay->winEnable(TRUE);
+#endif
 
 				//@todo: outro transitions
 			}
 			else if( controlID == buttonPlayID )
  			{
+#if defined(RTS_ZEROHOUR)
+				const Int chosenGeneral = lastButtonIndex;
+				const Bool apSelection = isAPMissionSelection;
+				if (chosenGeneral < 0 || chosenGeneral >= NUM_GENERALS)
+					return MSG_HANDLED;
+#endif
 				if( TheChallengeGameInfo == nullptr )
 				{
 					// If this is null, then we must be on the way back out of this menu.
@@ -651,7 +828,16 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 					return MSG_HANDLED;
 				}
 
+#if defined(RTS_ZEROHOUR)
+				if (apSelection)
+				{
+					if (!configureAPGeneralCampaign(chosenGeneral)) return MSG_HANDLED;
+				}
+				else
+					setGeneralCampaign(chosenGeneral);
+#else
 				setGeneralCampaign(lastButtonIndex);
+#endif
 				TheWritableGlobalData->m_pendingFile = TheCampaignManager->getCurrentMap();
 				TheChallengeGameInfo->setMap(TheCampaignManager->getCurrentMap());
 
@@ -665,7 +851,16 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 				buttonSequenceStep = 0;
 
 				if (TheGameLogic->isInGame())
+#if defined(RTS_ZEROHOUR)
+					TheGameLogic->clearGameData(apSelection ? FALSE : TRUE);
+
+				// Clearing the shell can reload AP state. Recheck the complete handoff
+				// before the ordinary new-game message, not just when the picker opened.
+				if (apSelection && !validateAPChallengeStart(chosenGeneral))
+					return MSG_HANDLED;
+#else
 					TheGameLogic->clearGameData();
+#endif
 
 				// If the campaign has been reset, so has the campaign difficulty.  Restore it, just in case.
 				DEBUG_ASSERTCRASH(TheChallengeGenerals, ("TheChallengeGenerals are not initialized."));
@@ -685,11 +880,23 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
         // Added so that, even though a ChallengeGame is really a SkirmishGame in SinglePlayerGame's clothing,
         // GameEngine will still apply the default "FRAME CAP" as it does during "Solo Missions."
         msg->appendIntegerArgument(LOGICFRAMES_PER_SECOND);	// FPS limit
+#if defined(RTS_ZEROHOUR)
+				if (apSelection)
+				{
+					TheArchipelagoState->cancelChallengeMissionSelection();
+					isAPMissionSelection = FALSE;
+				}
+#endif
 
 				InitRandom(0);
 			}
 			else if( controlID == buttonBackID )
 			{
+#if defined(RTS_ZEROHOUR)
+				if (isAPMissionSelection && TheArchipelagoState)
+					TheArchipelagoState->cancelChallengeMissionSelection();
+				isAPMissionSelection = FALSE;
+#endif
 				TheShell->pop();
 			}
 			break;

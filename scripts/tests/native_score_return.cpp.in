@@ -1,0 +1,181 @@
+// Actual ScoreScreen statements with recording stubs; no engine/UI/audio/network.
+#include <cctype>
+#include <cstdio>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+using Bool = bool;
+using Int = int;
+using GameDifficulty = int;
+const bool TRUE = true, FALSE = false;
+const int MSG_HANDLED = 1, SCORESCREEN_SINGLEPLAYER = 0, SCORESCREEN_SKIRMISH = 1, SCORESCREEN_REPLAY = 4;
+const int MAX_GLOBAL_GENERAL_TYPES = 9, BATTLE_HONOR_CAMPAIGN_USA = 1, BATTLE_HONOR_CAMPAIGN_CHINA = 2, BATTLE_HONOR_CAMPAIGN_GLA = 3, BATTLE_HONOR_CHALLENGE_MODE = 4, STATIC_GAME_LOD_LOW = 0;
+#define deleteInstance(p) delete(p)
+struct AsciiString {
+    std::string value;
+    AsciiString(const char* s = "") : value(s) {}
+    const char* str() const { return value.c_str(); }
+    bool isEmpty() const { return value.empty(); }
+    bool isNotEmpty() const { return !value.empty(); }
+    bool operator==(const AsciiString& b) const { return value == b.value; }
+    int compareNoCase(const AsciiString& b) const {
+        std::string a = value, other = b.value;
+        for (char& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : other) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return a.compare(other);
+    }
+};
+struct UnicodeString {
+    std::string value;
+    UnicodeString(std::string s = "") : value(s) {}
+    const char* str() const { return value.c_str(); }
+    template<class... Args> void format(const UnicodeString&, Args...) {}
+};
+struct ArchipelagoState {
+    bool m_slotDataReferencePresent = false;
+    AsciiString m_progressSeedId, m_progressSlotName;
+    int cancels = 0, rewards = 0;
+    /* AP_CONTEXT */
+    void cancelChallengeMissionSelection() { ++cancels; }
+};
+ArchipelagoState state;
+ArchipelagoState* TheArchipelagoState = &state;
+struct Mission { AsciiString m_generalName = "TankGeneral"; } mission;
+struct Campaign {
+    AsciiString m_name = "CHALLENGE_0";
+    bool challenge = true;
+    bool isChallengeCampaign() const { return challenge; }
+    AsciiString getFinalVictoryMovie() const { return ""; }
+} campaign;
+struct CampaignManager {
+    bool victorious = true, nextEmpty = false;
+    int advances = 0;
+    AsciiString map = "GC_TankGeneral";
+    bool isVictorious() const { return victorious; }
+    Campaign* getCurrentCampaign() { return &campaign; }
+    Mission* getCurrentMission() { return &mission; }
+    void gotoNextMission() { ++advances; map = nextEmpty ? "" : "retail-next"; }
+    AsciiString getCurrentMap() const { return map; }
+    int getGameDifficulty() const { return 1; }
+} manager;
+CampaignManager* TheCampaignManager = &manager;
+struct Image {} image;
+struct GeneralPersona {
+    const Image* getImageDefeated() const { return &image; }
+    const Image* getImageVictorious() const { return &image; }
+    AsciiString getStringDefeated() const { return "defeated"; }
+    AsciiString getStringVictorious() const { return "victorious"; }
+    AsciiString getWinSound() const { return "win"; }
+    AsciiString getLossSound() const { return "loss"; }
+} general;
+struct ChallengeGenerals {
+    int player = 6;
+    const GeneralPersona* getGeneralByGeneralName(const AsciiString&) const { return &general; }
+} generals;
+ChallengeGenerals* TheChallengeGenerals = &generals;
+struct Text { UnicodeString fetch(const AsciiString& key) const { return UnicodeString(key.value); } } text;
+Text* TheGameText = &text;
+struct AudioEventRTS { AudioEventRTS(const AsciiString&) {} };
+struct Audio { int adds = 0, updates = 0; void addAudioEvent(AudioEventRTS*) { ++adds; } void update() { ++updates; } } audio;
+Audio* TheAudio = &audio;
+int presentations = 0, honorWrites = 0, movies = 0;
+void displayChallengeWinLoss(const Image*, const UnicodeString&, const UnicodeString&) { ++presentations; }
+struct SkirmishBattleHonors {
+    void setUSACampaignComplete(int) {} void setCHINACampaignComplete(int) {} void setGLACampaignComplete(int) {}
+    void setChallengeCampaignComplete(int, int) {} void setHonors(int) {} void write() { ++honorWrites; }
+};
+struct LOD { bool didMemPass() { return true; } int getRecommendedStaticLODLevel() { return 1; } int getStaticLODLevel() { return 1; } };
+LOD* TheGameLODManager = NULL;
+void PlayMovieAndBlock(const AsciiString&) { ++movies; }
+struct Window { bool hidden = false; std::string label; void winHide(bool value) { hidden = value; } } continueWindow, okWindow;
+Window *buttonContinue = &continueWindow, *buttonOk = &okWindow, *parent = NULL, *staticTextGameSaved = NULL,
+       *textEntryChat = NULL, *buttonEmote = NULL, *listboxChatWindowScoreScreen = NULL, *listboxAcademyWindowScoreScreen = NULL,
+       *staticTextAcademyTitle = NULL, *chatBoxBorder = NULL, *buttonBuddies = NULL;
+void GadgetButtonSetText(Window* w, const UnicodeString& s) { if (w) w->label = s.value; }
+struct GameState { int saves = 0; void missionSave() { ++saves; } } gameState;
+GameState* TheGameState = &gameState;
+struct InGameUI { int frees = 0; void freeMessageResources() { ++frees; } } inGameUI;
+InGameUI* TheInGameUI = &inGameUI;
+struct WindowLayout { void destroyWindows() {} };
+WindowLayout* s_blankLayout = NULL;
+struct Windows { void winSetFocus(Window*) {} } windows;
+Windows* TheWindowManager = &windows;
+struct Transitions { void setGroup(const char*) {} } transitions;
+Transitions* TheTransitionHandler = &transitions;
+struct Shell { int immediatePops = 0, pops = 0, pushes = 0; AsciiString path;
+    void popImmediate() { ++immediatePops; } void pop() { ++pops; } void push(const char* p) { ++pushes; path = p; }
+} shell;
+Shell* TheShell = &shell;
+struct Engine { bool quitting = false; void setQuitting(bool q) { quitting = q; } } engine;
+Engine* TheGameEngine = &engine;
+struct ReplaySimulation { static int count; static int getReplayCount() { return count; } }; int ReplaySimulation::count = 0;
+int cdChecks = 0, retailStarts = 0;
+void startNextCampaignGame() { ++retailStarts; }
+void CheckForCDAtGameStart(void (*callback)()) { ++cdChecks; callback(); }
+bool ReplayWasPressed = false, buttonIsFinishCampaign = false, s_apChallengeScore = false, s_apScoreExitRequested = false;
+bool s_needToFinishSinglePlayerInit = true;
+int screenType = SCORESCREEN_SINGLEPLAYER;
+void capture(bool isChallengeCampaign) { /* RESET_CAPTURE */ /* CAPTURE */ }
+/* RETURN_HELPER */
+/* FINISH_FUNCTION */
+int pressContinue() { ReplayWasPressed = false; /* CONTINUE_BODY */ return MSG_HANDLED; }
+void setup(bool ap = true) {
+    state = ArchipelagoState(); TheArchipelagoState = &state;
+    if (ap) { state.m_slotDataReferencePresent = true; state.m_progressSeedId = "seed-a"; state.m_progressSlotName = "Tester"; }
+    manager = CampaignManager(); campaign = Campaign(); generals = ChallengeGenerals();
+    gameState = GameState(); audio = Audio(); inGameUI = InGameUI(); shell = Shell(); engine = Engine();
+    continueWindow = Window(); okWindow = Window();
+    presentations = honorWrites = movies = cdChecks = retailStarts = ReplaySimulation::count = 0;
+    screenType = SCORESCREEN_SINGLEPLAYER; ReplayWasPressed = false; buttonIsFinishCampaign = false;
+    s_apChallengeScore = false; s_apScoreExitRequested = false;
+    s_needToFinishSinglePlayerInit = true;
+}
+int checks = 0;
+void check(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); ++checks; }
+int main() {
+    try {
+        setup(false); check(!state.hasAPSessionContext(), "unbound retail became AP");
+        state.m_slotDataReferencePresent = true; check(state.hasAPSessionContext(), "unverified reference lost AP intent");
+        state.m_slotDataReferencePresent = false; state.m_progressSeedId = "seed-a"; check(state.hasAPSessionContext(), "partial bound context became retail");
+        setup(); capture(true); check(s_apChallengeScore && !s_apScoreExitRequested, "AP Challenge context not captured");
+        finishSinglePlayerInit();
+        check(manager.advances == 0 && manager.map == "GC_TankGeneral" && gameState.saves == 0, "AP win advanced/autosaved retail mission");
+        check(presentations == 1 && audio.adds == 1 && audio.updates == 1, "AP win presentation changed");
+        check(continueWindow.label == "GUI:Back" && !continueWindow.hidden && !buttonIsFinishCampaign, "AP return control wrong");
+        check(honorWrites == 0 && movies == 0 && generals.player == 6 && state.rewards == 0, "AP navigation granted honors/rewards or changed general");
+        pressContinue();
+        check(shell.immediatePops == 1 && shell.pushes == 1 && shell.path == "Menus/APMissionIntel.wnd", "AP did not return to existing selector");
+        check(retailStarts == 0 && cdChecks == 0 && !ReplayWasPressed && state.cancels == 1 && !s_needToFinishSinglePlayerInit, "AP return retried/launched or kept old request/deferred UI init");
+        const AsciiString seed = state.m_progressSeedId, slot = state.m_progressSlotName;
+        pressContinue(); check(shell.pushes == 1 && shell.immediatePops == 1 && state.cancels == 1 && retailStarts == 0, "duplicate Continue acted again");
+        check(state.m_progressSeedId == seed && state.m_progressSlotName == slot && state.rewards == 0, "return changed seed/progress");
+        setup(); manager.victorious = false; capture(true); finishSinglePlayerInit(); pressContinue();
+        check(continueWindow.label == "GUI:Back" && manager.advances == 0 && gameState.saves == 0 && shell.pushes == 1 && retailStarts == 0, "AP loss retried or advanced");
+        check(presentations == 1 && audio.adds == 1, "AP loss presentation lost");
+        setup(); manager.nextEmpty = true; capture(true); finishSinglePlayerInit();
+        check(!buttonIsFinishCampaign && honorWrites == 0 && gameState.saves == 0 && manager.advances == 0, "AP final/Boss win used retail end-campaign path");
+        setup(); state.m_slotDataReferencePresent = false; capture(true);
+        check(s_apChallengeScore, "bound but unavailable AP profile became retail");
+        state.m_progressSeedId = ""; state.m_progressSlotName = "";
+        finishSinglePlayerInit(); pressContinue(); check(manager.advances == 0 && retailStarts == 0 && shell.path == "Menus/APMissionIntel.wnd", "lost profile after init fell back to retail");
+        setup(); capture(true); TheArchipelagoState = NULL; pressContinue(); check(shell.pushes == 1 && retailStarts == 0, "missing state after init fell back");
+        setup(false); capture(true); check(!s_apChallengeScore, "retail Challenge tagged AP"); finishSinglePlayerInit();
+        check(manager.advances == 1 && gameState.saves == 1 && continueWindow.label == "GUI:SaveAndContinue", "retail victory progression changed");
+        pressContinue(); check(cdChecks == 1 && retailStarts == 1 && shell.pushes == 0 && ReplayWasPressed, "retail Continue changed");
+        setup(false); manager.victorious = false; capture(true); finishSinglePlayerInit(); pressContinue();
+        check(manager.advances == 0 && continueWindow.label == "GUI:Retry" && retailStarts == 1 && shell.pushes == 0, "retail Retry changed");
+        setup(false); manager.nextEmpty = true; capture(true); finishSinglePlayerInit();
+        check(buttonIsFinishCampaign && honorWrites == 1 && gameState.saves == 0, "retail end-campaign changed");
+        pressContinue(); check(shell.pops == 1 && retailStarts == 0 && shell.pushes == 0, "retail empty-map exit changed");
+        setup(); campaign.challenge = false; capture(false); finishSinglePlayerInit();
+        check(!s_apChallengeScore && manager.advances == 1 && gameState.saves == 1 && presentations == 0, "ordinary campaign changed");
+        setup(); screenType = SCORESCREEN_REPLAY; capture(true); check(!s_apChallengeScore, "replay tagged AP"); pressContinue();
+        check(shell.pushes == 0 && retailStarts == 0, "replay routed to AP selector");
+        setup(); screenType = SCORESCREEN_SKIRMISH; capture(true); check(!s_apChallengeScore, "skirmish tagged AP");
+        setup(); ReplaySimulation::count = 1; capture(true); check(!s_apChallengeScore, "simulation replay tagged AP"); pressContinue();
+        check(engine.quitting && shell.pushes == 0 && retailStarts == 0, "simulation replay exit changed");
+        setup(); TheArchipelagoState = NULL; capture(true); check(!s_apChallengeScore, "missing AP state changed retail context");
+        setup(); s_apScoreExitRequested = true; capture(true); check(!s_apScoreExitRequested, "new ScoreScreen retained old exit latch");
+        std::cout << "PASS " << checks << " AP ScoreScreen routing assertions\n";
+    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

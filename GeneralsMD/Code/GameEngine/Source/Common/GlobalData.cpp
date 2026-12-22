@@ -63,6 +63,64 @@
 
 #include "GameNetwork/FirewallHelper.h"
 
+#include <string>
+
+static void createDirectoryRecursive( const AsciiString& path )
+{
+	std::string normalized = path.str();
+	if ( normalized.empty() )
+		return;
+
+	size_t i = 0;
+	for ( i = 0; i < normalized.size(); ++i )
+	{
+		if ( normalized[i] == '/' )
+			normalized[i] = '\\';
+	}
+
+	size_t start = 0;
+	if ( normalized.size() >= 2 && normalized[1] == ':' )
+		start = 3;
+	else if ( normalized.size() >= 2 && normalized[0] == '\\' && normalized[1] == '\\' )
+		start = 2;
+
+	for ( i = start; i < normalized.size(); ++i )
+	{
+		if ( normalized[i] != '\\' )
+			continue;
+
+		std::string segment = normalized.substr( 0, i );
+		if ( segment.empty() )
+			continue;
+		CreateDirectory( segment.c_str(), nullptr );
+	}
+
+	CreateDirectory( normalized.c_str(), nullptr );
+}
+
+static AsciiString normalizeDirectoryPath( const AsciiString& path )
+{
+	std::string normalized = path.str();
+	if ( normalized.empty() )
+		return AsciiString::TheEmptyString;
+
+	size_t i = 0;
+	for ( i = 0; i < normalized.size(); ++i )
+	{
+		if ( normalized[i] == '/' )
+			normalized[i] = '\\';
+	}
+
+	char fullPath[_MAX_PATH + 1];
+	if ( _fullpath( fullPath, normalized.c_str(), _MAX_PATH ) != nullptr )
+		normalized = fullPath;
+
+	if ( normalized[normalized.size() - 1] != '\\' )
+		normalized.push_back( '\\' );
+
+	return AsciiString( normalized.c_str() );
+}
+
 // PUBLIC DATA ////////////////////////////////////////////////////////////////////////////////////
 GlobalData* TheWritableGlobalData = nullptr;				///< The global data singleton
 
@@ -518,7 +576,6 @@ GlobalData* GlobalData::m_theOriginal = nullptr;
 	{ "StateMachineDebug",				INI::parseBool,				nullptr,			offsetof( GlobalData, m_stateMachineDebug ) },
 	{ "UseCameraConstraints",				INI::parseBool,				nullptr,			offsetof( GlobalData, m_useCameraConstraints ) },
 	{ "ShroudOn",										INI::parseBool,				nullptr,			offsetof( GlobalData, m_shroudOn ) },
-	{ "FogOfWarOn",										INI::parseBool,				nullptr,			offsetof( GlobalData, m_fogOfWarOn ) },
 	{ "ShowCollisionExtents",				INI::parseBool,				nullptr,			offsetof( GlobalData, m_showCollisionExtents ) },
   { "ShowAudioLocations",  				INI::parseBool,				nullptr,			offsetof( GlobalData, m_showAudioLocations ) },
 	{ "DebugProjectileTileWidth",		INI::parseReal,				nullptr,			offsetof( GlobalData, m_debugProjectileTileWidth) },
@@ -541,6 +598,8 @@ GlobalData* GlobalData::m_theOriginal = nullptr;
 	{ "LocalMOTDPath",							INI::parseAsciiString,nullptr,			offsetof( GlobalData, m_MOTDPath ) },
 	{ "ExtraLogging",								INI::parseBool,				nullptr,			offsetof( GlobalData, m_extraLogging ) },
 #endif
+
+	{ "FogOfWarOn",										INI::parseBool,				nullptr,			offsetof( GlobalData, m_fogOfWarOn ) },
 
 	{ nullptr,					nullptr,						nullptr,						0 }
 
@@ -576,7 +635,6 @@ GlobalData::GlobalData()
 	m_wireframe = 0;
 	m_stateMachineDebug = FALSE;
 	m_useCameraConstraints = TRUE;
-	m_fogOfWarOn = FALSE;
 	m_jabberOn = FALSE;
 	m_munkeeOn = FALSE;
 	m_showCollisionExtents = FALSE;
@@ -614,6 +672,11 @@ GlobalData::GlobalData()
 	m_baseStatsDir = ".\\";
 	m_MOTDPath = "MOTD.txt";
 	m_extraLogging = FALSE;
+#endif
+
+	m_fogOfWarOn = FALSE;
+#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
+	m_skipCutscenesForDebug = false;
 #endif
 
 #ifdef DEBUG_CRASHING
@@ -1048,8 +1111,7 @@ GlobalData::GlobalData()
 
 	// Set user data directory based on registry settings instead of INI parameters.
 	// This allows us to localize the leaf name.
-	m_userDataDir = BuildUserDataPathFromRegistry();
-	CreateDirectory(m_userDataDir.str(), nullptr);
+	setPath_UserData( BuildUserDataPathFromRegistry() );
 
 	//-allAdvice feature
 	//m_allAdvice = FALSE;
@@ -1134,6 +1196,20 @@ GlobalData *GlobalData::newOverride()
 void GlobalData::init()
 {
 	m_exeCRC = generateExeCRC();
+}
+
+//-------------------------------------------------------------------------------------------------
+void GlobalData::setPath_UserData( const AsciiString& path )
+{
+	if ( path.isEmpty() )
+		return;
+
+	AsciiString normalized = normalizeDirectoryPath( path );
+	if ( normalized.isEmpty() )
+		return;
+
+	createDirectoryRecursive( normalized );
+	m_userDataDir = normalized;
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -374,6 +374,7 @@ public:
 		MSG_META_DEMO_TOGGLE_SUPPLY_CENTER_PLACEMENT, ///<start/stop dumping to file all thoughts about placing SupplyCenters, Added in Zero Hour
 		MSG_META_DEMO_TOGGLE_CAMERA_DEBUG,					///< show/hide the camera debug stats
 		MSG_META_DEMO_TOGGLE_AVI,										///< start capturing video
+		MSG_META_DEMO_SKIP_CUTSCENES,								///< toggle skip mission intro cutscenes (debug)
 		MSG_META_DEMO_TOGGLE_BW_VIEW,								///< enable/disable black & white camera mode
 		MSG_META_DEMO_TOGGLE_RED_VIEW,							///< enable/disable red tinted view
 		MSG_META_DEMO_TOGGLE_GREEN_VIEW,						///< enable/disable green view
@@ -419,6 +420,12 @@ public:
 		MSG_META_DEMO_GIVE_RANKLEVEL,								///< up one rank level
 		MSG_META_DEMO_TAKE_RANKLEVEL,								///< up one rank level
 		MSG_META_DEMO_GIVE_SCIENCEPURCHASEPOINTS,		///< give a science purchase point (but no rank change)
+		MSG_META_DEMO_AP_UNLOCK_ALL,								///< unlock all Archipelago items
+		MSG_META_DEMO_AP_RESET,										///< reset Archipelago state to defaults
+		MSG_META_DEMO_AP_STATUS,									///< print Archipelago unlock status
+		MSG_META_DEMO_AP_UNLOCK_NEXT_GENERAL,			///< unlock the next general in sequence
+		MSG_META_DEMO_AP_UNLOCK_NEXT_GROUP,				///< unlock the next unit/building group in sequence
+		MSG_META_DEMO_AP_DUMP_TEMPLATES,					///< dump ThingFactory templates to file for audit script
 		MSG_META_DEBUG_TOGGLE_NETWORK,							///< toggle between having and not having network traffic.
 		MSG_META_DEBUG_DUMP_PLAYER_OBJECTS,					///< Dump numbers of objects owned by each player to the script debug window
 		MSG_META_DEBUG_DUMP_ALL_PLAYER_OBJECTS,			///< Dump numbers of objects owned by each player to the script debug window, and additional object info

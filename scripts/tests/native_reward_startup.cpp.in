@@ -1,0 +1,68 @@
+#include <iostream>
+#include <string>
+#define DEBUG_LOG(x) ((void)0)
+#define CHECK(condition) do { if (!(condition)) { std::cerr << "Failed check at " << __LINE__ << '\n'; return 1; } } while (false)
+using UnsignedInt = unsigned;
+using Int = int;
+constexpr bool TRUE = true, FALSE = false;
+struct Money {
+    unsigned amount = 0;
+    unsigned countMoney() const { return amount; }
+    void setStartingCash(unsigned value) { amount = value; }
+    void deposit(unsigned value, bool, bool) { amount += value; }
+};
+struct Player { Money money; Money* getMoney() { return &money; } } player;
+struct PlayerList { Player* current = &player; Player* getLocalPlayer() { return current; } } players;
+struct GameLogic { unsigned frame = 0; unsigned getFrame() { return frame; } } logic;
+struct GameInfo {
+    Money start;
+    Money getStartingCash() { return start; }
+    void setStartingCash(Money value) { start = value; }
+} info;
+struct View { bool isZoomLimited() { return true; } void setZoomLimited(bool) {} } view;
+PlayerList* ThePlayerList = &players;
+GameLogic* TheGameLogic = &logic;
+GameInfo* TheGameInfo = &info;
+View* TheTacticalView = &view;
+struct AsciiString { bool isEmpty() { return false; } };
+struct ArchipelagoState {
+    bool m_initialized = true, m_disableZoomLimit = false;
+    bool m_pendingMissionStartOptions = true, m_appliedMissionStartOptions = false, m_persistenceDirty = false;
+    unsigned m_missionStartOptionsEarliestFrame = 10, m_missionStartOptionsLatestFrame = 2710;
+    int m_startingCashBonus = 2000, m_bridgePollCountdown = 0, saves = 0;
+    AsciiString m_bridgeInboundFilePath;
+    void update();
+    void reconcilePromotions() {} void reconcileFreeUpgrades() {}
+    void reconcileStartingMoney() {}
+    void updateSequentialTraps() {} // Unbound legacy startup has no trap policy.
+    void saveToFile() { ++saves; }
+    void importBridgeState(bool) {} void observeTankPathfinder(void*, int, int, int) {}
+    void processRuntimeSmokeCompletionFile() {} void processRuntimeSmokeDumpFile() {}
+    void exportBridgeState() {}
+};
+/* UPDATE */
+int run() {
+    ArchipelagoState state;
+    player.money.amount = 500;
+    logic.frame = 9; state.update();
+    CHECK(player.money.amount == 500 && !state.m_appliedMissionStartOptions);
+    logic.frame = 10; state.update();
+    CHECK(player.money.amount == 2000 && state.m_appliedMissionStartOptions);
+    player.money.amount = 100;
+    for (logic.frame = 11; logic.frame < 2710; ++logic.frame) state.update();
+    CHECK(player.money.amount == 100 && state.m_pendingMissionStartOptions);
+    state.update();
+    CHECK(!state.m_pendingMissionStartOptions && player.money.amount == 100);
+    player.money.amount = 10000;
+    ArchipelagoState richer;
+    richer.update();
+    CHECK(player.money.amount == 10000);
+    ArchipelagoState notReady;
+    notReady.m_initialized = false;
+    player.money.amount = 100;
+    notReady.update();
+    CHECK(player.money.amount == 100 && !notReady.m_appliedMissionStartOptions);
+    std::cout << "Actual legacy update: one opening top-up, no spending refill, window expiry preserved.\n";
+    return 0;
+}
+int main() { try { return run(); } catch (...) { std::cerr << "Unhandled fixture exception\n"; return 2; } }

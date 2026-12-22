@@ -1,0 +1,303 @@
+{
+  "scenarioId": "06_live_bridge_unlock",
+  "description": "Live mid-mission Bridge-Inbound.json unlock delivery unlocking previously blocked War Factory, Humvee, and Ranger FlashBang upgrade, plus live sell/move/attack_move/guard/special_power actions.",
+  "map": "GC_TankGeneral",
+  "playerGeneral": "superweapon",
+  "difficulty": "normal",
+  "telemetryIntervalFrames": 15,
+  "maxFrames": 6000,
+  "maxWallClockSeconds": 90,
+  "runnerSetup": {
+    "mode": "seeded",
+    "seedId": "headless-v1-live-bridge",
+    "slotName": "FixturePlayer",
+    "sessionNonce": "live-bridge-01",
+    "starterGenerals": [2]
+  },
+  "actions": [
+    {
+      "type": "fast_forward",
+      "frames": 15
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaPowerPlant",
+      "instantComplete": true,
+      "tag": "live_pp"
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaBarracks",
+      "instantComplete": true,
+      "tag": "live_rax"
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaPowerPlant",
+      "instantComplete": true,
+      "tag": "extra_pp"
+    },
+    {
+      "type": "record_snapshot",
+      "name": "before_sell_extra_pp"
+    },
+    {
+      "type": "command",
+      "verb": "sell",
+      "tag": "extra_pp"
+    },
+    {
+      "type": "fast_forward",
+      "untilObjectDead": "extra_pp",
+      "maxFrames": 360
+    },
+    {
+      "type": "assert",
+      "label": "extra_power_plant_sold_and_refunded_450",
+      "tagDead": "extra_pp",
+      "cashRef": "before_sell_extra_pp",
+      "cashDeltaEquals": 450,
+      "bridgeUnlocksEquals": 0
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaSupplyCenter",
+      "instantComplete": true,
+      "tag": "live_sc"
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaWarFactory",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true
+    },
+    {
+      "type": "upgrade",
+      "upgrade": "Upgrade_AmericaRangerFlashBangGrenade",
+      "producerTag": "live_rax",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true
+    },
+    {
+      "type": "assert",
+      "label": "war_factory_humvee_and_upgrades_initially_locked",
+      "groupLocked": [
+        "Shared_WarFactoriesArmsDealers",
+        "Shared_InfantryVehicles",
+        "Upgrade_Infantry",
+        "Upgrade_Vehicles"
+      ],
+      "upgradeNotComplete": "Upgrade_AmericaRangerFlashBangGrenade",
+      "lockRefusalsEquals": 2,
+      "bridgeUnlocksEquals": 0
+    },
+    {
+      "type": "bridge_inject",
+      "pollImmediately": false,
+      "addUnlockedGroups": [
+        "Shared_WarFactoriesArmsDealers",
+        "Shared_InfantryVehicles",
+        "Upgrade_Infantry"
+      ],
+      "addReceivedItems": [
+        {
+          "sequence": 1,
+          "kind": "unlock_group",
+          "groupId": "Shared_WarFactoriesArmsDealers"
+        },
+        {
+          "sequence": 2,
+          "kind": "unlock_group",
+          "groupId": "Shared_InfantryVehicles"
+        },
+        {
+          "sequence": 3,
+          "kind": "unlock_group",
+          "groupId": "Upgrade_Infantry"
+        }
+      ]
+    },
+    {
+      "type": "fast_forward",
+      "untilBridgeSequenceAtLeast": 3,
+      "maxFrames": 240
+    },
+    {
+      "type": "assert",
+      "label": "live_bridge_poll_applied_unlocks",
+      "groupUnlocked": [
+        "Shared_WarFactoriesArmsDealers",
+        "Shared_InfantryVehicles",
+        "Upgrade_Infantry"
+      ],
+      "groupLocked": "Upgrade_Vehicles",
+      "templateUnlocked": [
+        "SupW_AmericaWarFactory",
+        "SupW_AmericaVehicleHumvee"
+      ],
+      "bridgeUnlocksMin": 1,
+      "bridgeUnlocksEquals": 1
+    },
+    {
+      "type": "upgrade",
+      "upgrade": "Upgrade_AmericaRangerFlashBangGrenade",
+      "producerTag": "live_rax"
+    },
+    {
+      "type": "fast_forward",
+      "untilUpgradeComplete": "Upgrade_AmericaRangerFlashBangGrenade",
+      "maxFrames": 1800
+    },
+    {
+      "type": "assert",
+      "label": "unlocked_flashbang_upgrade_researched",
+      "upgradeComplete": "Upgrade_AmericaRangerFlashBangGrenade"
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaWarFactory",
+      "instantComplete": true,
+      "tag": "live_wf"
+    },
+    {
+      "type": "upgrade",
+      "upgrade": "Upgrade_AmericaTOWMissile",
+      "producerTag": "live_wf",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaVehicleHumvee",
+      "producerTag": "live_wf",
+      "tag": "live_humvee"
+    },
+    {
+      "type": "fast_forward",
+      "untilTagExists": "live_humvee",
+      "maxFrames": 900
+    },
+    {
+      "type": "command",
+      "verb": "move",
+      "tag": "live_humvee",
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 160,
+        "dy": -130
+      }
+    },
+    {
+      "type": "fast_forward",
+      "frames": 90
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaInfantryRedguard",
+      "owner": "enemy",
+      "hp": 35,
+      "holdPosition": true,
+      "tag": "amove_enemy",
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 235,
+        "dy": -130
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack_move",
+      "tag": "live_humvee",
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 300,
+        "dy": -130
+      }
+    },
+    {
+      "type": "fast_forward",
+      "untilObjectDead": "amove_enemy",
+      "maxFrames": 450
+    },
+    {
+      "type": "spawn_unit",
+      "template": "SupW_AmericaInfantryRanger",
+      "owner": "local",
+      "holdPosition": true,
+      "tag": "vip_ranger",
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 210,
+        "dy": -130
+      }
+    },
+    {
+      "type": "command",
+      "verb": "guard",
+      "tag": "live_humvee",
+      "targetTag": "vip_ranger"
+    },
+    {
+      "type": "fast_forward",
+      "frames": 45
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaInfantryRedguard",
+      "owner": "enemy",
+      "hp": 35,
+      "holdPosition": true,
+      "tag": "guard_intruder",
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 240,
+        "dy": -130
+      }
+    },
+    {
+      "type": "fast_forward",
+      "untilObjectDead": "guard_intruder",
+      "maxFrames": 450
+    },
+    {
+      "type": "command",
+      "verb": "special_power",
+      "commandButton": "Command_SpySatelliteScan",
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 850,
+        "dy": 650
+      }
+    },
+    {
+      "type": "fast_forward",
+      "frames": 20
+    },
+    {
+      "type": "assert",
+      "label": "unlocked_war_factory_humvee_upgrade_commands_and_sell_verified",
+      "tagAlive": [
+        "live_pp",
+        "live_sc",
+        "live_rax",
+        "live_wf",
+        "live_humvee",
+        "vip_ranger"
+      ],
+      "tagDead": [
+        "extra_pp",
+        "amove_enemy",
+        "guard_intruder"
+      ],
+      "upgradeComplete": "Upgrade_AmericaRangerFlashBangGrenade",
+      "lockRefusalsEquals": 3,
+      "bridgeUnlocksEquals": 1,
+      "specialPowerOnCooldown": "SpecialPowerSpySatellite",
+      "positionRevealed": {
+        "anchor": "local_cc",
+        "dx": 850,
+        "dy": 650
+      }
+    }
+  ]
+}

@@ -37,12 +37,15 @@
 #include "Common/Xfer.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/AIStateMachine.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/Damage.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/Weapon.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/MobMemberSlavedUpdate.h"
@@ -180,10 +183,17 @@ UpdateSleepTime MobMemberSlavedUpdate::update()
 		return UPDATE_SLEEP_NONE;
 
 	m_framesToWait = 0;
+	if ( TheAPCombatBehavior )
+		TheAPCombatBehavior->recordAIUpdate( me, TRUE );
 
 
 	Locomotor *locomotor = myAI->getCurLocomotor();
-	if( !locomotor )
+	// Newly spawned members may not have selected a locomotor until their first
+	// movement order. Let the lab's normal catch-up logic issue that order rather
+	// than leaving them at spawn until the Nexus acquires its first victim.
+	const Bool labCombat = TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldUseMobCombatTargeting( master );
+	if( !locomotor && !labCombat )
 	{
 		return UPDATE_SLEEP_NONE;
 	}
@@ -197,6 +207,11 @@ UpdateSleepTime MobMemberSlavedUpdate::update()
 	}
 
 	Object *primaryVictim = TheGameLogic->findObjectByID(m_primaryVictimID);
+	if ( labCombat && primaryVictim != nullptr && primaryVictim->isEffectivelyDead() )
+	{
+		primaryVictim = nullptr;
+		m_primaryVictimID = INVALID_ID;
+	}
 
 
 	//now, we don't know if master is standing still or going somewhere, so
@@ -205,6 +220,45 @@ UpdateSleepTime MobMemberSlavedUpdate::update()
 
 
 	Real catchUpRadiusSquared = ThePartitionManager->getDistanceSquared( me, master, FROM_CENTER_3D );
+	const AIStateType masterState = masterAI->getAIStateType();
+	const Bool masterInCombat = masterAI->isAttacking() || masterState == AI_GUARD
+		|| masterState == AI_ATTACK_MOVE_TO || masterAI->isIdle();
+	if ( TheAPCombatBehavior != nullptr && TheAPCombatBehavior->shouldUseMobCombatTargeting( master )
+		&& masterInCombat && catchUpRadiusSquared <= sqr( data->m_mustCatchUpRadius * 3.0f ) )
+	{
+		// A member already able to fire must not finish a formation move first.
+		// Allow firing inside the existing outer crisis leash. The tighter formation
+		// radius must not drag a member past a legal shot; ordinary regrouping still
+		// applies when there is no shot, or the Nexus is ordered to move/retreat.
+		Weapon* weapon = me->getCurrentWeapon();
+		Object* combatTarget = victim;
+		if ( combatTarget == nullptr || combatTarget->isEffectivelyDead()
+			|| me->getRelationship( combatTarget ) != ENEMIES
+			|| weapon == nullptr || !weapon->isWithinAttackRange( me, combatTarget ) )
+		{
+			PartitionFilterRelationship enemy( me, PartitionFilterRelationship::ALLOW_ENEMIES );
+			PartitionFilterPossibleToAttack attackable( ATTACK_NEW_TARGET, me, CMD_FROM_AI );
+			PartitionFilterSameMapStatus sameMap( me );
+			PartitionFilter* filters[] = { &enemy, &attackable, &sameMap, nullptr };
+			combatTarget = weapon != nullptr ? ThePartitionManager->getClosestObject(
+				me->getPosition(), weapon->getAttackRange( me ), FROM_CENTER_2D, filters ) : nullptr;
+		}
+		if ( combatTarget != nullptr && weapon != nullptr && weapon->isWithinAttackRange( me, combatTarget ) )
+		{
+			m_primaryVictimID = combatTarget->getID();
+			m_catchUpCrisisTimer = 0;
+			const Bool formationMove = myAI->getTemporaryStateID() == AI_MOVE_TO;
+			if ( victim != combatTarget || myAI->getAIStateType() != AI_ATTACK_OBJECT || formationMove )
+			{
+				// An AI formation move is temporary and survives a new attack order.
+				// End it before handing control back to the native attack state.
+				myAI->finishTemporaryFormationMove();
+				myAI->chooseLocomotorSet( LOCOMOTORSET_NORMAL );
+				myAI->aiAttackObject( combatTarget, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+			}
+			return UPDATE_SLEEP_NONE;
+		}
+	}
 	// I'm too far from the nexus... I need to catch up now!
 	if( catchUpRadiusSquared > sqr( data->m_mustCatchUpRadius ) )
 	{
@@ -227,7 +281,9 @@ UpdateSleepTime MobMemberSlavedUpdate::update()
 				Coord3D goalDelta = *myAI->getGoalPosition();
 				goalDelta.sub( nuPos );
 
-				if ( goalDelta.length() > 5.0f * PATHFIND_CELL_SIZE_F )// only if I am not headed there already
+				// Matching destination coordinates do not mean an idle member is
+				// following. It needs its first order even if that goal was retained.
+				if ( ( labCombat && myAI->isIdle() ) || goalDelta.length() > 5.0f * PATHFIND_CELL_SIZE_F )
 				{
 					myAI->aiMoveToPosition( &nuPos, CMD_FROM_AI ); // Whither thou goest... THis causes the mob to reconverge
 				}

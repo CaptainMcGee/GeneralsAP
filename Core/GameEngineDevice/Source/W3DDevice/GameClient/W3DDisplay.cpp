@@ -54,6 +54,9 @@ static void drawFramerateBar();
 #include "Common/ThingTemplate.h"
 #include "Common/GameLOD.h"
 #include "Common/DrawModule.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#endif
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 
@@ -506,6 +509,9 @@ inline Bool isResolutionSupported(const ResolutionDescClass &res)
 /*Return number of screen modes supported by the current device*/
 Int W3DDisplay::getDisplayModeCount()
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+		return 0;
+
 	const RenderDeviceDescClass &devDesc=WW3D::Get_Render_Device_Desc(0);
 	const DynamicVectorClass <ResolutionDescClass> &resolutions=devDesc.Enumerate_Resolutions();
 
@@ -537,6 +543,9 @@ Int W3DDisplay::getDisplayModeCount()
 
 void W3DDisplay::getDisplayModeDescription(Int modeIndex, Int *xres, Int *yres, Int *bitDepth)
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+		return;
+
 	Int numResolutions=0;
 	const RenderDeviceDescClass &devDesc=WW3D::Get_Render_Device_Desc(0);
 	const DynamicVectorClass <ResolutionDescClass> &resolutions=devDesc.Enumerate_Resolutions();
@@ -561,7 +570,7 @@ void W3DDisplay::getDisplayModeDescription(Int modeIndex, Int *xres, Int *yres, 
 
 void W3DDisplay::setGamma(Real gamma, Real bright, Real contrast, Bool calibrate)
 {
-	if (m_windowed)
+	if (m_windowed || (TheGlobalData && TheGlobalData->m_headless))
 		return;	//we don't allow gamma to change in window because it would affect desktop.
 
 	Renderer::Set_Gamma(gamma,bright,contrast,calibrate, false);
@@ -571,6 +580,12 @@ void W3DDisplay::setGamma(Real gamma, Real bright, Real contrast, Bool calibrate
 //=============================================================================
 Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed )
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+	{
+		Display::setDisplayMode(xres, yres, bitdepth, windowed);
+		return TRUE;
+	}
+
 	const UnsignedInt oldWidth = getWidth();
 	const UnsignedInt oldHeight = getHeight();
 	const UnsignedInt oldBitDepth = getBitDepth();
@@ -606,7 +621,8 @@ void W3DDisplay::setWidth( UnsignedInt width )
 
 	// our 2D renderer will use mapping coords to make (0,0) the upper left
 	// of the screen with (width,height) at the lower right
-	m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
+	if (m_2DRender)
+		m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
 
 }
 
@@ -621,7 +637,8 @@ void W3DDisplay::setHeight( UnsignedInt height )
 
 	// our 2D renderer will use mapping coords to make (0,0) the upper left
 	// of the screen with (width,height) at the lower right
-	m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
+	if (m_2DRender)
+		m_2DRender->Set_Coordinate_Range( RectClass( 0, 0, getWidth(), getHeight() ) );
 
 }
 
@@ -1774,6 +1791,9 @@ void W3DDisplay::drawCurrentDebugDisplay()
 //=============================================================================
 void W3DDisplay::calculateTerrainLOD()
 {
+	if ((TheGlobalData && TheGlobalData->m_headless) || m_3DScene == nullptr)
+		return;
+
 	const Int NUM_SAMPLES=20;
 	const Int NUM_TO_DISCARD=5;
 
@@ -2342,7 +2362,11 @@ void W3DDisplay::toggleLetterBox()
 	//WST  9/18/2002 This is not a script api to prevent cheat. JSC Integrated 5/20/03
 	if( TheTacticalView )
 	{
+#if defined(RTS_ZEROHOUR)
+		TheTacticalView->setZoomLimited( (TheArchipelagoState && TheArchipelagoState->isZoomLimitDisabled()) ? FALSE : !m_letterBoxEnabled );
+#else
 		TheTacticalView->setZoomLimited( !m_letterBoxEnabled );
+#endif
 	}
 }
 
@@ -2374,7 +2398,11 @@ void W3DDisplay::enableLetterBox(Bool enable)
 			//WST  9/18/2002. JSC Integrated 5/20/03
 			if( TheTacticalView )
 			{
+#if defined(RTS_ZEROHOUR)
+				TheTacticalView->setZoomLimited( (TheArchipelagoState && TheArchipelagoState->isZoomLimitDisabled()) ? FALSE : TRUE );
+#else
 				TheTacticalView->setZoomLimited( 1 );
+#endif
 			}
 		}
 	}
@@ -2420,6 +2448,9 @@ void W3DDisplay::drawLine( Int startX, Int startY,
 													 Real lineWidth,
 													 UnsignedInt lineColor )
 {
+	if (!m_2DRender)
+		return;
+
 	setup2DRenderState(nullptr, DRAW_IMAGE_ALPHA, FALSE);
 
 	m_2DRender->Add_Line( Vector2( startX, startY ), Vector2( endX, endY ),
@@ -2439,6 +2470,9 @@ void W3DDisplay::drawLine( Int startX, Int startY,
 													 Real lineWidth,
 													 UnsignedInt lineColor1,UnsignedInt lineColor2 )
 {
+	if (!m_2DRender)
+		return;
+
 	setup2DRenderState(nullptr, DRAW_IMAGE_ALPHA, FALSE);
 
 	m_2DRender->Add_Line( Vector2( startX, startY ), Vector2( endX, endY ),
@@ -2457,6 +2491,8 @@ void W3DDisplay::drawLine( Int startX, Int startY,
 void W3DDisplay::drawOpenRect( Int startX, Int startY, Int width, Int height,
 															 Real lineWidth, UnsignedInt lineColor )
 {
+	if (!m_2DRender)
+		return;
 
 	if (m_isClippedEnabled)
 	{
@@ -2509,6 +2545,9 @@ void W3DDisplay::drawOpenRect( Int startX, Int startY, Int width, Int height,
 void W3DDisplay::drawFillRect( Int startX, Int startY, Int width, Int height,
 															 UnsignedInt color )
 {
+	if (!m_2DRender)
+		return;
+
 	setup2DRenderState(nullptr, DRAW_IMAGE_ALPHA, FALSE);
 
 	m_2DRender->Add_Rect( RectClass( startX, startY,
@@ -2524,7 +2563,7 @@ void W3DDisplay::drawFillRect( Int startX, Int startY, Int width, Int height,
 void W3DDisplay::drawRectClock(Int startX, Int startY, Int width, Int height, Int percent, UnsignedInt color)
 {
 	// sanity
-	if(percent < 1 || percent > 100)
+	if(!m_2DRender || percent < 1 || percent > 100)
 		return;
 
 	setup2DRenderState(nullptr, DRAW_IMAGE_ALPHA, FALSE);
@@ -2688,7 +2727,7 @@ void W3DDisplay::drawRectClock(Int startX, Int startY, Int width, Int height, In
 void W3DDisplay::drawRemainingRectClock(Int startX, Int startY, Int width, Int height, Int percent, UnsignedInt color)
 {
 	// sanity
-	if( percent < 0 || percent > 99 )
+	if( !m_2DRender || percent < 0 || percent > 99 )
 		return;
 
 	setup2DRenderState(nullptr, DRAW_IMAGE_ALPHA, FALSE);
@@ -2867,7 +2906,7 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 {
 
 	// sanity
-	if( image == nullptr )
+	if( image == nullptr || !m_2DRender )
 		return;
 
 	if (m_isClippedEnabled)
@@ -3028,6 +3067,9 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 
 VideoBuffer*	W3DDisplay::createVideoBuffer()
 {
+	if ((TheGlobalData && TheGlobalData->m_headless) || DX8Wrapper::Get_Current_Caps() == nullptr)
+		return nullptr;
+
 	VideoBuffer::Type format = VideoBuffer::TYPE_UNKNOWN;
 
 	/// @todo query video player for supported formats - we assume bink formats here
@@ -3118,6 +3160,9 @@ void W3DDisplay::drawScaledVideoBuffer( VideoBuffer *buffer, VideoStreamInterfac
 
 void W3DDisplay::drawVideoBuffer( VideoBuffer *buffer, Int startX, Int startY, Int endX, Int endY )
 {
+	if (!m_2DRender || !buffer)
+		return;
+
 	W3DVideoBuffer *vbuffer = (W3DVideoBuffer*) buffer;
 
 	setup2DRenderState(vbuffer->texture(), DRAW_IMAGE_ALPHA, FALSE);
@@ -3187,11 +3232,17 @@ void W3DDisplay::setShroudLevel( Int x, Int y, CellShroudStatus setting )
 /** Start/Stop capturing an AVI movie*/
 void W3DDisplay::toggleMovieCapture()
 {
+	if (TheGlobalData && TheGlobalData->m_headless)
+		return;
+
 	WW3D::Toggle_Movie_Capture("Movie",30);
 }
 
 void W3DDisplay::takeScreenShot(ScreenshotFormat format, Int jpegQuality)
 {
+	if ((TheGlobalData && TheGlobalData->m_headless) || DX8Wrapper::_Get_D3D_Device8() == nullptr)
+		return;
+
 	W3D_TakeCompressedScreenshot(format, jpegQuality);
 }
 

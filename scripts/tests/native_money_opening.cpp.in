@@ -1,0 +1,147 @@
+#include "GameLogic/APMoneyOpening.h"
+#include "GameLogic/APReinforcements.h"
+#include "GameLogic/APMoneyPolicy.h"
+#include "GameLogic/APMapNames.h"
+#include <set>
+enum GameDifficulty { DIFFICULTY_EASY, DIFFICULTY_NORMAL, DIFFICULTY_HARD };
+/* WALLET_TYPES */
+using Int=int;using UnsignedInt=unsigned;using Money=TestMoney;
+constexpr bool TRUE=true,FALSE=false;
+constexpr int GAME_SINGLE_PLAYER=1,LOGICFRAMES_PER_SECOND=30;
+#define DEBUG_LOG(x) ((void)0)
+Player local,enemy;
+struct PlayerList{Player* getLocalPlayer(){return &local;}} players;
+auto* ThePlayerList=&players;
+struct Logic{bool loading=false;unsigned frame=0;int getGameMode(){return GAME_SINGLE_PLAYER;}
+    bool isLoadingSave(){return loading;} unsigned getFrame(){return frame;}} logic;
+auto* TheGameLogic=&logic;
+struct Info{Money money;Money getStartingCash(){return money;}void setStartingCash(Money m){money=m;}} info;
+auto* TheGameInfo=&info;
+struct Campaign{bool challenge=true;bool isChallengeCampaign(){return challenge;}} campaign;
+struct CampaignManager{std::string map="Maps/GC_TankGeneral/GC_TankGeneral.map";
+    bool mission=true;void* getCurrentMission(){return mission?this:nullptr;}
+    Campaign* getCurrentCampaign(){return &campaign;}AsciiString getCurrentMap(){return AsciiString(map.c_str());}} campaigns;
+auto* TheCampaignManager=&campaigns;
+/* SCRIPT_CONTEXT */
+ScriptEngine scripts;
+auto* TheScriptEngine=&scripts;
+inline bool operator==(const AsciiString& a,const AsciiString& b){return a.value==b.value;}
+inline bool operator!=(const AsciiString& a,const AsciiString& b){return !(a==b);}
+struct Slot{
+    APMoneyPolicy::Policy policy;
+    bool isLoaded(){return true;}
+    const APMoneyPolicy::Policy& getMoneyPolicy(){return policy;}
+    AsciiString getSeedId(){return AsciiString("seed");}
+    AsciiString getSlotName(){return AsciiString("slot");}
+};
+struct ArchipelagoState{
+    APMoneyPolicy::Policy m_moneyPolicy;
+    APReinforcements::Opening m_reinforcementOpening;
+    std::set<int> m_receivedMoneySequences;
+    bool m_freshMoneyOpeningPending=false,m_pendingMissionStartOptions=false,m_appliedMissionStartOptions=false;
+    bool m_persistenceDirty=false,m_persistenceBlocked=false,m_slotDataLoadFailed=false;
+    unsigned m_missionStartCashTarget=0,m_missionStartOptionsEarliestFrame=0,m_missionStartOptionsLatestFrame=0;
+    int m_startingCashBonus=0;
+    Slot m_slotData;
+    AsciiString m_progressSeedId{"seed"},m_progressSlotName{"slot"};
+    bool freeUpgradeContext(Player* p){return p==&local && !m_persistenceDirty && !m_persistenceBlocked;}
+    void armMissionStartOptions(bool);
+    unsigned adjustMissionStartMoneyForPlayer(Player*,unsigned,bool=false);
+    void reconcileStartingMoney();
+    void recordTankOpening(const char*,Player*,Int,const char*) noexcept {}
+};
+ArchipelagoState state;
+auto* TheArchipelagoState=&state;
+struct ScriptActions{void doSetMoney(const AsciiString&,Int);void doGiveMoney(const AsciiString&,Int);};
+/* ARM */
+/* ADJUST */
+/* RECONCILE */
+/* SET */
+/* GIVE */
+int openingChecks(){
+    state.m_moneyPolicy={500,4000,"starting-money-v1:500:4000"};state.m_slotData.policy=state.m_moneyPolicy;
+    ScriptActions actions;
+    state.armMissionStartOptions(false);state.m_persistenceDirty=true;
+    state.m_receivedMoneySequences.insert(0);
+    actions.doSetMoney(AsciiString("local"),13000);
+    CHECK(local.money.amount==13000 && local.m_apRewardWallet.openingApplied);
+    CHECK(local.m_apRewardWallet.creditedBonus==0);
+    Xfer early{false};local.xferAPRewardWallet(&early);
+    state.reconcileStartingMoney();CHECK(local.money.amount==13000); // Writer still failing.
+    state.m_persistenceDirty=false;state.reconcileStartingMoney();CHECK(local.money.amount==13500);
+    local.money.withdraw(1000);state.reconcileStartingMoney();CHECK(local.money.amount==12500);
+    state.m_receivedMoneySequences.insert(0);state.reconcileStartingMoney();CHECK(local.money.amount==12500);
+    state.m_receivedMoneySequences.insert(1);state.m_persistenceDirty=true;state.reconcileStartingMoney();CHECK(local.money.amount==12500);
+    state.m_persistenceDirty=false;state.reconcileStartingMoney();CHECK(local.money.amount==13000);
+    state.armMissionStartOptions(true);
+    local.m_apRewardWallet=APRewardFunds::WalletState();Xfer old{true,early.bytes};local.xferAPRewardWallet(&old);
+    local.money.amount=13000;state.reconcileStartingMoney();CHECK(local.money.amount==14000);
+    state.reconcileStartingMoney();CHECK(local.money.amount==14000);
+    CHECK(!state.m_freshMoneyOpeningPending);
+    // A legacy restored wallet gets no guessed opening/history.
+    local.m_apRewardWallet=APRewardFunds::WalletState();local.money.amount=19;
+    state.adjustMissionStartMoneyForPlayer(&local,13000,true);state.reconcileStartingMoney();CHECK(local.money.amount==19);
+    state.armMissionStartOptions(false);scripts.script="Unrelated Gift";
+    actions.doGiveMoney(AsciiString("local"),10);CHECK(local.money.amount==29 && !local.m_apRewardWallet.openingApplied);
+    actions.doSetMoney(AsciiString("enemy"),13000);CHECK(!enemy.m_apRewardWallet.openingApplied);
+    campaigns.map="Maps/GC_Unknown.map";scripts.script="Give_Player $_NORM";
+    actions.doSetMoney(AsciiString("local"),13000);CHECK(!local.m_apRewardWallet.openingApplied);
+    campaigns.map="Maps/GC_TankGeneral/GC_TankGeneral.map";
+    campaigns.mission=false;
+    actions.doSetMoney(AsciiString("local"),13000);CHECK(!local.m_apRewardWallet.openingApplied);
+    campaigns.mission=true;campaign.challenge=false;
+    actions.doSetMoney(AsciiString("local"),13000);CHECK(!local.m_apRewardWallet.openingApplied);
+    campaign.challenge=true;logic.loading=true;
+    actions.doSetMoney(AsciiString("local"),13000);CHECK(!local.m_apRewardWallet.openingApplied);
+    logic.loading=false;state.m_progressSeedId=AsciiString("other-seed");
+    actions.doSetMoney(AsciiString("local"),13000);CHECK(!local.m_apRewardWallet.openingApplied);
+    state.m_progressSeedId=AsciiString("seed");state.m_slotData.policy.id="different-policy";
+    actions.doSetMoney(AsciiString("local"),13000);CHECK(!local.m_apRewardWallet.openingApplied);
+    state.m_slotData.policy=state.m_moneyPolicy;
+    CHECK(state.m_freshMoneyOpeningPending); // Rejected observations cannot consume the real opening.
+    // A new mission uses its actual difficulty start; old bank/marker never leak.
+    campaigns.map="Maps/GC_TankGeneral/GC_TankGeneral.map";scripts.script="Give_Player $_EASY";
+    local.m_apRewardWallet=APRewardFunds::WalletState();state.armMissionStartOptions(false);
+    actions.doSetMoney(AsciiString("local"),16000);state.reconcileStartingMoney();CHECK(local.money.amount==17000);
+    scripts.script="Give_Player $_HARD";local.m_apRewardWallet=APRewardFunds::WalletState();state.armMissionStartOptions(false);
+    actions.doSetMoney(AsciiString("local"),10000);state.reconcileStartingMoney();CHECK(local.money.amount==11000);
+    // Custom openings use the same actual script and saved wallet paths. Item
+    // bonuses remain post-commit and disabled money families pay nothing.
+    for(int base:{1000,2500,5000,10000})for(bool rewards:{false,true}){
+        state.m_moneyPolicy={500,4000,"starting-money-v2:500:4000:"+std::to_string(base)+":"+(rewards?"1":"0"),base,rewards};
+        state.m_slotData.policy=state.m_moneyPolicy;
+        local.m_apRewardWallet=APRewardFunds::WalletState();state.armMissionStartOptions(false);
+        scripts.script="Give_Player $_NORM";state.m_persistenceDirty=true;
+        actions.doSetMoney(AsciiString("local"),13000);CHECK(local.money.amount==base);
+        state.reconcileStartingMoney();CHECK(local.money.amount==base);
+        state.m_persistenceDirty=false;state.reconcileStartingMoney();CHECK(local.money.amount==base+(rewards?1000:0));
+        local.money.withdraw(777);unsigned spent=local.money.amount;
+        state.reconcileStartingMoney();CHECK(local.money.amount==spent);
+        Xfer save{false};local.xferAPRewardWallet(&save);
+        local.m_apRewardWallet=APRewardFunds::WalletState();Xfer load{true,save.bytes};local.xferAPRewardWallet(&load);
+        state.armMissionStartOptions(true);state.reconcileStartingMoney();CHECK(local.money.amount==spent);
+        CHECK(state.adjustMissionStartMoneyForPlayer(&local,13000,true)==13000); // Not a fresh opening.
+        CHECK(state.adjustMissionStartMoneyForPlayer(&local,1234,false)==1234); // Gifts unaffected.
+        state.m_slotData.policy.id="wrong";state.reconcileStartingMoney();CHECK(local.money.amount==spent);
+        state.m_slotData.policy=state.m_moneyPolicy;
+    }
+    const char* keys[]={"tank","air_force","toxin","boss","laser","nuke","stealth","superweapon"};
+    const char* titles[]={"Give_Player $_NORM","Give Player $_MEDIUM","Give Money - MEDIUM","Setup supply money (N)",
+        "Setup Docks N","Give Player $_NORM","Player_Staring Cash - MEDIUM","Player_Staring Cash - MEDIUM"};
+    for(int i=0;i<8;++i){
+        campaigns.map=std::string("Maps/")+APMapNames::retailLeaf(keys[i])+".map";scripts.script=titles[i];
+        state.m_moneyPolicy={500,4000,"starting-money-v2:500:4000:5000:1",5000,true};state.m_slotData.policy=state.m_moneyPolicy;
+        local.m_apRewardWallet=APRewardFunds::WalletState();state.armMissionStartOptions(false);
+        state.m_persistenceBlocked=true;
+        CHECK(state.adjustMissionStartMoneyForPlayer(&local,13000,true)==13000 && state.m_freshMoneyOpeningPending);
+        state.m_persistenceBlocked=false;
+        CHECK(state.adjustMissionStartMoneyForPlayer(&enemy,13000,true)==13000);
+        CHECK(state.m_freshMoneyOpeningPending);
+        actions.doSetMoney(AsciiString("local"),13000);CHECK(local.money.amount==5000);
+        state.reconcileStartingMoney();CHECK(local.money.amount==6000);
+    }
+    std::cout<<"Actual arm/script/initialization/reconciliation paths passed fresh, failed-commit, replay, old-save and transition checks.\n";
+    return 0;
+}
+/* SCRIPT_CONTEXT_CHECKS */
+int main(){try{int result=openingChecks();return result?result:scriptContextChecks();}catch(...){std::cerr<<"Opening fixture exception\n";return 2;}}

@@ -50,6 +50,7 @@
 #include "GameClient/InGameUI.h"
 
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Module/BodyModule.h"
@@ -398,12 +399,11 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 	exitingSupplyTruckState();
 
 	// take the required money away from the player
+	Int paidCost = 0;
 	if( isRebuild == FALSE )
 	{
 		Money *money = owningPlayer->getMoney();
-
-		money->withdraw( what->calcCostToBuild( owningPlayer ) );
-
+		paidCost = money->withdraw( what->calcCostToBuild( owningPlayer ) );
 	}
 
 	//
@@ -427,6 +427,8 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 
 	// "callback" event for structure created (note that it's not yet "complete")
 	owningPlayer->onStructureCreated( getObject(), obj );
+	if (paidCost > 0 && TheArchipelagoState)
+		TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_BUILD_ORDER, getObject(), obj, what, 0, paidCost);
 
 	// set a construction percent for the new object to zero and a status for under construction
 	obj->setConstructionPercent( 0.0 );

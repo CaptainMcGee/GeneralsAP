@@ -50,6 +50,7 @@
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/BridgeBehavior.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/Module/BridgeTowerBehavior.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
@@ -530,7 +531,8 @@ StateReturnType DozerActionDoActionState::update()
 
 				// increase the construction percent of the goal object
 				Int framesToBuild = goalObject->getTemplate()->calcTimeToBuild( dozer->getControllingPlayer() );
-				Real percentProgressThisFrame = WWMath::Div_Safe(100.0f, (Real)framesToBuild, 1.0f);
+				const Bool advanceWork=!TheArchipelagoState||TheArchipelagoState->shouldAdvanceProduction(dozer->getControllingPlayer());
+				Real percentProgressThisFrame = advanceWork ? WWMath::Div_Safe(100.0f, (Real)framesToBuild, 1.0f) : 0.0f;
 				goalObject->setConstructionPercent( goalObject->getConstructionPercent() +
 																						percentProgressThisFrame );
 
@@ -540,7 +542,7 @@ StateReturnType DozerActionDoActionState::update()
 				// here and going straight for the change of the health
 				//
 				BodyModuleInterface *body = goalObject->getBodyModule();
-				body->internalChangeHealth( body->getMaxHealth() / INT_TO_REAL( framesToBuild ) );
+				if(advanceWork)body->internalChangeHealth( body->getMaxHealth() / INT_TO_REAL( framesToBuild ) );
 
 				//
 				// since we've just actually contributed a "piece" to this building, we'll say that
@@ -711,6 +713,8 @@ StateReturnType DozerActionDoActionState::update()
 					// figure out how much health we will restore this frame
 					Real health = body->getMaxHealth() * dozerAI->getRepairHealthPerSecond() /
 												LOGICFRAMES_PER_SECOND;
+					if(TheArchipelagoState)
+						health*=TheArchipelagoState->getBuildingRepairMultiplier(dozer,goalObject);
 
 					// try to give it a little bit-o-health
 					if ( ! goalObject->attemptHealingFromSoleBenefactor(health, dozer, 2) )//this frame and the next

@@ -691,7 +691,7 @@ public:
 	void initFromSides(SidesList *sides);
 
 	/// create a new TeamPrototype and if singleton, a team.
-	void initTeam(const AsciiString& name, const AsciiString& owner, Bool isSingleton, Dict *d);
+	void initTeam(const AsciiString& name, const AsciiString& owner, Bool isSingleton, Dict *d, Bool createSingleton = TRUE);
 
 	/// return the TeamPrototype with the given name. if none exists, return null.
 	TeamPrototype *findTeamPrototype(const AsciiString& name);

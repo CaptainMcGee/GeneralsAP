@@ -30,7 +30,12 @@
 
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
+#include "Common/GlobalData.h"
 #include "Common/ReplaySimulation.h"
+#include "GameLogic/ArchipelagoState.h"
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameLogic/APTestFixture.h"
+#endif
 
 
 /**
@@ -41,7 +46,11 @@ Int GameMain()
 	int exitcode = 0;
 	// initialize the game engine using factory function
 	TheFramePacer = new FramePacer();
-	TheFramePacer->enableFramesPerSecondLimit(TRUE);
+	TheFramePacer->enableFramesPerSecondLimit(TheGlobalData && TheGlobalData->m_headless ? FALSE : TRUE);
+	if (TheGlobalData && TheGlobalData->m_headless)
+	{
+		TheFramePacer->enableLogicTimeScale(FALSE);
+	}
 	TheGameEngine = CreateGameEngine();
 	TheGameEngine->init();
 
@@ -53,7 +62,20 @@ Int GameMain()
 	{
 		// run it
 		TheGameEngine->execute();
+		if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(1);
 	}
+
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	if (TheAPTestFixture != nullptr)
+	{
+		if (TheAPTestFixture->isActive())
+		{
+			exitcode = TheAPTestFixture->finalizeAndGetExitCode();
+		}
+		delete TheAPTestFixture;
+		TheAPTestFixture = nullptr;
+	}
+#endif
 
 	// since execute() returned, we are exiting the game
 	delete TheFramePacer;

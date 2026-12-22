@@ -50,8 +50,11 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Damage.h"
+#include "GameLogic/APCampSetup.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/ActiveBody.h"
@@ -360,16 +363,58 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 		return;
 
 	Object *damager = TheGameLogic->findObjectByID( damageInfo->in.m_sourceID );
-	if( damager )
+	if( damager && damageInfo->in.m_sourceTemplate == nullptr )
 	{
 		//Store the template so later if the attacking object dies, we use script conditions to look at the
 		//damager's template inside evaluateTeamAttackedByType or evaluateNameAttackedByType.
 		damageInfo->in.m_sourceTemplate = damager->getTemplate();
 	}
 
+	if ( damageInfo->in.m_damageType == DAMAGE_KILLPILOT
+		&& TheUnlockableCheckSpawner != nullptr
+		&& ( TheUnlockableCheckSpawner->isProtectionActionImmune(
+			obj,
+			"ACTION_PILOT_SNIPE",
+			damager,
+			&damageInfo->in.m_sourceWeaponName,
+			&damageInfo->in.m_sourceSpecialPowerName,
+			nullptr,
+			"KILL_PILOT" )
+			|| TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( obj ) ) )
+	{
+		damageInfo->out.m_noEffect = TRUE;
+		return;
+	}
+
+	// --- Spawned damage trace: bypass detection ---
+	// If damage reaches ActiveBody for a spawned unit without the Object-level trace flag,
+	// it means the hit bypassed Object::attemptDamage. Apply protection as safety net.
+	const Bool isSpawnedTarget = TheUnlockableCheckSpawner != nullptr
+		&& TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( obj );
+	const Bool bypassedObjectFilter = isSpawnedTarget
+		&& !obj->getArchipelagoDamageTraceActive()
+		&& damageInfo->in.m_amount > 0.0f;
+	Real hpBeforeTrace = m_currentHealth;
+
+	if ( bypassedObjectFilter )
+	{
+		// Safety net: apply protection for bypassed hits
+		if ( TheUnlockableCheckSpawner->applyProtectionToDamage( obj, damageInfo ) )
+		{
+			TheUnlockableCheckSpawner->recordBypassedSpawnedDamageTrace(
+				obj, damageInfo, 0.0f, m_currentHealth, m_currentHealth, getMaxHealth() );
+			damageInfo->out.m_noEffect = TRUE;
+			return;
+		}
+	}
+
 	Bool alreadyHandled = FALSE;
 	Bool allowModifier = TRUE;
 	Real amount = m_curArmor.adjustDamage(damageInfo->in.m_damageType, damageInfo->in.m_amount);
+	if (TheUnlockableCheckSpawner)
+		amount = TheUnlockableCheckSpawner->applyCampDamageTypeScalar(damageInfo, amount);
+	if (TheAPCampSetup)
+		amount = TheAPCampSetup->applyCampVsDefenseDamageScalar(damageInfo, obj, amount);
 
 	switch( damageInfo->in.m_damageType )
 	{
@@ -415,6 +460,10 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 							Object* rider = *(contain->getContainedItemsList()->begin());
 							ai->aiEvacuateInstantly(TRUE, CMD_FROM_AI);
 
+							// Credit the bike check itself before scuttling when pilot-sniped while stationary (HIGH-04).
+							if (damager && obj->getArchipelagoCheckId().isNotEmpty())
+								damager->scoreTheKill(obj);
+
 							//Kill the rider.
 							if (damager)
 								damager->scoreTheKill(rider);
@@ -427,6 +476,25 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 					// Make it unmanned, so units can easily check the ability to "take control of it"
 					obj->setDisabled( DISABLED_UNMANNED );
 					TheGameLogic->deselectObject(obj, PLAYERMASK_ALL, TRUE);
+
+					// Credit vehicle check neutralized by local-player pilot snipe before team becomes Neutral (HIGH-04).
+					if (TheArchipelagoState && ThePlayerList && obj->getArchipelagoCheckId().isNotEmpty())
+					{
+						Player *localPlayer = ThePlayerList->getLocalPlayer();
+						const Bool localSnipe = localPlayer != nullptr && (
+							(damager && damager->getControllingPlayer() == localPlayer)
+							|| BitIsSet(damageInfo->in.m_sourcePlayerMask, localPlayer->getPlayerMask()));
+						if (localSnipe)
+						{
+							const Bool isSpawned = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(obj);
+							const Bool isNewCheck = TheArchipelagoState->grantCheckForKill(
+								obj->getArchipelagoCheckId(), obj->getTemplate()->getName(), isSpawned);
+							if (isSpawned && isNewCheck)
+								TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, damager, obj);
+							if (TheUnlockableCheckSpawner)
+								TheUnlockableCheckSpawner->onArchipelagoCheckKilled(obj, isNewCheck);
+						}
+					}
 
           if ( obj->getAI() )
             obj->getAI()->aiIdle( CMD_FROM_AI );
@@ -497,7 +565,10 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 	if( IsSubdualDamage(damageInfo->in.m_damageType) )
 	{
 		if( !canBeSubdued() )
+		{
+			damageInfo->out.m_noEffect = TRUE;
 			return;
+		}
 
 		// TheSuperHackers @bugfix Stubbjax 20/09/2025 The isSubdued() function now directly checks status instead
 		// of health to prevent indefinite subdue status when internally shifting health across the threshold.
@@ -567,6 +638,30 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 		// record the actual damage done from this, and when it happened
 		damageInfo->out.m_actualDamageDealt = amount;
 		damageInfo->out.m_actualDamageClipped = m_prevHealth - m_currentHealth;
+		if (damageInfo->out.m_actualDamageClipped > 0 && TheArchipelagoState)
+			TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_DAMAGE, obj, damager, NULL, 0,
+				damageInfo->out.m_actualDamageClipped);
+		if (damageInfo->out.m_actualDamageClipped > 0 && TheUnlockableCheckSpawner && ThePlayerList)
+		{
+			Player *localPlayer = ThePlayerList->getLocalPlayer();
+			if (localPlayer != nullptr && BitIsSet(damageInfo->in.m_sourcePlayerMask, localPlayer->getPlayerMask()))
+				TheUnlockableCheckSpawner->recordLocalPlayerDamageOnSpawnedUnit(obj);
+		}
+
+		// --- Spawned damage trace: finalize ---
+		if ( isSpawnedTarget && TheUnlockableCheckSpawner != nullptr )
+		{
+			if ( bypassedObjectFilter )
+			{
+				TheUnlockableCheckSpawner->recordBypassedSpawnedDamageTrace(
+					obj, damageInfo, amount, hpBeforeTrace, m_currentHealth, getMaxHealth() );
+			}
+			else if ( TheUnlockableCheckSpawner->isPendingTraceActive() )
+			{
+				TheUnlockableCheckSpawner->finalizeSpawnedDamageTrace(
+					amount, hpBeforeTrace, m_currentHealth, getMaxHealth() );
+			}
+		}
 
 		// then copy the whole DamageInfo struct for easy lookup
 		// (object pointer loses scope as soon as atteptdamage's caller ends)
@@ -1278,6 +1373,16 @@ void ActiveBody::internalAddSubdualDamage( Real delta )
 //-------------------------------------------------------------------------------------------------
 Bool ActiveBody::canBeSubdued() const
 {
+	// Camp units (roots, children, drones, aircraft, passengers) are immune to subdual
+	// disables (Microwave Tank, ECM Tank). Preserve missile deflection on projectiles.
+	if ( getObject() != nullptr
+		&& !getObject()->isKindOf( KINDOF_PROJECTILE )
+		&& TheUnlockableCheckSpawner != nullptr
+		&& TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( getObject() ) )
+	{
+		return FALSE;
+	}
+
 	// Any body with subdue listings can be subdued.
 	return getActiveBodyModuleData()->m_subdualDamageCap > 0;
 }

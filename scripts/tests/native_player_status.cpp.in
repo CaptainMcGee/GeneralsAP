@@ -1,0 +1,190 @@
+// Actual status parser and extracted UI projection; engine storage is read-only stubbed.
+#include "GameLogic/APBridgeStatus.h"
+#include <cstdarg>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#include <ctime>
+#include <stdexcept>
+
+std::string s_privateInstance;
+namespace APPrivateBridge {
+    struct Worker {
+        enum Phase { Idle, Starting, Ready, Stopping, Exited, Failed };
+        Phase phase() const { return Idle; }
+    };
+}
+static APPrivateBridge::Worker s_privateWorker;
+
+typedef int Bool;
+typedef int Int;
+const Bool TRUE = 1, FALSE = 0;
+struct AsciiString
+{
+    std::string value;
+    AsciiString() {}
+    AsciiString(const char* text) : value(text) {}
+    const char* str() const { return value.c_str(); }
+    bool isEmpty() const { return value.empty(); }
+    void concat(const AsciiString& other) { value += other.value; }
+    void concat(const char* other) { value += other; }
+    bool operator==(const AsciiString& other) const { return value == other.value; }
+    bool operator!=(const AsciiString& other) const { return value != other.value; }
+};
+struct ArchipelagoSlotUnit { AsciiString runtimeKey, displayName, defenderTemplate; int apLocationId; };
+struct ArchipelagoSlotCluster { AsciiString tier; std::vector<ArchipelagoSlotUnit> units; };
+struct ArchipelagoSlotMap
+{
+    AsciiString mapKey, missionRuntimeKey;
+    int missionApLocationId;
+    std::vector<ArchipelagoSlotCluster> clusters;
+};
+struct ArchipelagoSlotData
+{
+    AsciiString seed, slot, nonce, source, combat;
+    std::map<std::string, ArchipelagoSlotMap> maps;
+    const ArchipelagoSlotMap* findMapByKey(const char* key) const
+    { auto it = maps.find(key); return it == maps.end() ? NULL : &it->second; }
+    const AsciiString& getSeedId() const { return seed; }
+    const AsciiString& getSlotName() const { return slot; }
+    const AsciiString& getSessionNonce() const { return nonce; }
+    const AsciiString& getSourceHash() const { return source; }
+    const AsciiString& getCombatProfileHash() const { return combat; }
+};
+struct NativeStore
+{
+    const ArchipelagoSlotData* data;
+    std::set<std::string> completed;
+    const ArchipelagoSlotData* getMissionSelectionSlotData() const { return data; }
+    bool isCheckComplete(const AsciiString& key) const { return completed.count(key.str()) != 0; }
+};
+struct APCheckFixture
+{
+    AsciiString id, label, source, templateName;
+    Bool checked, acknowledged;
+    APCheckFixture() : checked(FALSE), acknowledged(FALSE) {}
+};
+struct APFixtureData
+{
+    struct { AsciiString slot; } connection;
+    Bool loaded;
+    std::vector<APCheckFixture> checks;
+    APFixtureData() : loaded(FALSE) {}
+};
+static NativeStore* TheArchipelagoState;
+static APFixtureData s_playerData;
+static APBridgeStatus::Snapshot s_bridgeStatus;
+static std::string s_playerIdentity, statusBytes;
+static time_t s_playerRefreshTime = 0;
+static time_t fakeTime(time_t*) { return 1000; }
+static std::string readBridgeStatus() { return statusBytes; }
+#define time fakeTime
+/* ACTUAL_PROJECTION */
+#undef time
+
+static int assertions = 0;
+static void check(bool value, const char* why) { ++assertions; if (!value) throw std::runtime_error(why); }
+static std::string read(const std::string& file)
+{
+    std::ifstream input(file.c_str(), std::ios::binary);
+    if (!input) throw std::runtime_error("Missing isolated fixture");
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+static ArchipelagoJson::JsonValue json(const std::string& bytes)
+{
+    ArchipelagoJson::JsonValue value; std::string error;
+    if (!ArchipelagoJson::JsonParser(bytes).parse(value, error)) throw std::runtime_error(error);
+    return value;
+}
+static std::string text(const ArchipelagoJson::JsonValue& root, const char* key)
+{
+    const auto* value = root.get(key);
+    return value ? value->stringValue : "";
+}
+int main(int argc, char** argv)
+{
+    try
+    {
+        check(argc == 3, "Only explicit fixture inputs are accepted");
+        const std::string dir = argv[2];
+        auto identityJson = json(read(dir+"/identity.json"));
+        APBridgeStatus::Identity identity;
+        identity.seed = text(identityJson, "seedId"); identity.slot = text(identityJson, "slotName");
+        identity.nonce = text(identityJson, "sessionNonce"); identity.sourceHash = text(identityJson, "sourceHash");
+        identity.combatHash = text(identityJson, "combatProfileHash");
+        for (const auto& id : identityJson.get("selectedLocations")->arrayValue)
+            identity.selectedLocations.insert(static_cast<int>(id.numberValue));
+        const char* names[] = { "connected", "syncing", "connecting", "reconnecting", "error", "disconnected" };
+        for (const char* name : names)
+            check(APBridgeStatus::parse(read(dir+"/"+name+".json"), identity, 1000).state == name, "Lifecycle state projection");
+        check(APBridgeStatus::parse(read(dir+"/connected.json"), identity, 1030).state == "connected", "Heartbeat boundary");
+        check(APBridgeStatus::parse(read(dir+"/connected.json"), identity, 1031).state == "disconnected", "Expired heartbeat");
+        check(APBridgeStatus::parse(read(dir+"/connected.json"), identity, 999).state != "connected", "Future timestamp");
+        for (const char* name : { "expired", "wrong-seed", "wrong-nonce", "fake-online", "invalid-ack" })
+        {
+            const auto result = APBridgeStatus::parse(read(dir+"/"+name+".json"), identity, 1000);
+            check(result.state != "connected" && result.acknowledged.empty(), "Untrusted state cannot be online or confirm progress");
+        }
+        check(APBridgeStatus::parse("", identity, 1000).state == "disconnected", "Absent bridge");
+        check(APBridgeStatus::parse("{", identity, 1000).state == "error", "Interrupted status write");
+        check(APBridgeStatus::parse(std::string(APBridgeStatus::MAX_BYTES+1, 'x'), identity, 1000).state == "error", "Bounded input");
+        check(APBridgeStatus::parse(read(dir+"/optimistic.json"), identity, 1000).acknowledged.size() == 2, "Submission not acknowledgment");
+        check(APBridgeStatus::parse(read(dir+"/connected.json"), APBridgeStatus::Identity(), 1000).state != "connected", "No current game session");
+
+        auto seed = json(read(argv[1]));
+        ArchipelagoSlotData data;
+        data.seed = identity.seed.c_str(); data.slot = identity.slot.c_str(); data.nonce = identity.nonce.c_str();
+        data.source = identity.sourceHash.c_str(); data.combat = identity.combatHash.c_str();
+        size_t selectedCount = 0;
+        for (const auto& pair : seed.get("maps")->objectValue)
+        {
+            ArchipelagoSlotMap map;
+            map.mapKey = pair.first.c_str();
+            const auto& raw = pair.second;
+            map.missionRuntimeKey = text(*raw.get("missionVictory"), "runtimeKey").c_str();
+            map.missionApLocationId = static_cast<int>(raw.get("missionVictory")->get("apLocationId")->numberValue);
+            ++selectedCount;
+            for (const auto& clusterJson : raw.get("clusters")->arrayValue)
+            {
+                ArchipelagoSlotCluster cluster; cluster.tier = text(clusterJson, "tier").c_str();
+                for (const auto& unitJson : clusterJson.get("units")->arrayValue)
+                {
+                    ArchipelagoSlotUnit unit;
+                    unit.runtimeKey = text(unitJson, "runtimeKey").c_str();
+                    unit.displayName = text(unitJson, "displayName").c_str();
+                    unit.defenderTemplate = text(unitJson, "defenderTemplate").c_str();
+                    unit.apLocationId = static_cast<int>(unitJson.get("apLocationId")->numberValue);
+                    cluster.units.push_back(unit); ++selectedCount;
+                }
+                map.clusters.push_back(cluster);
+            }
+            data.maps[pair.first] = map;
+        }
+        NativeStore store; store.data = &data; TheArchipelagoState = &store;
+        statusBytes = read(dir+"/connected.json");
+        check(refreshPlayerData(TRUE), "First native projection");
+        check(s_playerData.loaded && s_playerData.checks.size() == selectedCount, "Only selected native roots and mission checks");
+        int confirmed = 0;
+        for (const auto& row : s_playerData.checks) confirmed += row.acknowledged ? 1 : 0;
+        check(confirmed == 2 && store.completed.empty(), "Server confirmation is visible without mutating native progress");
+        check(!refreshPlayerData(TRUE), "No pointless row rebuild when unchanged");
+        statusBytes.clear();
+        store.completed.insert(data.maps.begin()->second.missionRuntimeKey.str());
+        check(refreshPlayerData(TRUE), "Saved native completion while disconnected");
+        int saved = 0;
+        for (const auto& row : s_playerData.checks)
+        { saved += row.checked ? 1 : 0; check(!row.acknowledged, "Saved is not server confirmed"); }
+        check(saved == 1 && store.completed.size() == 1, "No fabricated progress");
+        store.data = NULL;
+        refreshPlayerData(TRUE);
+        check(!s_playerData.loaded && s_playerData.checks.empty(), "Unload clears unrelated session rows");
+        std::cout << "PASS " << assertions << " native status/projection assertions\n";
+        return 0;
+    }
+    catch (const std::exception& error) { std::cerr << error.what() << "\n"; return 1; }
+}

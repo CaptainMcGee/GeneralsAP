@@ -190,8 +190,8 @@ public:
 	void setBuilder( const Object *obj );
 
 	void enterGroup( AIGroup *group );							///< become a member of the AIGroup
-	void leaveGroup();												///< leave our current AIGroup
-	AIGroup *getGroup();
+	void leaveGroup( void );												///< leave our current AIGroup
+	AIGroup *getGroup(void);
 
 	// physical properties
 	Bool isMobile() const;																	///< returns true if object is currently able to move
@@ -209,7 +209,7 @@ public:
 	// cannot set velocity, since this is calculated from position every frame
 	Bool isDestroyed() const { return m_status.test( OBJECT_STATUS_DESTROYED ); }		///< Returns TRUE if object has been destroyed
 	Bool isAirborneTarget() const { return m_status.test( OBJECT_STATUS_AIRBORNE_TARGET ); }	///< Our locomotor will control marking us as a valid target for anti air weapons or not
-	Bool isUsingAirborneLocomotor() const;										///< returns true if the current locomotor is an airborne one
+	Bool isUsingAirborneLocomotor( void ) const;										///< returns true if the current locomotor is an airborne one
 
 	/// central place for us to put any additional capture logic
 	void onCapture( Player *oldOwner, Player *newOwner );
@@ -221,7 +221,7 @@ public:
 	void attemptDamage( DamageInfo *damageInfo );			///< damage object as specified by the info
 	void attemptHealing(Real amount, const Object* source);		///< heal object as specified by the info
 	Bool attemptHealingFromSoleBenefactor ( Real amount, const Object* source, UnsignedInt duration );///< for the non-stacking healers like ambulance and propaganda
-	ObjectID getSoleHealingBenefactor() const;
+	ObjectID getSoleHealingBenefactor( void ) const;
 
 	Real estimateDamage( DamageInfoInput& damageInfo ) const;
 	void kill( DamageType damageType = DAMAGE_UNRESISTABLE, DeathType deathType = DEATH_NORMAL );	///< kill the object with an optional type of damage and death.
@@ -239,6 +239,21 @@ public:
 
 	inline const AsciiString& getName() const { return m_name; }
 	inline void setName( const AsciiString& newName ) { m_name = newName; }
+
+	/// Archipelago/unlockable check ID - shown in tooltip when unit is selected. Used for kill-based unlock checks.
+	inline const AsciiString& getArchipelagoCheckId() const { return m_archipelagoCheckId; }
+	inline void setArchipelagoCheckId( const AsciiString& id ) { m_archipelagoCheckId = id; }
+	const AsciiString& getAPCampRoot() const { return m_apCampRoot; }
+	Int getAPCampOwner() const { return m_apCampOwner; }
+	Bool isAPCampSetupApplied() const { return m_apCampSetupApplied; }
+	void markAPCampSetupApplied() { m_apCampSetupApplied = TRUE; }
+	void setAPCampRoot(const AsciiString& key, Int owner) { m_apCampRoot = key; m_apCampOwner = owner; }
+	void clearAPCampRoot() { m_apCampRoot.clear(); m_apCampOwner = -1; m_apCampSetupApplied = FALSE; }
+	AsciiString getArchipelagoSpecialPowerContext() const;
+	void setArchipelagoSpecialPowerContext( const AsciiString& name, UnsignedInt durationFrames = 300u );
+	void clearArchipelagoSpecialPowerContext();
+	inline Bool getArchipelagoDamageTraceActive() const { return m_archipelagoDamageTraceActive; }
+	inline void setArchipelagoDamageTraceActive( Bool v ) { m_archipelagoDamageTraceActive = v; }
 
 	inline Team* getTeam() { return m_team; }
 	inline const Team *getTeam() const { return m_team; }
@@ -263,7 +278,7 @@ public:
 	Bool isLocallyViewed() const;
 	Bool isNeutralControlled() const;
 
-	Bool getIsUndetectedDefector() const { return BitIsSet(m_privateStatus, UNDETECTED_DEFECTOR); }
+	Bool getIsUndetectedDefector(void) const { return BitIsSet(m_privateStatus, UNDETECTED_DEFECTOR); }
 	void friend_setUndetectedDefector(Bool status);
 
 	inline Bool isOffMap() const { return BitIsSet(m_privateStatus, OFF_MAP); }
@@ -315,13 +330,13 @@ public:
 	// Find us our production update interface if we have one.  This method exists simply
 	// because we do this in a lot of places in the code and I want a convenient way to get this (CBD)
 	//
-	ProductionUpdateInterface* getProductionUpdateInterface();
+	ProductionUpdateInterface* getProductionUpdateInterface( void );
 
 	//
 	// Find us our dock update interface if we have one.  Again, this method exists simple
 	// because we want to do this in a lot of places throughout the code
 	//
-	DockUpdateInterface *getDockUpdateInterface();
+	DockUpdateInterface *getDockUpdateInterface( void );
 
 	// Ditto for special powers -- Kris
 	SpecialPowerModuleInterface* findSpecialPowerModuleInterface( SpecialPowerType type ) const;
@@ -340,6 +355,9 @@ public:
 	inline void clearStatus( ObjectStatusMaskType objectStatus ) { setStatus( objectStatus, false ); }
 	void updateUpgradeModules();	///< We need to go through our Upgrade Modules and see which should be activated
 	const UpgradeMaskType& getObjectCompletedUpgradeMask() const { return m_objectUpgradesCompleted; } ///< Upgrades I complete locally
+	Int getAPFreeAddonOwner() const { return m_apFreeAddonOwner; }
+	Int getAPFreeAddonChoice() const { return m_apFreeAddonChoice; }
+	void setAPFreeAddonChoice(Int owner, Int choice) { m_apFreeAddonOwner = owner; m_apFreeAddonChoice = choice; }
 
 	//This function sucks.
 	//It was added for objects that can disguise as other objects and contain upgraded subobject overrides.
@@ -365,7 +383,7 @@ public:
 
 	// User specified formation.
 	void setFormationID(enum FormationID id) {m_formationID = id;}
-	enum FormationID getFormationID() const {return m_formationID;}
+	enum FormationID getFormationID(void) const {return m_formationID;}
 	void setFormationOffset(const Coord2D& offset) {m_formationOffset = offset;}
 	void getFormationOffset(Coord2D* offset) const {*offset = m_formationOffset;}
 
@@ -432,8 +450,8 @@ public:
 	void setVisionSpied(Bool setting, Int byWhom);///< Change who is looking through our eyes
 
 	// Both of these calls are intended to only be used by TerrainLogic, specifically setActiveBoundary()
-	void friend_prepareForMapBoundaryAdjust();
-	void friend_notifyOfNewMapBoundary();
+	void friend_prepareForMapBoundaryAdjust(void);
+	void friend_notifyOfNewMapBoundary(void);
 
 	// data for the radar
 	void friend_setRadarData( RadarObject *rd ) { m_radarData = rd; }
@@ -568,6 +586,9 @@ public:
 	Bool testWeaponBonusCondition(WeaponBonusConditionType wst) const { return (m_weaponBonusCondition & (1 << wst)) != 0; }
 	inline WeaponBonusConditionFlags getWeaponBonusCondition() const { return m_weaponBonusCondition; }
 
+	void setWeaponRangeMultiplier(Real mult) { m_weaponRangeMultiplier = mult; }
+	Real getWeaponRangeMultiplier() const { return m_weaponRangeMultiplier; }
+
 	Bool getSingleLogicalBonePosition(const char* boneName, Coord3D* position, Matrix3D* transform) const;
 	Bool getSingleLogicalBonePositionOnTurret(WhichTurretType whichTurret, const char* boneName, Coord3D* position, Matrix3D* transform) const;
 	Int getMultiLogicalBonePosition(const char* boneNamePrefix, Int maxBones, Coord3D* positions, Matrix3D* transforms, Bool convertToWorld = TRUE ) const;
@@ -614,20 +635,20 @@ public:
 	virtual void reactToTurretChange( WhichTurretType turret, Real oldRotation, Real oldPitch );
 
 	// Convenience function for checking certain kindof bits
-	Bool isStructure() const;
+	Bool isStructure(void) const;
 
 	// Convenience function for checking certain kindof bits
-	Bool isFactionStructure() const;
+	Bool isFactionStructure(void) const;
 
 	// Convenience function for checking certain kindof bits
-	Bool isNonFactionStructure() const;
+	Bool isNonFactionStructure(void) const;
 
-	Bool isHero() const;
+	Bool isHero(void) const;
 
 	Bool getReceivingDifficultyBonus() const { return m_isReceivingDifficultyBonus; }
 	void setReceivingDifficultyBonus(Bool receive);
 
-	inline UnsignedInt getSafeOcclusionFrame() { return m_safeOcclusionFrame; }	//< this is an object specific frame at which it's safe to enable building occlusion.
+	inline UnsignedInt getSafeOcclusionFrame(void) { return m_safeOcclusionFrame; }	//< this is an object specific frame at which it's safe to enable building occlusion.
 	inline void	setSafeOcclusionFrame(UnsignedInt frame) { m_safeOcclusionFrame = frame;}
 
 	// All of our cheating for radars and power go here.
@@ -666,8 +687,8 @@ protected:
 
 	virtual Real calculateHeightAboveTerrain() const override;		// Calculates the actual height above terrain.  Doesn't use cache.
 
-	void updateTriggerAreaFlags();
-	void setTriggerAreaFlagsForChangeInPosition();
+	void updateTriggerAreaFlags(void);
+	void setTriggerAreaFlagsForChangeInPosition(void);
 
 	/// Look and unlook are protected.  They should be called from Object::reasonToLook.  Like Capture, or death.
 	void look();
@@ -705,6 +726,13 @@ private:
 	ObjectID			m_builderID;								///< object that is building or has built us (dozers or workers are builders)
 	Drawable*			m_drawable;									///< drawable (if any) for this object
 	AsciiString		m_name;										///< internal name
+	AsciiString		m_archipelagoCheckId;				///< check ID for unlockable kills; shown in tooltip when selected
+	AsciiString m_apCampRoot; ///< Saved lineage; children never receive a kill-check ID.
+	Int m_apCampOwner;
+	Bool m_apCampSetupApplied;
+	AsciiString   m_archipelagoSpecialPowerContext; ///< transient special-power context for Archipelago damage matching
+	UnsignedInt   m_archipelagoSpecialPowerContextExpireFrame; ///< frame when the transient context expires
+	Bool          m_archipelagoDamageTraceActive; ///< set TRUE during Object::attemptDamage for spawned-unit bypass detection
 
 	Object *			m_next;
 	Object *			m_prev;
@@ -729,6 +757,7 @@ private:
 	SightingInfo	*m_partitionLastValue;	///< Where and for whom I last dealt with value, so I can undo its effects when I stop
 
 	Real					m_visionRange;										///< looking range
+	Real					m_weaponRangeMultiplier;					///< Runtime weapon range multiplier (default 1.0). Applied in Weapon::getAttackRange.
 	Real					m_shroudClearingRange;						///< looking range for shroud ONLY
 	Real					m_shroudRange;										///< like looking range, this is how far I shroud others' looks
 
@@ -820,6 +849,10 @@ private:
 	Byte													m_numTriggerAreasActive;
 	Bool													m_singleUseCommandUsed;
 	Bool													m_isReceivingDifficultyBonus;
+
+	// Kept at the end so existing object field offsets are unchanged.
+	Int m_apFreeAddonOwner;
+	Int m_apFreeAddonChoice;
 
 };
 

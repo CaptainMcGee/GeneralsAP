@@ -43,6 +43,11 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/LanguageFilter.h"
 #include "GameLogic/GameLogic.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/UnlockRegistry.h"
+#include "GameClient/CommandXlat.h"
+#endif
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/NetworkInterface.h"
 
@@ -182,6 +187,23 @@ Bool handleInGameSlashCommands(UnicodeString uText)
 		return TRUE; // was a slash command
 	}
 
+#if defined(RTS_ZEROHOUR) && (defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE))
+	if (tryHandleArchipelagoSlashCommand(token))
+	{
+		return TRUE;
+	}
+	if (token == "ap_save_path")
+	{
+		if (TheArchipelagoState && TheInGameUI)
+		{
+			UnicodeString msg;
+			msg.format(L"[ARCHIPELAGO] Save: %hs", TheArchipelagoState->getSaveFilePath().str());
+			TheInGameUI->messageNoFormat(msg);
+		}
+		return TRUE;
+	}
+#endif
+
 	return FALSE; // not a slash command
 }
 
@@ -216,34 +238,42 @@ void ToggleInGameChat( Bool immediate )
 				msg.trim();
 				if (!msg.isEmpty() && !handleInGameSlashCommands(msg))
 				{
-					const Player *localPlayer = ThePlayerList->getLocalPlayer();
-					Int playerMask = 0;
-
-					for (Int i=0; i<MAX_SLOTS; ++i)
+					if (TheNetwork && TheGameLogic->isInMultiplayerGame())
 					{
-						const Player *player = ThePlayerList->getPlayerFromSlotIndex(i);
-						if (player && localPlayer)
+						const Player *localPlayer = ThePlayerList->getLocalPlayer();
+						Int playerMask = 0;
+
+						for (Int i=0; i<MAX_SLOTS; ++i)
 						{
-							switch (inGameChatType)
+							const Player *player = ThePlayerList->getPlayerFromSlotIndex(i);
+							if (player && localPlayer)
 							{
-							case INGAME_CHAT_EVERYONE:
-								if (!TheGameInfo->getConstSlot(i)->isMuted())
-									playerMask |= (1<<i);
-								break;
-							case INGAME_CHAT_ALLIES:
-								if ( (player->getRelationship(localPlayer->getDefaultTeam()) == ALLIES &&
-									localPlayer->getRelationship(player->getDefaultTeam()) == ALLIES) || player==localPlayer )
-									playerMask |= (1<<i);
-								break;
-							case INGAME_CHAT_PLAYERS:
-								if ( player == localPlayer )
-									playerMask |= (1<<i);
-								break;
+								switch (inGameChatType)
+								{
+								case INGAME_CHAT_EVERYONE:
+									if (!TheGameInfo->getConstSlot(i)->isMuted())
+										playerMask |= (1<<i);
+									break;
+								case INGAME_CHAT_ALLIES:
+									if ( (player->getRelationship(localPlayer->getDefaultTeam()) == ALLIES &&
+										localPlayer->getRelationship(player->getDefaultTeam()) == ALLIES) || player==localPlayer )
+										playerMask |= (1<<i);
+									break;
+								case INGAME_CHAT_PLAYERS:
+									if ( player == localPlayer )
+										playerMask |= (1<<i);
+									break;
+								}
 							}
 						}
+						TheLanguageFilter->filterLine(msg);
+						TheNetwork->sendChat(msg, playerMask);
 					}
-					TheLanguageFilter->filterLine(msg);
-					TheNetwork->sendChat(msg, playerMask);
+					else if (TheInGameUI)
+					{
+						// Single-player: display chat locally in the message log.
+						TheInGameUI->message(L"%ls", msg.str());
+					}
 				}
 				GadgetTextEntrySetText( chatTextEntry, UnicodeString::TheEmptyString );
 				HideInGameChat( immediate );

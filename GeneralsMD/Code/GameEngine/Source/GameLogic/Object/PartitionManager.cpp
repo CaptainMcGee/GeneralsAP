@@ -76,6 +76,7 @@
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/Squad.h"
 #include "GameLogic/GhostObject.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 
 #include "GameClient/Line2D.h"
 #include "GameClient/ControlBar.h"
@@ -344,8 +345,6 @@ static Bool distCalcProc_CenterAndCenter_2D(const Coord3D *posA, const Object *o
 static Bool distCalcProc_BoundaryAndBoundary_2D(const Coord3D *posA, const Object *objA, const Coord3D *posB, const Object *objB, Real& abDistSqr, Coord3D& abVec, Real maxDistSqr);
 static Bool distCalcProc_CenterAndCenter_3D(const Coord3D *posA, const Object *objA, const Coord3D *posB, const Object *objB, Real& abDistSqr, Coord3D& abVec, Real maxDistSqr);
 static Bool distCalcProc_BoundaryAndBoundary_3D(const Coord3D *posA, const Object *objA, const Coord3D *posB, const Object *objB, Real& abDistSqr, Coord3D& abVec, Real maxDistSqr);
-
-static Bool doesCircleOverlapCell(Real centerX, Real centerY, Real radius, Real cellX, Real cellY, Real cellSize);
 
 //-----------------------------------------------------------------------------
 inline void projectCoord3D(Coord3D *coord, const Coord3D *unitDir, Real dist)
@@ -1504,7 +1503,7 @@ void PartitionCell::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Load post process */
 // ------------------------------------------------------------------------------------------------
-void PartitionCell::loadPostProcess()
+void PartitionCell::loadPostProcess( void )
 {
 
 }
@@ -1865,43 +1864,6 @@ void PartitionData::doCircleFill(
 	}
 }
 
-static Bool doesCircleOverlapCell(Real centerX, Real centerY, Real radius, Real cellX, Real cellY, Real cellSize)
-{
-	Real closestX = std::max(cellX, std::min(centerX, cellX + cellSize));
-	Real closestY = std::max(cellY, std::min(centerY, cellY + cellSize));
-	Real distX = centerX - closestX;
-	Real distY = centerY - closestY;
-
-	return (sqr(distX) + sqr(distY)) < sqr(radius);
-}
-
-void PartitionData::doCircleFillPrecise(Real centerX, Real centerY, Real radius)
-{
-	Int minCellX, minCellY, maxCellX, maxCellY;
-	ThePartitionManager->worldToCell(centerX - radius, centerY - radius, &minCellX, &minCellY);
-	ThePartitionManager->worldToCell(centerX + radius, centerY + radius, &maxCellX, &maxCellY);
-
-	Real cellSize = ThePartitionManager->getCellSize();
-
-	for (Int x = minCellX; x <= maxCellX; ++x)
-	{
-		for (Int y = minCellY; y <= maxCellY; ++y)
-		{
-			Real cellWorldX = x * cellSize;
-			Real cellWorldY = y * cellSize;
-
-			if (doesCircleOverlapCell(centerX, centerY, radius, cellWorldX, cellWorldY, cellSize))
-			{
-				PartitionCell* cell = ThePartitionManager->getCellAt(x, y);
-				if (cell)
-				{
-					addSubPixToCoverage(cell);
-				}
-			}
-		}
-	}
-}
-
 // -----------------------------------------------------------------------------
 void PartitionData::doSmallFill(
 	Real centerX,
@@ -1914,7 +1876,12 @@ void PartitionData::doSmallFill(
 	Real halfCellSize = ThePartitionManager->getCellSize() * 0.5f;
 	if (radius > halfCellSize)
 	{
-		DEBUG_CRASH(("object is too large to use a 'small' geometry, truncating size to cellsize"));
+		static Bool s_warnedLargeSmallGeometry = FALSE;
+		if (!s_warnedLargeSmallGeometry)
+		{
+			DEBUG_LOG(("object is too large to use a 'small' geometry, truncating size to cellsize"));
+			s_warnedLargeSmallGeometry = TRUE;
+		}
 		radius = halfCellSize;
 	}
 
@@ -2103,13 +2070,7 @@ void PartitionData::updateCellsTouched()
 			case GEOMETRY_SPHERE:
 			case GEOMETRY_CYLINDER:
 			{
-#if RETAIL_COMPATIBLE_CRC || RETAIL_COMPATIBLE_CIRCLE_FILL_ALGORITHM
 				doCircleFill(pos.x, pos.y, majorRadius);
-#else
-				// TheSuperHackers @bugfix Stubbjax 29/01/2026 Use precise circle fill to improve
-				// collision accuracy, most notably for objects with geometry radii >= 20 and < 40.
-				doCircleFillPrecise(pos.x, pos.y, majorRadius);
-#endif
 				break;
 			}
 
@@ -2365,7 +2326,7 @@ void PartitionData::attachToGhostObject(GhostObject* object)
 }
 
 //-----------------------------------------------------------------------------
-void PartitionData::detachFromGhostObject()
+void PartitionData::detachFromGhostObject(void)
 {
 	// this is a little hokey... if we are in the midst of processing the contact
 	// list, we have to ensure that any potential collisions get removed from that
@@ -2545,6 +2506,23 @@ void PartitionContactList::processContactList()
 		if( obj->getStatusBits().test( OBJECT_STATUS_NO_COLLISIONS ) ||
 				other->getStatusBits().test( OBJECT_STATUS_NO_COLLISIONS ) )
 			continue;
+
+		// Spawned cluster units: skip collision with other spawned units and
+		// enemy general units, but collide normally with player units.
+		if (TheUnlockableCheckSpawner != NULL)
+		{
+			Bool objIsSpawned = TheUnlockableCheckSpawner->isSpawnedUnit(obj);
+			Bool otherIsSpawned = TheUnlockableCheckSpawner->isSpawnedUnit(other);
+			if (objIsSpawned || otherIsSpawned)
+			{
+				if (objIsSpawned && otherIsSpawned)
+					continue;
+				const Object* nonSpawned = objIsSpawned ? other : obj;
+				Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+				if (localPlayer == NULL || nonSpawned->getControllingPlayer() != localPlayer)
+					continue;
+			}
+		}
 
 		DEBUG_ASSERTCRASH(!(obj->isKindOf(KINDOF_IMMOBILE) && other->isKindOf(KINDOF_IMMOBILE)),
 			("we should never have collisions between two immobile things reported"));
@@ -4767,7 +4745,7 @@ void PartitionManager::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Load post process */
 // ------------------------------------------------------------------------------------------------
-void PartitionManager::loadPostProcess()
+void PartitionManager::loadPostProcess( void )
 {
 
 }

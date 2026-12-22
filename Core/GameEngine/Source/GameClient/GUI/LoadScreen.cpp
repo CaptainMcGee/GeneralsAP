@@ -950,20 +950,17 @@ void ChallengeLoadScreen::init( GameInfo *game )
 	// create the new background video stream
 	m_videoStream = TheVideoPlayer->open( TheCampaignManager->getCurrentMission()->m_movieLabel );
 
-	// Create the new buffer
-	m_videoBuffer = TheDisplay->createVideoBuffer();
-	if (m_videoBuffer == nullptr || !m_videoBuffer->allocate(	m_videoStream->width(), m_videoStream->height() ))
+	// Create the new buffer only when the video stream opened cleanly.
+	if (m_videoStream != nullptr)
 	{
-		delete m_videoBuffer;
-		m_videoBuffer = nullptr;
-
-		if ( m_videoStream )
+		m_videoBuffer = TheDisplay->createVideoBuffer();
+		if (m_videoBuffer == nullptr || !m_videoBuffer->allocate( m_videoStream->width(), m_videoStream->height() ))
 		{
+			delete m_videoBuffer;
+			m_videoBuffer = nullptr;
 			m_videoStream->close();
 			m_videoStream = nullptr;
 		}
-
-		return;
 	}
 
 	// init overlays
@@ -1043,7 +1040,7 @@ void ChallengeLoadScreen::init( GameInfo *game )
 	m_wndVideoManager = NEW WindowVideoManager;
 	m_wndVideoManager->init();
 
-	if(TheGameLODManager && TheGameLODManager->didMemPass())
+	if(m_videoStream && m_videoBuffer && TheGameLODManager && TheGameLODManager->didMemPass())
 	{
 		// TheSuperHackers @bugfix Originally this movie render loop stopped rendering when the game window was inactive.
 		// This either skipped the movie or caused decompression artifacts. Now the video just keeps playing until it done.
@@ -1093,7 +1090,7 @@ void ChallengeLoadScreen::init( GameInfo *game )
 			TheAudio->update();
 		}
 	}
-	else
+	else if (m_videoStream && m_videoBuffer)
 	{
 		// if we're min speced
 		m_videoStream->frameGoto(m_videoStream->frameCount()); // zero based
@@ -1132,6 +1129,14 @@ void ChallengeLoadScreen::init( GameInfo *game )
 			currTime = timeGetTime();
 		}
 
+		m_wndVideoManager->update();
+		TheWindowManager->update();
+		TheDisplay->draw();
+	}
+	else
+	{
+		activatePiecesMinSpec(generalPlayer, generalOpponent);
+		GadgetProgressBarSetProgress(m_progressBar, 30);
 		m_wndVideoManager->update();
 		TheWindowManager->update();
 		TheDisplay->draw();

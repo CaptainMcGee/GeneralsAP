@@ -114,7 +114,7 @@ public:
 	Object* findTargetToGuardByID() { return TheGameLogic->findObjectByID(m_targetToGuard); }
 	void setTargetToGuard( const Object *object ) { m_targetToGuard = object ? object->getID() : INVALID_ID; }
 
-	const Coord3D *getPositionToGuard() const { return &m_positionToGuard; }
+	const Coord3D *getPositionToGuard() const;
 	void setTargetPositionToGuard( const Coord3D *pos) { m_positionToGuard = *pos; }
 
 	const PolygonTrigger *getAreaToGuard() const { return m_areaToGuard; }
@@ -217,6 +217,7 @@ public:
 	AIGuardReturnState( StateMachine *machine ) : AIInternalMoveToState( machine, "AIGuardReturn" )
 	{
 		m_nextReturnScanTime = 0;
+		m_returnMoveStarted = FALSE;
 	}
 	virtual Bool isAttack() const override { return FALSE; }
 	virtual StateReturnType onEnter() override;
@@ -229,6 +230,7 @@ protected:
 	virtual void loadPostProcess() override;
 private:
 	UnsignedInt m_nextReturnScanTime;
+	Bool m_returnMoveStarted;
 };
 EMPTY_DTOR(AIGuardReturnState)
 

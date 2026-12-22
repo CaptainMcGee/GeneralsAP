@@ -6998,7 +6998,9 @@ void ScriptEngine::executeScript( Script *pScript )
 				// Script Debug window
 				if (pScript->getAction()) {
 					_appendMessage(pScript->getName());
+					setCurrentScriptName(pScript->getName());
 					executeActions(pScript->getAction());
+					setCurrentScriptName(AsciiString::TheEmptyString);
 				}
 
 				if (pScript->isOneShot()) {
@@ -7010,7 +7012,9 @@ void ScriptEngine::executeScript( Script *pScript )
 				_appendMessage(pScript->getName(), false);
 
 				// Only do this if there are actually false actions.
+				setCurrentScriptName(pScript->getName());
 				executeActions(pScript->getFalseAction());
+				setCurrentScriptName(AsciiString::TheEmptyString);
       }
 		}
 
@@ -7021,7 +7025,9 @@ void ScriptEngine::executeScript( Script *pScript )
 			if (pScript->getAction()) {
 				// Script Debug window
 				_appendMessage(pScript->getName());
+				setCurrentScriptName(pScript->getName());
 				executeActions(pScript->getAction());
+				setCurrentScriptName(AsciiString::TheEmptyString);
 			}
 
 			if (pScript->isOneShot()) {
@@ -7033,7 +7039,9 @@ void ScriptEngine::executeScript( Script *pScript )
 			_appendMessage(pScript->getName(), false);
 
 			// Only do this if there are actually false actions.
+			setCurrentScriptName(pScript->getName());
 			executeActions(pScript->getFalseAction());
+			setCurrentScriptName(AsciiString::TheEmptyString);
 			if (pScript->isOneShot()) {
 				pScript->setActive(false);
 			}
@@ -7069,18 +7077,23 @@ Bool ScriptEngine::evaluateCondition( Condition *pCondition )
 //-------------------------------------------------------------------------------------------------
 /** Execute an action specified by pActionHead */
 //-------------------------------------------------------------------------------------------------
-void ScriptEngine::friend_executeAction( ScriptAction *pActionHead, Team *pThisTeam )
+void ScriptEngine::friend_executeAction( ScriptAction *pActionHead, Team *pThisTeam, const AsciiString &scriptName )
 {
 	Team *pSavCallingTeam = m_callingTeam;
 	Player *pSavPlayer = m_currentPlayer;
+	AsciiString savScriptName = m_currentScriptName;
 	m_callingTeam = pThisTeam;
 	m_currentPlayer = nullptr;
 	if (pThisTeam) {
 		m_currentPlayer = pThisTeam->getControllingPlayer();
 	}
+	if (!scriptName.isEmpty()) {
+		m_currentScriptName = scriptName;
+	}
 	executeActions(pActionHead);
 	m_callingTeam = pSavCallingTeam;
 	m_currentPlayer = pSavPlayer;
+	m_currentScriptName = savScriptName;
 }
 
 //-------------------------------------------------------------------------------------------------

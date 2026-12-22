@@ -1,0 +1,54 @@
+{
+  "scenarioId": "05a_boss_victory_seeded",
+  "description": "Boss General victory (Challenge_Gold / GC_ChinaBoss) in seeded mode recording mission.boss.victory even though Menus/ScoreScreen.wnd is skipped under -headless.",
+  "map": "Challenge_Gold",
+  "playerGeneral": "superweapon",
+  "difficulty": "normal",
+  "allowTriggerVictory": true,
+  "telemetryIntervalFrames": 10,
+  "maxFrames": 1800,
+  "maxWallClockSeconds": 60,
+  "runnerSetup": {
+    "mode": "seeded",
+    "seedId": "headless-v1-boss-seeded",
+    "slotName": "FixturePlayer",
+    "sessionNonce": "boss-seeded-01",
+    "starterGenerals": [2],
+    "receivedVictoryMedals": [
+      "air_force",
+      "laser",
+      "superweapon",
+      "tank",
+      "nuke",
+      "stealth",
+      "toxin"
+    ]
+  },
+  "actions": [
+    {
+      "type": "fast_forward",
+      "frames": 15
+    },
+    {
+      "type": "assert",
+      "label": "boss_not_complete_before_victory",
+      "checkNotComplete": "mission.boss.victory"
+    },
+    {
+      "type": "trigger_victory",
+      "quick": true
+    },
+    {
+      "type": "fast_forward",
+      "untilVictory": true,
+      "maxFrames": 180
+    },
+    {
+      "type": "assert",
+      "label": "seeded_boss_victory_recorded_without_scorescreen_wnd",
+      "isVictorious": true,
+      "checkComplete": "mission.boss.victory",
+      "outboundHasCheck": "mission.boss.victory"
+    }
+  ]
+}

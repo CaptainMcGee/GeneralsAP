@@ -29,6 +29,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "stdlib.h"				// VC++ wants this here, or gives compile error...
+#include <fstream>
 
 #include "Common/AudioAffect.h"
 #include "Common/ActionManager.h"
@@ -69,6 +70,11 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/UnlockRegistry.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
+#endif
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Object.h"
@@ -83,6 +89,301 @@
 
 #include "Common/ThingFactory.h"
 #include "GameLogic/Module/ContainModule.h"
+
+#if defined(RTS_ZEROHOUR)
+static Int s_nextArchipelagoGeneralIndex = 0;
+static size_t s_nextArchipelagoGroupIndex = 0;
+static UnsignedInt s_lastArchipelagoGroupUnlockFrame = 0;
+
+void debugResetArchipelagoIndices()
+{
+	s_nextArchipelagoGeneralIndex = 0;
+	s_nextArchipelagoGroupIndex = 0;
+	s_lastArchipelagoGroupUnlockFrame = 0;
+}
+
+static void refreshArchipelagoUI()
+{
+	if (TheControlBar != nullptr)
+	{
+		TheControlBar->markUIDirty();
+	}
+}
+
+static void debugUnlockAllArchipelago()
+{
+	if (TheArchipelagoState)
+		TheArchipelagoState->unlockAll();
+	debugResetArchipelagoIndices();
+	if (TheInGameUI)
+		TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] Unlock all");
+	refreshArchipelagoUI();
+}
+
+static void debugResetArchipelagoState()
+{
+	if (TheArchipelagoState)
+		TheArchipelagoState->wipeProgress();
+	debugResetArchipelagoIndices();
+	if (TheInGameUI)
+		TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] Reset");
+	refreshArchipelagoUI();
+}
+
+static void debugUnlockCapture()
+{
+	if (TheArchipelagoState)
+		TheArchipelagoState->unlockUnit("Upgrade_InfantryCaptureBuilding");
+	if (TheInGameUI)
+		TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] Capture upgrade unlocked");
+	refreshArchipelagoUI();
+}
+
+static void debugArchipelagoStatus()
+{
+	if (TheArchipelagoState == nullptr || TheUnlockRegistry == nullptr || TheInGameUI == nullptr)
+		return;
+
+	Int unlockedGenerals = 0;
+	for (Int i = 0; i < ArchipelagoState::GENERAL_COUNT; ++i)
+	{
+		if (TheArchipelagoState->isGeneralUnlocked(i))
+			++unlockedGenerals;
+	}
+
+	Int unlockedUnits = 0;
+	Int unlockedBuildings = 0;
+	Int totalUnits = 0;
+	Int totalBuildings = 0;
+	std::vector<AsciiString> templates = TheUnlockRegistry->getAllTemplates();
+	for (std::vector<AsciiString>::const_iterator it = templates.begin(); it != templates.end(); ++it)
+	{
+		if (TheUnlockRegistry->isBuildingTemplate(*it))
+		{
+			++totalBuildings;
+			if (TheArchipelagoState->isBuildingUnlocked(*it))
+				++unlockedBuildings;
+		}
+		else
+		{
+			++totalUnits;
+			if (TheArchipelagoState->isUnitUnlocked(*it))
+				++unlockedUnits;
+		}
+	}
+
+	UnicodeString msg;
+	msg.format(L"[ARCHIPELAGO] Generals %d/%d, Units %d/%d, Buildings %d/%d",
+		unlockedGenerals, (Int)ArchipelagoState::GENERAL_COUNT, unlockedUnits, totalUnits, unlockedBuildings, totalBuildings);
+	TheInGameUI->messageNoFormat(msg);
+
+	UnicodeString groupMsg;
+	groupMsg.format(L"[ARCHIPELAGO] Groups %d/%d, ItemPool %d/%d, LastSeq %d",
+		TheArchipelagoState->getUnlockedGroupCount(),
+		TheUnlockRegistry->getGroupCount(),
+		TheArchipelagoState->getUnlockedItemPoolGroupCount(),
+		TheArchipelagoState->getTotalItemPoolGroupCount(),
+		TheArchipelagoState->getLastAppliedReceivedItemSequence());
+	TheInGameUI->messageNoFormat(groupMsg);
+
+	AsciiString lastGroup = TheArchipelagoState->getLastUnlockGroupId();
+	AsciiString lastSource = TheArchipelagoState->getLastUnlockSource();
+	if (lastGroup.isNotEmpty() || lastSource.isNotEmpty())
+	{
+		UnicodeString lastUnlock;
+		lastUnlock.format(L"[ARCHIPELAGO] Last unlock: %hs via %hs", lastGroup.str(), lastSource.str());
+		TheInGameUI->messageNoFormat(lastUnlock);
+	}
+
+	const Bool usaDozerUnlocked = TheArchipelagoState->isUnitUnlocked("AmericaVehicleDozer") || TheArchipelagoState->isUnitUnlocked("AmericaDozer");
+	const Bool chinaDozerUnlocked = TheArchipelagoState->isUnitUnlocked("ChinaVehicleDozer") || TheArchipelagoState->isUnitUnlocked("ChinaDozer");
+	const Bool glaWorkerUnlocked = TheArchipelagoState->isUnitUnlocked("GLAInfantryWorker") || TheArchipelagoState->isUnitUnlocked("GLAWorker");
+	UnicodeString essentials;
+	essentials.format(L"[ARCHIPELAGO] Essentials: USA Dozer=%d, China Dozer=%d, GLA Worker=%d",
+		usaDozerUnlocked ? 1 : 0, chinaDozerUnlocked ? 1 : 0, glaWorkerUnlocked ? 1 : 0);
+	TheInGameUI->messageNoFormat(essentials);
+
+	if (TheUnlockableCheckSpawner)
+		TheUnlockableCheckSpawner->reportDebugStatus();
+}
+
+static void debugUnlockNextGeneral()
+{
+	if (TheArchipelagoState == nullptr || TheInGameUI == nullptr)
+		return;
+
+	for (Int i = 0; i < ArchipelagoState::GENERAL_COUNT; ++i)
+	{
+		Int idx = (s_nextArchipelagoGeneralIndex + i) % ArchipelagoState::GENERAL_COUNT;
+		if (!TheArchipelagoState->isGeneralUnlocked(idx))
+		{
+			TheArchipelagoState->unlockGeneral(idx);
+			s_nextArchipelagoGeneralIndex = (idx + 1) % ArchipelagoState::GENERAL_COUNT;
+			refreshArchipelagoUI();
+			return;
+		}
+	}
+
+	TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] All generals already unlocked");
+}
+
+void debugUnlockNextGroup()
+{
+	if (TheArchipelagoState == nullptr || TheUnlockRegistry == nullptr || TheInGameUI == nullptr)
+		return;
+
+	// Debounce key-hold spam so one held hotkey cannot unlock multiple groups.
+	if (TheGameLogic != nullptr)
+	{
+		UnsignedInt nowFrame = TheGameLogic->getFrame();
+		const UnsignedInt kDebounceFrames = 20;
+		if (s_lastArchipelagoGroupUnlockFrame != 0 &&
+			nowFrame < (s_lastArchipelagoGroupUnlockFrame + kDebounceFrames))
+		{
+			return;
+		}
+	}
+
+	Int groupCount = TheUnlockRegistry->getGroupCount();
+	if (groupCount <= 0 || TheUnlockRegistry->getItemPoolGroupCount() <= 0)
+	{
+		TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] No unlock groups available");
+		return;
+	}
+
+	ArchipelagoState::UnlockItemOutcome outcome = TheArchipelagoState->consumeLocalFallbackUnlockItem("debug-hotkey", TRUE);
+	if (TheGameLogic != nullptr)
+		s_lastArchipelagoGroupUnlockFrame = TheGameLogic->getFrame();
+
+	if (outcome.result == ArchipelagoState::UNLOCK_ITEM_POOL_EXHAUSTED)
+		TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] All item-pool groups already unlocked");
+	else if (outcome.result == ArchipelagoState::UNLOCK_ITEM_INVALID)
+		TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] Failed to consume local fallback unlock");
+
+	refreshArchipelagoUI();
+}
+
+static void debugDumpThingFactoryTemplates()
+{
+	if (TheThingFactory == nullptr || TheArchipelagoState == nullptr || TheGlobalData == nullptr || TheInGameUI == nullptr)
+		return;
+
+	AsciiString path = TheGlobalData->getPath_UserData();
+	path.concat("ArchipelagoThingFactoryTemplates.txt");
+
+	std::ofstream file(path.str());
+	if (!file.is_open())
+	{
+		TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] Failed to dump templates: could not open file");
+		return;
+	}
+
+	file << "# ThingFactory templates from group fallback (excludes GC_, CINE_, Boss_)\n";
+	file << "# Use this file with archipelago_audit_groups.py --dump-file for correct audit\n";
+	file << "# Generated: " << __DATE__ << " " << __TIME__ << "\n\n";
+
+	int unitCount = 0, buildingCount = 0;
+	for (const ThingTemplate *tmpl = TheThingFactory->firstTemplate(); tmpl != nullptr; tmpl = tmpl->friend_getNextTemplate())
+	{
+		const AsciiString &name = tmpl->getName();
+		if (name.isEmpty() || TheArchipelagoState->isAlwaysUnlocked(name))
+			continue;
+		if (name.startsWithNoCase("GC_") || name.startsWithNoCase("CINE_") || name.startsWithNoCase("Boss_"))
+			continue;
+
+		Bool isBuilding = tmpl->isKindOf(KINDOF_STRUCTURE);
+		file << name.str() << "\t" << (isBuilding ? "building" : "unit") << "\n";
+		if (isBuilding)
+			++buildingCount;
+		else
+			++unitCount;
+	}
+
+	file.close();
+	TheArchipelagoState->dumpDebugState();
+	if (TheUnlockableCheckSpawner)
+		TheUnlockableCheckSpawner->dumpDebugState();
+
+	UnicodeString msg;
+	msg.format(L"[ARCHIPELAGO] Dumped %d units, %d buildings to %hs and wrote ArchipelagoUnlockState.json", unitCount, buildingCount, path.str());
+	TheInGameUI->messageNoFormat(msg);
+}
+
+static void debugShowArchipelagoHelp()
+{
+	if (TheInGameUI == nullptr)
+		return;
+
+	TheInGameUI->messageNoFormat(L"[ARCHIPELAGO] Playtest controls:");
+	TheInGameUI->messageNoFormat(L"Hotkeys (in mission): Shift+Alt+Ctrl+9 status, 6 next group, 0 next general, 7 unlock all, 8 reset, 5 dump");
+	TheInGameUI->messageNoFormat(L"Slash commands: /ap_status /ap_unlock_next_group /ap_unlock_next_general /ap_unlock_all /ap_reset /ap_unlock_capture /ap_dump");
+}
+
+Bool dispatchArchipelagoDebugAction( ArchipelagoDebugAction action )
+{
+	switch ( action )
+	{
+		case ARCHIPELAGO_DEBUG_ACTION_HELP:
+			debugShowArchipelagoHelp();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_STATUS:
+			debugArchipelagoStatus();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GENERAL:
+			debugUnlockNextGeneral();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GROUP:
+			debugUnlockNextGroup();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_UNLOCK_ALL:
+			debugUnlockAllArchipelago();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_RESET:
+			debugResetArchipelagoState();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_DUMP_STATE:
+			debugDumpThingFactoryTemplates();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_UNLOCK_CAPTURE:
+			debugUnlockCapture();
+			return TRUE;
+		case ARCHIPELAGO_DEBUG_ACTION_REROLL_SPAWNS:
+			if (TheUnlockableCheckSpawner)
+				TheUnlockableCheckSpawner->rerollCurrentMapSpawns();
+			return TRUE;
+		default:
+			return FALSE;
+	}
+}
+
+Bool tryHandleArchipelagoSlashCommand( const AsciiString& token )
+{
+	if ( token == "ap_help" || token == "ap_commands" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_HELP );
+	if ( token == "ap_status" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_STATUS );
+	if ( token == "ap_unlock_next_general" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GENERAL );
+	if ( token == "ap_unlock_next_group" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GROUP );
+	if ( token == "ap_unlock_all" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_UNLOCK_ALL );
+	if ( token == "ap_reset" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_RESET );
+	if ( token == "ap_dump" || token == "ap_dump_state" || token == "ap_dump_templates" || token == "ap_spawned" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_DUMP_STATE );
+	if ( token == "ap_unlock_capture" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_UNLOCK_CAPTURE );
+	if ( token == "ap_reroll" || token == "ap_reroll_spawns" )
+		return dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_REROLL_SPAWNS );
+	return FALSE;
+}
+#else
+void debugResetArchipelagoIndices() {}
+void debugUnlockNextGroup() {}
+Bool dispatchArchipelagoDebugAction( ArchipelagoDebugAction ) { return FALSE; }
+Bool tryHandleArchipelagoSlashCommand( const AsciiString& ) { return FALSE; }
+#endif
 
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/GameInfo.h"
@@ -3286,14 +3587,22 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_CHAT_EVERYONE:
-			if (TheGameLogic->isInMultiplayerGame() && !TheGameLogic->isInReplayGame())
+			if (!TheGameLogic->isInReplayGame())
 			{
-				Player *localPlayer = ThePlayerList->getLocalPlayer();
-				// TheSuperHackers @tweak skyaero 19/07/2025 Observers can now chat
-				if (localPlayer || !TheGlobalData->m_netMinPlayers)
+				Bool allowChat = TheGameLogic->isInMultiplayerGame();
+#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
+				// Allow chat entry in debug singleplayer to use slash debug commands.
+				allowChat = allowChat || (TheGameLogic->isInGame() && !TheGameLogic->isInShellGame());
+#endif
+				if (allowChat)
 				{
-					ToggleInGameChat();
-					SetInGameChatType( INGAME_CHAT_EVERYONE );
+					Player *localPlayer = ThePlayerList->getLocalPlayer();
+					// TheSuperHackers @tweak skyaero 19/07/2025 Observers can now chat
+					if (localPlayer || !TheGlobalData->m_netMinPlayers)
+					{
+						ToggleInGameChat();
+						SetInGameChatType( INGAME_CHAT_EVERYONE );
+					}
 				}
 			}
 			disp = DESTROY_MESSAGE;
@@ -5090,6 +5399,45 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 		}
 
+		//------------------------------------------------------------------------------- ARCHIPELAGO DEBUG MESSAGES
+		//-----------------------------------------------------------------------------------------
+		case GameMessage::MSG_META_DEMO_AP_UNLOCK_ALL:
+		{
+			dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_UNLOCK_ALL );
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+		case GameMessage::MSG_META_DEMO_AP_RESET:
+		{
+			dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_RESET );
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+		case GameMessage::MSG_META_DEMO_AP_STATUS:
+		{
+			dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_STATUS );
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+		case GameMessage::MSG_META_DEMO_AP_UNLOCK_NEXT_GENERAL:
+		{
+			dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GENERAL );
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+		case GameMessage::MSG_META_DEMO_AP_UNLOCK_NEXT_GROUP:
+		{
+			dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GROUP );
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+		case GameMessage::MSG_META_DEMO_AP_DUMP_TEMPLATES:
+		{
+			dispatchArchipelagoDebugAction( ARCHIPELAGO_DEBUG_ACTION_DUMP_STATE );
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+
 		//------------------------------------------------------------------------------- DEMO MESSAGES
 		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_DEMO_GIVE_ALL_SCIENCES:
@@ -5420,6 +5768,25 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			disp = DESTROY_MESSAGE;
 			break;
 		}
+
+#if defined(RTS_DEBUG)
+		case GameMessage::MSG_META_DEMO_SKIP_CUTSCENES:
+		{
+			if (TheWritableGlobalData)
+			{
+				TheWritableGlobalData->m_skipCutscenesForDebug = !TheGlobalData->m_skipCutscenesForDebug;
+				DEBUG_LOG(("Skip cutscenes: %s", TheGlobalData->m_skipCutscenesForDebug ? "ON" : "OFF"));
+				if (TheInGameUI)
+				{
+					UnicodeString msg;
+					msg.set( TheGlobalData->m_skipCutscenesForDebug ? L"Skip cutscenes: ON" : L"Skip cutscenes: OFF" );
+					TheInGameUI->messageNoFormat( msg );
+				}
+			}
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+#endif
 
 		//------------------------------------------------------------------------------- DEMO MESSAGES
 		//-----------------------------------------------------------------------------

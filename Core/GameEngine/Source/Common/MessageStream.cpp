@@ -63,7 +63,7 @@ GameMessage::GameMessage( GameMessage::Type type )
 /**
  * Destructor
  */
-GameMessage::~GameMessage()
+GameMessage::~GameMessage( )
 {
 	// free all arguments
 	for( size_t i = 0; i < m_argList.size(); ++i ) {
@@ -102,7 +102,7 @@ GameMessageArgumentDataType GameMessage::getArgumentDataType( Int argIndex ) con
 /**
  * Allocate a new argument, add it to the argument list, and increment the total arg count
  */
-GameMessageArgument *GameMessage::allocArg()
+GameMessageArgument *GameMessage::allocArg( void )
 {
 	// allocate a new argument
 	GameMessageArgument *arg = newInstance(GameMessageArgument);
@@ -195,7 +195,7 @@ void GameMessage::appendWideCharArgument( const WideChar& arg )
 	a->m_type = ARGUMENTDATATYPE_WIDECHAR;
 }
 
-const char *GameMessage::getCommandAsString() const
+const char *GameMessage::getCommandAsString( void ) const
 {
 	return getCommandTypeAsString(m_type);
 }
@@ -448,6 +448,7 @@ const char *GameMessage::getCommandTypeAsString(GameMessage::Type t)
 	CASE_LABEL(MSG_META_DEMO_TOGGLE_SUPPLY_CENTER_PLACEMENT)
 	CASE_LABEL(MSG_META_DEMO_TOGGLE_CAMERA_DEBUG)
 	CASE_LABEL(MSG_META_DEMO_TOGGLE_AVI)
+	CASE_LABEL(MSG_META_DEMO_SKIP_CUTSCENES)
 	CASE_LABEL(MSG_META_DEMO_TOGGLE_BW_VIEW)
 	CASE_LABEL(MSG_META_DEMO_TOGGLE_RED_VIEW)
 	CASE_LABEL(MSG_META_DEMO_TOGGLE_GREEN_VIEW)
@@ -492,6 +493,12 @@ const char *GameMessage::getCommandTypeAsString(GameMessage::Type t)
 	CASE_LABEL(MSG_META_DEMO_GIVE_RANKLEVEL)
 	CASE_LABEL(MSG_META_DEMO_TAKE_RANKLEVEL)
 	CASE_LABEL(MSG_META_DEMO_GIVE_SCIENCEPURCHASEPOINTS)
+	CASE_LABEL(MSG_META_DEMO_AP_UNLOCK_ALL)
+	CASE_LABEL(MSG_META_DEMO_AP_RESET)
+	CASE_LABEL(MSG_META_DEMO_AP_STATUS)
+	CASE_LABEL(MSG_META_DEMO_AP_UNLOCK_NEXT_GENERAL)
+	CASE_LABEL(MSG_META_DEMO_AP_UNLOCK_NEXT_GROUP)
+	CASE_LABEL(MSG_META_DEMO_AP_DUMP_TEMPLATES)
 	CASE_LABEL(MSG_META_DEBUG_TOGGLE_NETWORK)
 	CASE_LABEL(MSG_META_DEBUG_DUMP_PLAYER_OBJECTS)
 	CASE_LABEL(MSG_META_DEBUG_DUMP_ALL_PLAYER_OBJECTS)
@@ -682,7 +689,7 @@ const char *GameMessage::getCommandTypeAsString(GameMessage::Type t)
 /**
  * Constructor
  */
-GameMessageList::GameMessageList()
+GameMessageList::GameMessageList( void )
 {
 	m_firstMessage = nullptr;
 	m_lastMessage = nullptr;
@@ -795,7 +802,7 @@ Bool GameMessageList::containsMessageOfType( GameMessage::Type type )
 /**
  * Constructor
  */
-MessageStream::MessageStream()
+MessageStream::MessageStream( void )
 {
 	m_firstTranslator = nullptr;
 	m_nextTranslatorID = 1;
@@ -818,7 +825,7 @@ MessageStream::~MessageStream()
 /**
 	* Init
 	*/
-void MessageStream::init()
+void MessageStream::init( void )
 {
 	// extend
 	GameMessageList::init();
@@ -827,7 +834,7 @@ void MessageStream::init()
 /**
 	* Reset
 	*/
-void MessageStream::reset()
+void MessageStream::reset( void )
 {
 
 	/// @todo Reset the MessageStream
@@ -840,7 +847,7 @@ void MessageStream::reset()
 /**
 	* Update
 	*/
-void MessageStream::update()
+void MessageStream::update( void )
 {
 	// extend
 	GameMessageList::update();
@@ -1058,6 +1065,12 @@ static Bool isInvalidDebugCommand( GameMessage::Type t )
 		case GameMessage::MSG_META_DEMO_GIVE_SCIENCEPURCHASEPOINTS:
 		case GameMessage::MSG_META_DEMO_GIVE_RANKLEVEL:
 		case GameMessage::MSG_META_DEMO_TAKE_RANKLEVEL:
+		case GameMessage::MSG_META_DEMO_AP_UNLOCK_ALL:
+		case GameMessage::MSG_META_DEMO_AP_RESET:
+		case GameMessage::MSG_META_DEMO_AP_STATUS:
+		case GameMessage::MSG_META_DEMO_AP_UNLOCK_NEXT_GENERAL:
+		case GameMessage::MSG_META_DEMO_AP_UNLOCK_NEXT_GROUP:
+		case GameMessage::MSG_META_DEMO_AP_DUMP_TEMPLATES:
 		case GameMessage::MSG_META_DEBUG_WIN:
 
 			return true;
@@ -1073,7 +1086,7 @@ static Bool isInvalidDebugCommand( GameMessage::Type t )
  * Once all Translators have evaluated the message stream, all messages
  * in the stream are destroyed.
  */
-void MessageStream::propagateMessages()
+void MessageStream::propagateMessages( void )
 {
 	MessageStream::TranslatorData *ss;
 	GameMessage *msg, *next;
@@ -1180,7 +1193,7 @@ Bool MessageStream::isRedundantNetworkMessage(const GameMessage *msg) const
 /**
  * Constructor
  */
-CommandList::CommandList()
+CommandList::CommandList( void )
 {
 }
 
@@ -1195,7 +1208,7 @@ CommandList::~CommandList()
 /**
 	* Init
 	*/
-void CommandList::init()
+void CommandList::init( void )
 {
 
 	// extend
@@ -1206,7 +1219,7 @@ void CommandList::init()
 /**
 	* Destroy all messages on the list, and reset list to empty
 	*/
-void CommandList::reset()
+void CommandList::reset( void )
 {
 
 	// extend
@@ -1220,7 +1233,7 @@ void CommandList::reset()
 /**
 	* Update
 	*/
-void CommandList::update()
+void CommandList::update( void )
 {
 
 	// extend
@@ -1232,7 +1245,7 @@ void CommandList::update()
 	* Destroy all messages on the command list, this will get called from the
 	* destructor and reset methods, DO NOT throw exceptions
 	*/
-void CommandList::destroyAllMessages()
+void CommandList::destroyAllMessages( void )
 {
 	GameMessage *msg, *next;
 

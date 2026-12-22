@@ -31,6 +31,13 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/CRCDebug.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameClient/CampaignManager.h"
+#include "GameLogic/APTestFixture.h"
+#endif
+#endif
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
@@ -249,7 +256,7 @@ void GameLogic::closeWindows()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void GameLogic::clearGameData( Bool showScoreScreen )
+void GameLogic::clearGameData( Bool showScoreScreen, Bool quitInitialFile )
 {
 	if( !isInGame() )
 	{
@@ -257,6 +264,9 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 		return;
 	}
 
+#if defined(RTS_ZEROHOUR)
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(0);
+#endif
 	setClearingGameData( TRUE );
 
 //	m_background = TheWindowManager->winCreateLayout("Menus/BlankWindow.wnd");
@@ -283,6 +293,24 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 
 		destroyQuitMenu();
 	}
+#if defined(RTS_ZEROHOUR)
+	else if ((!isInShellGame() || !isInGame()) && showScoreScreen && TheGlobalData->m_headless)
+	{
+		// Headless runs skip Menus/ScoreScreen.wnd (GameWindowManagerDummy), so record
+		// canonical Challenge / Boss victory checks here prior to GameEngine::reset().
+		if (TheArchipelagoState != nullptr && !isInReplayGame())
+		{
+			TheArchipelagoState->recordChallengeMissionVictoryIfApplicable();
+		}
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		if (TheAPTestFixture != nullptr && TheAPTestFixture->isActive())
+		{
+			const Bool wasVictorious = (TheCampaignManager != nullptr && TheCampaignManager->isVictorious());
+			TheAPTestFixture->onMissionEnded(wasVictorious);
+		}
+#endif
+	}
+#endif
 
 	TheGameEngine->reset();
 	setGameMode(GAME_NONE);
@@ -290,7 +318,7 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 //	if(shellGame)
 
 
-	if (TheGlobalData->m_initialFile.isEmpty() == FALSE || m_quitToDesktopAfterMatch)
+	if ((quitInitialFile && TheGlobalData->m_initialFile.isEmpty() == FALSE) || m_quitToDesktopAfterMatch)
 	{
 		TheGameEngine->setQuitting(TRUE);
 		m_quitToDesktopAfterMatch = FALSE;
@@ -1008,6 +1036,16 @@ bool GameLogic::onDoWeapon(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlyS
 
 bool GameLogic::onCombatdropAtObject(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
+#if defined(RTS_ZEROHOUR)
+	Player *thisPlayer = getMessagePlayer(msg);
+	if (TheArchipelagoState != nullptr && ThePlayerList != nullptr && thisPlayer != nullptr
+		&& thisPlayer == ThePlayerList->getLocalPlayer()
+		&& thisPlayer->getPlayerType() == PLAYER_HUMAN
+		&& !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop"))
+	{
+		return false;
+	}
+#endif
 	Object *targetObject = findObjectByID( msg->getArgument( 0 )->objectID );
 
 	// issue command for either single object or for selected group
@@ -1032,6 +1070,16 @@ bool GameLogic::onCombatdropAtObject(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &
 
 bool GameLogic::onCombatdropAtLocation(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
+#if defined(RTS_ZEROHOUR)
+	Player *thisPlayer = getMessagePlayer(msg);
+	if (TheArchipelagoState != nullptr && ThePlayerList != nullptr && thisPlayer != nullptr
+		&& thisPlayer == ThePlayerList->getLocalPlayer()
+		&& thisPlayer->getPlayerType() == PLAYER_HUMAN
+		&& !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop"))
+	{
+		return false;
+	}
+#endif
 	Coord3D targetLoc = msg->getArgument( 0 )->location;
 
 	if( currentlySelectedGroup )
@@ -2446,10 +2494,16 @@ bool GameLogic::onPurchaseScience(MAYBE_UNUSED GameMessage *msg)
 	ScienceType science = (ScienceType)msg->getArgument( 0 )->integer;
 
 	// sanity
-	if( science == SCIENCE_INVALID )
+	if( science == SCIENCE_INVALID || msgPlayer == nullptr )
 		return false;
 
+#if defined(RTS_ZEROHOUR)
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(msgPlayer, 1, science, -1);
+	const Bool purchaseResult = msgPlayer->attemptToPurchaseScience(science);
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(msgPlayer, 2, science, purchaseResult ? 1 : 0);
+#else
 	msgPlayer->attemptToPurchaseScience(science);
+#endif
 
 	return true;
 }

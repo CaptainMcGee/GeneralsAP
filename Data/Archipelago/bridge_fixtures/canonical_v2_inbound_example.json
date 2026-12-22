@@ -1,0 +1,49 @@
+{
+  "schemaStatus": "canonical-v2-example",
+  "bridgeVersion": 1,
+  "sessionVersion": 1,
+  "seedId": "example-canonical-v2-seed",
+  "slotName": "PlayerOne",
+  "sessionNonce": "canonical-v2-run-001",
+  "slotDataVersion": 2,
+  "slotDataPath": "Seed-Slot-Data.json",
+  "slotDataHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "unlockedUnits": [],
+  "unlockedBuildings": [],
+  "unlockedGroupIds": [
+    "Shared_Tanks"
+  ],
+  "unlockedGenerals": [
+    2
+  ],
+  "startingGenerals": [
+    2
+  ],
+  "completedLocations": [
+    270000003
+  ],
+  "completedChecks": [
+    "mission.tank.victory"
+  ],
+  "capturedBuildingState": [],
+  "supplyPileState": [],
+  "receivedItems": [
+    {
+      "sequence": 1,
+      "kind": "unlock_group",
+      "groupId": "Shared_Tanks"
+    }
+  ],
+  "lastAppliedReceivedItemSequence": 1,
+  "sessionOptions": {
+    "startingCashBonus": 0,
+    "productionMultiplier": 1.0,
+    "disableZoomLimit": false,
+    "starterGenerals": [
+      2
+    ]
+  },
+  "notes": [
+    "Canonical Slot-Data-Format.md v2 Bridge-Inbound.json reference fixture."
+  ]
+}

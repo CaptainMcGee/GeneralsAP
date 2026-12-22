@@ -38,6 +38,10 @@
 #include "Common/PlayerTemplate.h"
 #include "Common/SpecialPower.h"
 #include "Common/Upgrade.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/UnlockRegistry.h"
+#endif
 #include "Common/BuildAssistant.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BattlePlanUpdate.h"
@@ -64,6 +68,53 @@
 static GameWindow *commandWindows[ MAX_COMMANDS_PER_SET ];
 Bool commandWindowsInitialized = FALSE;
 static Color BuildClockColor = GameMakeColor(0,0,0,100);
+#if defined(RTS_ZEROHOUR)
+static Bool isArchipelagoDefaultLockedCommand(const CommandButton *command, const Object *obj)
+{
+	if (command == NULL)
+		return FALSE;
+
+	const AsciiString &commandName = command->getName();
+	if (commandName.compareNoCase("Command_CombatDrop") == 0)
+		return (TheArchipelagoState == NULL) || !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop");
+	if (TheArchipelagoState != NULL && TheUnlockRegistry != NULL
+		&& TheUnlockRegistry->findGroupForTemplate(commandName) != NULL
+		&& !TheArchipelagoState->isUnitUnlocked(commandName))
+	{
+		return TRUE;
+	}
+
+	const UpgradeTemplate *upgrade = command->getUpgradeTemplate();
+	if (upgrade != NULL)
+	{
+		const AsciiString &upgradeName = upgrade->getUpgradeName();
+		if (upgradeName.compareNoCase("Upgrade_InfantryCaptureBuilding") == 0)
+		{
+			// Capture starts locked, but can be unlocked by Archipelago item.
+			return (TheArchipelagoState == NULL) || !TheArchipelagoState->isUnitUnlocked(upgradeName);
+		}
+
+		if (TheArchipelagoState != NULL && obj != NULL
+			&& TheArchipelagoState->isUpgradeBuildBlockedForPlayer(obj->getControllingPlayer(), upgrade))
+		{
+			return TRUE;
+		}
+
+		if (obj != NULL && obj->getTemplate() != NULL)
+		{
+			const AsciiString &producer = obj->getTemplate()->getName();
+			// Keep all barracks upgrades disabled by default (includes general variants: AirF_AmericaBarracks, Infa_ChinaBarracks, etc.).
+			if (producer.endsWithNoCase("Barracks"))
+			{
+				// Barracks upgrades start locked, but can be unlocked by upgrade-name item.
+				return (TheArchipelagoState == NULL) || !TheArchipelagoState->isUnitUnlocked(upgradeName);
+			}
+		}
+	}
+
+	return FALSE;
+}
+#endif
 // STATIC DATA STORAGE ////////////////////////////////////////////////////////////////////////////
 ControlBar::ContainEntry ControlBar::m_containData[ MAX_COMMANDS_PER_SET ];
 
@@ -203,6 +254,7 @@ void ControlBar::doTransportInventoryUI( Object *transport, const CommandSet *co
 
 			//Clear any potential veterancy rank, or else we'll see it when it's empty!
 			GadgetButtonDrawOverlayImage( m_commandWindows[ i ], nullptr );
+			GadgetButtonSetArchipelagoLocked( m_commandWindows[ i ], FALSE );
 
 			//Unmanned vehicles don't have any commands available -- in fact they are hidden!
  			if( transport->isDisabledByType( DISABLED_UNMANNED ) )
@@ -824,6 +876,14 @@ void ControlBar::updateContextCommand()
 		if( command == nullptr )
 			continue;
 
+#if defined(RTS_ZEROHOUR)
+		Bool isArchipelagoLocked = FALSE;
+		if (TheArchipelagoState != NULL && command->getThingTemplate() != NULL)
+		{
+			isArchipelagoLocked = !TheArchipelagoState->isTemplateUnlocked(command->getThingTemplate());
+		}
+		const Bool isArchipelagoDefaultLocked = (TheArchipelagoState != NULL) && isArchipelagoDefaultLockedCommand(command, obj);
+#endif
 
 // LORENZEN COMMENTED THIS OUT 8/11
     // Reason: ExitCameos can be greyed out when the container object gets subdued
@@ -842,6 +902,10 @@ void ControlBar::updateContextCommand()
 
 		// is the command available
 		CommandAvailability availability = getCommandAvailability( command, obj, win );
+#if defined(RTS_ZEROHOUR)
+		if (isArchipelagoLocked && availability != COMMAND_HIDDEN)
+			availability = COMMAND_RESTRICTED;
+#endif
 
 		// enable/disable the window control
 		switch( availability )
@@ -873,6 +937,10 @@ void ControlBar::updateContextCommand()
 			const Image *image = calculateVeterancyOverlayForThing( command->getThingTemplate() );
 			GadgetButtonDrawOverlayImage( win, image );
 		}
+
+#if defined(RTS_ZEROHOUR)
+		GadgetButtonSetArchipelagoLocked( win, isArchipelagoLocked || isArchipelagoDefaultLocked );
+#endif
 
 		//
 		// for check-like commands we will keep the push button "pushed" or "unpushed" depending
@@ -1092,6 +1160,28 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 		}
  	}
 
+#if defined(RTS_ZEROHOUR)
+	const Bool freeObjectChoice = TheArchipelagoState && command->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE
+		&& TheArchipelagoState->isFreeUpgradeChoiceAvailable(obj, command->getUpgradeTemplate());
+	const Bool freeDroneReplacement = TheArchipelagoState && obj && command->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE
+		&& TheArchipelagoState->isFreeDroneReplacementAllowed(obj, command->getUpgradeTemplate());
+	if (TheArchipelagoState != NULL && !freeObjectChoice && !freeDroneReplacement && isArchipelagoDefaultLockedCommand(command, obj))
+	{
+		return COMMAND_RESTRICTED;
+	}
+	if (TheArchipelagoState != NULL && obj != NULL
+		&& (command->getCommandType() == GUI_COMMAND_UNIT_BUILD || command->getCommandType() == GUI_COMMAND_DOZER_CONSTRUCT)
+		&& command->getThingTemplate() != NULL
+		&& TheArchipelagoState->isTemplateBuildBlockedForPlayer(obj->getControllingPlayer(), command->getThingTemplate()))
+	{
+		return COMMAND_RESTRICTED;
+	}
+	if (TheArchipelagoState && obj && !freeObjectChoice && !freeDroneReplacement
+		&& (command->getCommandType() == GUI_COMMAND_PLAYER_UPGRADE || command->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE)
+		&& TheArchipelagoState->isUpgradeBuildBlockedForPlayer(
+		obj->getControllingPlayer(), command->getUpgradeTemplate())) return COMMAND_RESTRICTED;
+#endif
+
 	// if the command requires an upgrade and we don't have it we can't do it
 	if( BitIsSet( command->getOptions(), NEED_UPGRADE ) )
 	{
@@ -1198,6 +1288,10 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 
 			// return whether or not the player can build this thing
 			//NOTE: Player::canBuild() only checks prerequisites!
+#if defined(RTS_ZEROHOUR)
+			if( TheArchipelagoState && TheArchipelagoState->isIndividualUnitPurchaseBlocked( player, command->getThingTemplate() ) )
+				return COMMAND_RESTRICTED;
+#endif
 			if( player->canBuild( command->getThingTemplate() ) == FALSE )
 				return COMMAND_RESTRICTED;
 
@@ -1227,8 +1321,13 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 				return COMMAND_CANT_AFFORD;//COMMAND_RESTRICTED;
 
 			// if this is an upgrade create we must be able to build it.
+#if defined(RTS_ZEROHOUR)
+			if( !freeObjectChoice && TheUpgradeCenter->canAffordUpgrade( player, command->getUpgradeTemplate() ) == FALSE )
+				return COMMAND_RESTRICTED;//COMMAND_CANT_AFFORD;
+#else
 			if( TheUpgradeCenter->canAffordUpgrade( player, command->getUpgradeTemplate() ) == FALSE )
 				return COMMAND_RESTRICTED;//COMMAND_CANT_AFFORD;
+#endif
 
 			for( size_t i = 0; i < command->getScienceVec().size(); i++ )
 			{
@@ -1263,8 +1362,13 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 					obj->affectedByUpgrade( command->getUpgradeTemplate() ) == FALSE )
 				return COMMAND_CANT_AFFORD;//COMMAND_RESTRICTED;
 
+#if defined(RTS_ZEROHOUR)
+			if( !freeObjectChoice && TheUpgradeCenter->canAffordUpgrade( player, command->getUpgradeTemplate() ) == FALSE )
+				return COMMAND_RESTRICTED;//COMMAND_CANT_AFFORD;
+#else
 			if( TheUpgradeCenter->canAffordUpgrade( player, command->getUpgradeTemplate() ) == FALSE )
 				return COMMAND_RESTRICTED;//COMMAND_CANT_AFFORD;
+#endif
 
 			for( size_t i = 0; i < command->getScienceVec().size(); i++ )
 			{
@@ -1403,6 +1507,14 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			// sanity
 			DEBUG_ASSERTCRASH( command->getSpecialPowerTemplate() != nullptr,
 												 ("The special power in the command '%s' is null", command->getName().str()) );
+			if( const SpecialPowerTemplate *spTmpl = command->getSpecialPowerTemplate() )
+			{
+				const ScienceType reqScience = spTmpl->getRequiredScience();
+				if( reqScience != SCIENCE_INVALID && (player == nullptr || player->hasScience( reqScience ) == FALSE) )
+				{
+					return COMMAND_HIDDEN;
+				}
+			}
 			// get special power module from the object to execute it
 			SpecialPowerModuleInterface *mod = obj->getSpecialPowerModule( command->getSpecialPowerTemplate() );
 

@@ -56,6 +56,8 @@
 #include "Common/MiscAudio.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
+#include "GameLogic/APSupplyEconomy.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "Common/PlayerList.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/ProductionPrerequisite.h"
@@ -351,6 +353,8 @@ Player::Player( Int playerIndex )
 //=============================================================================
 void Player::init(const PlayerTemplate* pt)
 {
+	m_apRewardWallet = APRewardFunds::WalletState();
+    m_apSupplySeed.clear();m_apSupplySlot.clear();m_apSupplyPolicy.clear();m_apSupplyMap.clear();m_apSupplyCarry=0;m_apSupplyReserveApplied.clear();
 
 	DEBUG_ASSERTCRASH(m_playerTeamPrototypes.empty(), ("Player::m_playerTeamPrototypes is not empty at game start!"));
 	m_skillPointsModifier = 1.0f;
@@ -2499,6 +2503,7 @@ Bool Player::hasPrereqsForScience(ScienceType t) const
 /// returns TRUE if the player gained/lost levels as a result.
 Bool Player::addSkillPoints(Int delta)
 {
+	const Int requestedDelta = delta, previousXP = m_skillPoints;
 	delta = REAL_TO_INT_CEIL(m_skillPointsModifier * INT_TO_REAL(delta));
 
 	if( delta == 0 )
@@ -2517,6 +2522,7 @@ Bool Player::addSkillPoints(Int delta)
 		levelGained = TRUE;
 	}
 
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(this, 8, -1, -1, NULL, NULL, FALSE, requestedDelta, previousXP);
 	return levelGained;
 }
 
@@ -2559,18 +2565,22 @@ void Player::resetSciences()
 
 	for (ScienceVec::const_iterator it = m_sciences.begin(); it != m_sciences.end(); ++it)
 		TheScriptEngine->notifyOfAcquiredScience(getPlayerIndex(), *it);
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(this, 14, -1, -1);
 }
 
 //=============================================================================
 /// returns TRUE if sciences were gained/lost.
 Bool Player::addScience(ScienceType science)
 {
-	if (hasScience(science))
+	if (TheArchipelagoState && !TheArchipelagoState->isScienceAvailableForPlayer(this, (Int)science)) return FALSE;
+	// Internal dedup must use raw ownership, not the AP-filtered public query.
+	if (std::find(m_sciences.begin(), m_sciences.end(), science) != m_sciences.end())
 		return false;
 
 	//DEBUG_LOG(("Adding Science %s",TheScienceStore->getInternalNameForScience(science).str()));
 
 	m_sciences.push_back(science);
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(this, 12, science, -1);
 
 	// 'wake up' any special powers controlled by, well, stuff
 	for (PlayerTeamList::iterator it = m_playerTeamPrototypes.begin();
@@ -2625,6 +2635,7 @@ void Player::addSciencePurchasePoints(Int delta)
 
 	if (oldSPP != m_sciencePurchasePoints && TheControlBar != nullptr)
 		TheControlBar->onPlayerSciencePurchasePointsChanged(this);
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(this, 11, -1, -1, NULL, NULL, FALSE, delta, oldSPP);
 
 }
 
@@ -2666,6 +2677,7 @@ Bool Player::grantScience(ScienceType science)
 //=============================================================================
 Bool Player::isCapableOfPurchasingScience(ScienceType science) const
 {
+	if (TheArchipelagoState && !TheArchipelagoState->mayPurchaseScience(this, (Int)science)) return FALSE;
 	if (science == SCIENCE_INVALID)
 	{
 		return false;
@@ -2699,6 +2711,7 @@ Bool Player::isCapableOfPurchasingScience(ScienceType science) const
 //=============================================================================
 void Player::resetRank()
 {
+	const Int previousRank = m_rankLevel;
 	m_rankLevel = 1;
 	m_skillPoints = 0;
 	const RankInfo* nextRank = TheRankInfoStore->getRankInfo(m_rankLevel+1);
@@ -2710,12 +2723,14 @@ void Player::resetRank()
 	m_sciencePurchasePoints += curRank ? curRank->m_sciencePurchasePointsGranted : 0;
 	m_generalName = TheGameText? TheGameText->fetch("SCIENCE:GeneralName"):UnicodeString::TheEmptyString;
 	resetSciences();
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(this, 9, -1, -1, NULL, NULL, FALSE, 1, previousRank);
 }
 
 //=============================================================================
 /// returns TRUE if rank level really changed.
 Bool Player::setRankLevel(Int newLevel)
 {
+	const Int requestedRank = newLevel, previousRank = m_rankLevel;
 	if (newLevel < 1)
 		newLevel = 1;
 	else if (newLevel > TheRankInfoStore->getRankLevelCount())
@@ -2785,12 +2800,14 @@ Bool Player::setRankLevel(Int newLevel)
 			TheControlBar->onPlayerSciencePurchasePointsChanged(this);
 	}
 
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(this, 10, -1, -1, NULL, NULL, FALSE, requestedRank, previousRank);
 	return true;
 }
 
 //=============================================================================
 Bool Player::hasScience(ScienceType t) const
 {
+	if (TheArchipelagoState && !TheArchipelagoState->isScienceAvailableForPlayer(this, (Int)t)) return FALSE;
 	return std::find(m_sciences.begin(), m_sciences.end(), t) != m_sciences.end();
 }
 
@@ -2991,7 +3008,7 @@ Bool Player::canAffordBuild( const ThingTemplate *whatToBuild ) const
 {
 	// make sure we have enough money to build this
 	const Money *money = getMoney();
-	if( whatToBuild->calcCostToBuild( this ) <= money->countMoney() )
+	if( whatToBuild->calcPurchaseCostToBuild( this ) <= money->countMoney() )
 	{
 		return true;
 	}
@@ -3269,6 +3286,7 @@ void Player::enableRadar()
 //-------------------------------------------------------------------------------------------------
 Bool Player::hasRadar() const
 {
+	if(TheArchipelagoState&&TheArchipelagoState->isRadarInterferenceActive(this))return FALSE;
 	if( m_radarDisabled  && (m_disableProofRadarCount == 0) )
 		return FALSE;// Nope, no matter how many you have, if I say no, you don't have it
 
@@ -4043,16 +4061,58 @@ void Player::crc( Xfer *xfer )
 	* 8: Save m_disabledSciences & m_hiddenSciences. jba.
 	*/
 // ------------------------------------------------------------------------------------------------
+void Player::xferAPRewardWallet(Xfer* xfer)
+{
+	APRewardFunds::WalletState staged = m_apRewardWallet;
+	AsciiString seed(staged.seed.c_str()), slot(staged.slot.c_str()), policy(staged.policy.c_str());
+	xfer->xferAsciiString(&seed);
+	xfer->xferAsciiString(&slot);
+	xfer->xferAsciiString(&policy);
+	xfer->xferInt(&staged.creditedBonus);
+	Bool applied = staged.openingApplied;
+	xfer->xferBool(&applied);
+	staged.seed = seed.str(); staged.slot = slot.str(); staged.policy = policy.str();
+	staged.openingApplied = applied;
+	if (APRewardFunds::cappedNative(staged.policy))
+		xfer->xferBool(&staged.nativeOpeningAtCeiling);
+	else
+		staged.nativeOpeningAtCeiling = false;
+	if (!APRewardFunds::valid(staged)) throw SC_INVALID_DATA;
+	m_apRewardWallet = staged;
+}
+
+void Player::xferAPSupplyEconomy(Xfer* xfer)
+{
+    xfer->xferAsciiString(&m_apSupplySeed);xfer->xferAsciiString(&m_apSupplySlot);
+    xfer->xferAsciiString(&m_apSupplyPolicy);xfer->xferAsciiString(&m_apSupplyMap);
+    xfer->xferUnsignedInt(&m_apSupplyCarry);
+    UnsignedInt count=(UnsignedInt)m_apSupplyReserveApplied.size();xfer->xferUnsignedInt(&count);
+    APSupplyEconomy::Policy supply;
+    if(m_apSupplyPolicy.isNotEmpty()&&!APSupplyEconomy::fromId(m_apSupplyPolicy.str(),supply))throw SC_INVALID_DATA;
+    if(count>APSupplyEconomy::reserveCopies(supply)||m_apSupplyCarry>=100
+        ||(supply.enabled()&&supply.yieldCapPercent==0&&m_apSupplyCarry!=0))throw SC_INVALID_DATA;
+    if(xfer->getXferMode()==XFER_LOAD){m_apSupplyReserveApplied.clear();for(UnsignedInt i=0;i<count;++i){Int id=-1;xfer->xferInt(&id);if(id<0||!m_apSupplyReserveApplied.insert(id).second)throw SC_INVALID_DATA;}}
+    else for(int id:m_apSupplyReserveApplied){Int value=id;xfer->xferInt(&value);}
+    if(m_apSupplyPolicy.isEmpty()&&(m_apSupplySeed.isNotEmpty()||m_apSupplySlot.isNotEmpty()||m_apSupplyMap.isNotEmpty()||m_apSupplyCarry||!m_apSupplyReserveApplied.empty()))throw SC_INVALID_DATA;
+    if(m_apSupplyPolicy.isNotEmpty()&&(m_apSupplySeed.isEmpty()||m_apSupplySlot.isEmpty()||m_apSupplyMap.isEmpty()))throw SC_INVALID_DATA;
+}
+
 void Player::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 8;
+	const XferVersion currentVersion = 10;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
 	// money
 	xfer->xferSnapshot( &m_money );
+	// Version 9 binds credited AP money to this wallet, not an external cursor.
+	if (version >= 9) xferAPRewardWallet(xfer);
+	else if (xfer->getXferMode() == XFER_LOAD) m_apRewardWallet = APRewardFunds::WalletState();
+
+    if(version>=10)xferAPSupplyEconomy(xfer);
+    else if(xfer->getXferMode()==XFER_LOAD){m_apSupplySeed.clear();m_apSupplySlot.clear();m_apSupplyPolicy.clear();m_apSupplyMap.clear();m_apSupplyCarry=0;m_apSupplyReserveApplied.clear();}
 
 	// upgrade list count
 	Upgrade *upgrade;

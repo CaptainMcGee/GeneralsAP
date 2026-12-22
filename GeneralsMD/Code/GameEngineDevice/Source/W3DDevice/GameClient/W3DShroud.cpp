@@ -77,6 +77,7 @@ W3DShroud::W3DShroud()
 	m_shroudData=nullptr;
 	m_dstTextureWidth=m_numMaxVisibleCellsX=0;
 	m_dstTextureHeight=m_numMaxVisibleCellsY=0;
+	m_drawFogOfWar = (TheGlobalData && TheGlobalData->m_fogOfWarOn) ? TRUE : FALSE;
 	m_boderShroudLevel = (W3DShroudLevel)TheGlobalData->m_shroudAlpha;	//assume border is black
 	m_clearDstTexture = TRUE;	//force clearing of destination texture;
 
@@ -109,6 +110,8 @@ void W3DShroud::init(WorldHeightMap *pMap, Real worldCellSizeX, Real worldCellSi
 {
 	DEBUG_ASSERTCRASH( m_shroudData == nullptr, ("ReAcquire of existing shroud textures"));
 	DEBUG_ASSERTCRASH( pMap != nullptr, ("Shroud init with null WorldHeightMap"));
+	if (pMap == nullptr)
+		return;
 
 	Int dstTextureWidth=0;
 	Int dstTextureHeight=0;
@@ -133,6 +136,15 @@ void W3DShroud::init(WorldHeightMap *pMap, Real worldCellSizeX, Real worldCellSi
 		unsigned int depth = 1;
 		dstTextureHeight += 2;	//enlarge by 2 pixels so we can have border color all the way around.
 		TextureLoader::Validate_Texture_Size((unsigned int &)dstTextureWidth,(unsigned int &)dstTextureHeight, depth);
+	}
+
+	if (m_numCellsX <= 0 || m_numCellsY <= 0)
+	{
+		DEBUG_LOG(("W3DShroud::init clamped invalid shroud dimensions (%d x %d) to 1x1", m_numCellsX, m_numCellsY));
+		m_numCellsX = 1;
+		m_numCellsY = 1;
+		if (dstTextureWidth <= 0) dstTextureWidth = 1;
+		if (dstTextureHeight <= 0) dstTextureHeight = 1;
 	}
 
 
@@ -240,7 +252,16 @@ Bool W3DShroud::ReAcquireResources()
 //-----------------------------------------------------------------------------
 W3DShroudLevel W3DShroud::getShroudLevel(Int x, Int y)
 {
-	DEBUG_ASSERTCRASH( m_shroudData != nullptr, ("Reading empty shroud"));
+	if (m_shroudData == nullptr)
+	{
+		static Bool s_warnedReadEmptyShroud = FALSE;
+		if (!s_warnedReadEmptyShroud)
+		{
+			DEBUG_LOG(("Reading empty shroud"));
+			s_warnedReadEmptyShroud = TRUE;
+		}
+		return 0;
+	}
 
 	if (x >= 0 && y >= 0 && x < m_numCellsX && y < m_numCellsY)
 	{
@@ -261,10 +282,16 @@ W3DShroudLevel W3DShroud::getShroudLevel(Int x, Int y)
 //-----------------------------------------------------------------------------
 void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureOnly)
 {
-	DEBUG_ASSERTCRASH( m_shroudData != nullptr, ("Writing empty shroud.  Usually means that map failed to load."));
-
 	if (!m_shroudData)
+	{
+		static Bool s_warnedWriteEmptyShroud = FALSE;
+		if (!s_warnedWriteEmptyShroud)
+		{
+			DEBUG_LOG(("Writing empty shroud. Usually means that map failed to load."));
+			s_warnedWriteEmptyShroud = TRUE;
+		}
 		return;
+	}
 
 	if (x < m_numCellsX && y < m_numCellsY)
 	{

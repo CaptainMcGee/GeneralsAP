@@ -44,6 +44,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/ChinookAIUpdate.h"
@@ -1255,6 +1256,15 @@ void ChinookAIUpdate::privateGetRepaired( Object *repairDepot, CommandSourceType
 //-------------------------------------------------------------------------------------------------
 void ChinookAIUpdate::privateCombatDrop( Object* target, const Coord3D& pos, CommandSourceType cmdSource )
 {
+	if (cmdSource == CMD_FROM_PLAYER && TheArchipelagoState != nullptr
+		&& ThePlayerList != nullptr && getObject() != nullptr
+		&& getObject()->getControllingPlayer() == ThePlayerList->getLocalPlayer()
+		&& getObject()->getControllingPlayer() != nullptr
+		&& getObject()->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN
+		&& !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop"))
+	{
+		return;
+	}
 
 	//
 	// when there is a target present, we must verify that we can logically do the action when

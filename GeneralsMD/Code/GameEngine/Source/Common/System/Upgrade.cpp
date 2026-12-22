@@ -33,9 +33,11 @@
 #define DEFINE_VETERANCY_NAMES
 #include "Common/Upgrade.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/Xfer.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/Image.h"
+#include "GameLogic/ArchipelagoState.h"
 
 
 const char *const TheUpgradeTypeNames[] =
@@ -154,6 +156,7 @@ UpgradeTemplate::~UpgradeTemplate()
 //-------------------------------------------------------------------------------------------------
 Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 {
+	if (TheArchipelagoState && TheArchipelagoState->isFreeUpgradeOwnedByPlayer(player, this)) return 0;
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 	if( player->buildsInstantly() )
 	{
@@ -162,7 +165,18 @@ Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 #endif
 
 	///@todo modify this by power state of player
-	return m_buildTime * LOGICFRAMES_PER_SECOND;
+	Int buildFrames = m_buildTime * LOGICFRAMES_PER_SECOND;
+	if( TheArchipelagoState != NULL && ThePlayerList != NULL && player == ThePlayerList->getLocalPlayer() )
+	{
+		Real multiplier = TheArchipelagoState->getProductionMultiplier();
+		if( multiplier > 0.0f && multiplier != 1.0f )
+		{
+			buildFrames = (Int)((Real)buildFrames / multiplier);
+			if( buildFrames < 1 )
+				buildFrames = 1;
+		}
+	}
+	return buildFrames;
 
 }
 
@@ -171,6 +185,7 @@ Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 //-------------------------------------------------------------------------------------------------
 Int UpgradeTemplate::calcCostToBuild( Player *player ) const
 {
+	if (TheArchipelagoState && TheArchipelagoState->isFreeUpgradeOwnedByPlayer(player, this)) return 0;
 
 	///@todo modify this by any player handicaps
 	return m_cost;

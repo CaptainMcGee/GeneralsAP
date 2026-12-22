@@ -330,6 +330,11 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 	{
 		::MessageBoxW(nullptr, mesg.str(), prompt.str(), MB_OK | MB_SYSTEMMODAL | MB_ICONERROR);
 	}
+	else if (TheGlobalData && TheGlobalData->m_headless)
+	{
+		fprintf(stderr, "[Headless ReleaseCrashLocalized] %ls: %ls\n", prompt.str(), mesg.str());
+		fflush(stderr);
+	}
 
 	char prevbuf[ _MAX_PATH ];
 	char curbuf[ _MAX_PATH ];

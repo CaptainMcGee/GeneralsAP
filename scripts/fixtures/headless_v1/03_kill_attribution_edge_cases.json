@@ -1,0 +1,320 @@
+{
+  "scenarioId": "03_kill_attribution_edge_cases",
+  "description": "HIGH-04 kill attribution edge cases: stationary Combat Bike pilot-snipe, vehicle neutralization + hulk destruction zero double-pay, Neutron Blast vehicle+infantry attribution, and collateral enemy-splash kill after recent local-player damage.",
+  "map": "GC_TankGeneral",
+  "playerGeneral": "superweapon",
+  "difficulty": "normal",
+  "telemetryIntervalFrames": 3,
+  "maxFrames": 7200,
+  "maxWallClockSeconds": 120,
+  "runnerSetup": {
+    "mode": "fallback"
+  },
+  "actions": [
+    {
+      "type": "fast_forward",
+      "frames": 15,
+      "untilSpawnedChecksMin": 21,
+      "maxFrames": 240
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_bike_snipe"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "GLAVehicleCombatBike",
+      "owner": "enemy",
+      "tag": "edge_bike",
+      "checkId": "edge_pilot_snipe_bike",
+      "holdPosition": true,
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 220,
+        "dy": -140
+      }
+    },
+    {
+      "type": "spawn_unit",
+      "template": "GLAInfantryJarmenKell",
+      "owner": "local",
+      "tag": "kell_bike_sniper",
+      "pos": {
+        "anchorTag": "edge_bike",
+        "dx": -110,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "fire_weapon",
+      "tag": "kell_bike_sniper",
+      "weaponSlot": "secondary",
+      "targetTag": "edge_bike"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": "edge_pilot_snipe_bike",
+      "maxFrames": 450
+    },
+    {
+      "type": "assert",
+      "label": "combat_bike_pilot_snipe_attributed",
+      "checkComplete": "edge_pilot_snipe_bike",
+      "cashRef": "pre_bike_snipe",
+      "cashDeltaEquals": 1000,
+      "checkKillsEquals": 1
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_vehicle_snipe"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "GLATankScorpion",
+      "owner": "enemy",
+      "tag": "edge_scorpion",
+      "checkId": "edge_pilot_snipe_vehicle",
+      "hp": 120,
+      "holdPosition": true,
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 240,
+        "dy": 140
+      }
+    },
+    {
+      "type": "spawn_unit",
+      "template": "GLAInfantryJarmenKell",
+      "owner": "local",
+      "tag": "kell_veh_sniper",
+      "pos": {
+        "anchorTag": "edge_scorpion",
+        "dx": -110,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "fire_weapon",
+      "tag": "kell_veh_sniper",
+      "weaponSlot": "secondary",
+      "targetTag": "edge_scorpion"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": "edge_pilot_snipe_vehicle",
+      "maxFrames": 450
+    },
+    {
+      "type": "assert",
+      "label": "pilot_sniped_vehicle_unmanned_and_credited_once",
+      "checkComplete": "edge_pilot_snipe_vehicle",
+      "tagUnmanned": "edge_scorpion",
+      "cashRef": "pre_vehicle_snipe",
+      "cashDeltaEquals": 1000,
+      "checkKillsEquals": 2
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_hulk_finish"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "AmericaTankPaladin",
+      "owner": "local",
+      "veterancy": 3,
+      "tag": "hulk_cleaner",
+      "pos": {
+        "anchorTag": "edge_scorpion",
+        "dx": -65,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "force_attack",
+      "tag": "hulk_cleaner",
+      "targetTag": "edge_scorpion"
+    },
+    {
+      "type": "fast_forward",
+      "untilObjectDead": "edge_scorpion",
+      "maxFrames": 450
+    },
+    {
+      "type": "command",
+      "verb": "despawn",
+      "tag": "hulk_cleaner"
+    },
+    {
+      "type": "assert",
+      "label": "destroying_already_credited_unmanned_vehicle_paid_zero_extra",
+      "tagDead": "edge_scorpion",
+      "cashRef": "pre_hulk_finish",
+      "cashDeltaEquals": 0,
+      "checkKillsEquals": 2
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_neutron_shell"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaVehicleNukeLauncher",
+      "owner": "local",
+      "upgrades": ["Upgrade_ChinaNeutronShells"],
+      "tag": "neutron_cannon",
+      "pos": {
+        "anchor": "local_cc",
+        "dx": -200,
+        "dy": 160
+      }
+    },
+    {
+      "type": "spawn_unit",
+      "template": "GLATankScorpion",
+      "owner": "enemy",
+      "tag": "neutron_target_veh",
+      "checkId": "edge_neutron_vehicle",
+      "holdPosition": true,
+      "pos": {
+        "anchorTag": "neutron_cannon",
+        "dx": 230,
+        "dy": 0
+      }
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaInfantryRedguard",
+      "owner": "enemy",
+      "tag": "neutron_target_inf",
+      "checkId": "edge_neutron_infantry",
+      "holdPosition": true,
+      "pos": {
+        "anchorTag": "neutron_target_veh",
+        "dx": 6,
+        "dy": 4
+      }
+    },
+    {
+      "type": "command",
+      "verb": "switch_weapon",
+      "tag": "neutron_cannon",
+      "weaponSlot": "secondary"
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "tag": "neutron_cannon",
+      "weaponSlot": "secondary",
+      "targetTag": "neutron_target_veh"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": [
+        "edge_neutron_vehicle",
+        "edge_neutron_infantry"
+      ],
+      "maxFrames": 750
+    },
+    {
+      "type": "command",
+      "verb": "despawn",
+      "tag": "neutron_cannon"
+    },
+    {
+      "type": "assert",
+      "label": "neutron_blast_attributed_both_vehicle_and_infantry",
+      "checkComplete": [
+        "edge_neutron_vehicle",
+        "edge_neutron_infantry"
+      ],
+      "tagUnmanned": "neutron_target_veh",
+      "tagDead": "neutron_target_inf",
+      "cashRef": "pre_neutron_shell",
+      "cashDeltaEquals": 2000,
+      "checkKillsEquals": 4
+    },
+    {
+      "type": "record_snapshot",
+      "name": "pre_collateral_splash"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "ChinaTankGattling",
+      "owner": "local",
+      "count": 2,
+      "pos": {
+        "anchorCheckId": "kill_supw_vs_tank_02",
+        "dx": -80,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "template": "ChinaTankGattling",
+      "targetCheckId": "kill_supw_vs_tank_02",
+      "bindTargetTag": "splash_victim"
+    },
+    {
+      "type": "fast_forward",
+      "targetTag": "splash_victim",
+      "untilTargetHpBelowPct": 85.0,
+      "maxFrames": 300
+    },
+    {
+      "type": "command",
+      "verb": "stop",
+      "template": "ChinaTankGattling"
+    },
+    {
+      "type": "assert",
+      "label": "splash_victim_damaged_but_still_alive",
+      "tagAlive": "splash_victim",
+      "checkNotComplete": "kill_supw_vs_tank_02"
+    },
+    {
+      "type": "spawn_unit",
+      "template": "GLAVehicleBombTruck",
+      "owner": "enemy",
+      "hp": 1,
+      "holdPosition": true,
+      "tag": "enemy_splash_source",
+      "pos": {
+        "anchorTag": "splash_victim",
+        "dx": 4,
+        "dy": 0
+      }
+    },
+    {
+      "type": "command",
+      "verb": "attack",
+      "template": "ChinaTankGattling",
+      "targetTag": "enemy_splash_source"
+    },
+    {
+      "type": "fast_forward",
+      "untilCheckComplete": "kill_supw_vs_tank_02",
+      "maxFrames": 360
+    },
+    {
+      "type": "command",
+      "verb": "despawn",
+      "template": "ChinaTankGattling"
+    },
+    {
+      "type": "assert",
+      "label": "recent_local_damage_collateral_enemy_splash_credited",
+      "checkComplete": "kill_supw_vs_tank_02",
+      "outboundHasCheck": [
+        "edge_pilot_snipe_bike",
+        "edge_pilot_snipe_vehicle",
+        "edge_neutron_vehicle",
+        "edge_neutron_infantry",
+        "kill_supw_vs_tank_02"
+      ]
+    }
+  ]
+}

@@ -604,6 +604,7 @@ PushButtonData * getNewPushButtonData()
 	p->drawBorder = FALSE;
 	p->drawClock = NO_CLOCK;
 	p->overlayImage = nullptr;
+	p->archipelagoLocked = FALSE;
 	return p;
 }
 
@@ -685,6 +686,15 @@ void GadgetButtonDrawOverlayImage( GameWindow *g, const Image *image )
 		return;
 
 	pData->overlayImage = image;
+}
+
+void GadgetButtonSetArchipelagoLocked( GameWindow *g, Bool locked )
+{
+	if (!g) return;
+	PushButtonData *pData = (PushButtonData *)g->winGetUserData();
+	if (!pData) pData = getNewPushButtonData();
+	pData->archipelagoLocked = locked;
+	g->winSetUserData(pData);
 }
 
 

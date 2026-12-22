@@ -30,6 +30,7 @@
 #include "PreRTS.h" // This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/GameAudio.h"
+#include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -49,9 +50,11 @@
 #include "GameClient/GameText.h"
 
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/ExperienceTracker.h"
 
@@ -72,6 +75,8 @@ SpecialAbilityUpdate::SpecialAbilityUpdate( Thing *thing, const ModuleData* modu
   m_captureFlashPhase = 0.0f;
   m_active = false;
   m_prepFrames = 0;
+  m_apCapturePreparationFrames=0;
+  m_apCapturePlayerIndex=-1;
   m_animFrames = 0;
   m_targetID = INVALID_ID;
   m_targetPos.zero();
@@ -210,6 +215,13 @@ UpdateSleepTime SpecialAbilityUpdate::update()
 
   if( !m_active ) // Not active.
     return calcSleepTime();
+
+  if(m_apCapturePreparationFrames && (!getObject()->getControllingPlayer()
+      || getObject()->getControllingPlayer()->getPlayerIndex()!=m_apCapturePlayerIndex))
+  {
+    onExit(false);
+    return calcSleepTime();
+  }
 
   AIUpdateInterface *ai = getObject()->getAIUpdateInterface();
   if( !ai )
@@ -984,6 +996,17 @@ void SpecialAbilityUpdate::startPreparation()
 
   //Set the preparation timer
   m_prepFrames = data->m_preparationFrames;
+  m_apCapturePreparationFrames=0;
+  m_apCapturePlayerIndex=-1;
+  if(TheArchipelagoState && spTemplate->getSpecialPowerType()==SPECIAL_INFANTRY_CAPTURE_BUILDING)
+  {
+    m_prepFrames=TheArchipelagoState->getCapturePreparationFrames(getObject(),spTemplate->getSpecialPowerType(),m_prepFrames);
+    if(m_prepFrames!=data->m_preparationFrames)
+    {
+      m_apCapturePreparationFrames=m_prepFrames;
+      m_apCapturePlayerIndex=getObject()->getControllingPlayer()->getPlayerIndex();
+    }
+  }
 
   switch( spTemplate->getSpecialPowerType() )
   {
@@ -1027,7 +1050,7 @@ void SpecialAbilityUpdate::startPreparation()
                                                    MAKE_MODELCONDITION_MASK( MODELCONDITION_RAISING_FLAG ) );
       Drawable* draw = getObject()->getDrawable();
       if (draw)
-        draw->setAnimationCompletionTime(data->m_preparationFrames);
+        draw->setAnimationCompletionTime(m_prepFrames);
 
       //Warn the victim so he might have a chance to react!
       if( target && target->isLocallyViewed() )
@@ -1216,7 +1239,7 @@ Bool SpecialAbilityUpdate::continuePreparation()
         {
           Bool lastPhase = ( ((Int)m_captureFlashPhase) & 1 );// were we in a flashy phase last frame?
 
-          Real denominator = MAX(1, data->m_preparationFrames);
+          Real denominator = MAX(1, m_apCapturePreparationFrames?m_apCapturePreparationFrames:data->m_preparationFrames);
           Real increment = 1.0f - ((Real)m_prepFrames / denominator );
           m_captureFlashPhase += increment / 3.0f;
 
@@ -1381,6 +1404,25 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
       Relationship r = object->getRelationship(target);
       if ( r == ALLIES)
         return;
+
+      if ( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_DISABLE_VEHICLE_HACK
+        && TheUnlockableCheckSpawner != nullptr )
+      {
+        if ( TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( target ) )
+          return;
+        AsciiString specialPowerName = spTemplate->getName();
+        if ( TheUnlockableCheckSpawner->isProtectionActionImmune(
+          target,
+          "ACTION_DISABLE_HACK",
+          object,
+          nullptr,
+          specialPowerName.isNotEmpty() ? &specialPowerName : nullptr,
+          "DISABLED_HACKED",
+          nullptr ) )
+        {
+          return;
+        }
+      }
 
       //Disable the target for a specified amount of time.
       target->setDisabledUntil( DISABLED_HACKED, TheGameLogic->getFrame() + data->m_effectDuration );
@@ -1963,6 +2005,8 @@ Object* SpecialAbilityUpdate::findSpecialObjectWithProducerID( const Object *tar
 //-------------------------------------------------------------------------------------------------
 void SpecialAbilityUpdate::endPreparation()
 {
+	m_apCapturePreparationFrames=0;
+	m_apCapturePlayerIndex=-1;
 	getObject()->clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_IS_USING_ABILITY ) );
 	TheAudio->removeAudioEvent( m_prepSoundLoop.getPlayingHandle() );
 
@@ -2012,13 +2056,14 @@ void SpecialAbilityUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: Saved ordinary AP capture preparation duration and original player */
 // ------------------------------------------------------------------------------------------------
 void SpecialAbilityUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2069,6 +2114,22 @@ void SpecialAbilityUpdate::xfer( Xfer *xfer )
 
   // capture flash phase
   xfer->xferReal( &m_captureFlashPhase );
+	if(version>=2)
+	{
+		xfer->xferUnsignedInt(&m_apCapturePreparationFrames);
+		xfer->xferInt(&m_apCapturePlayerIndex);
+	}
+	else
+	{
+		m_apCapturePreparationFrames=0;
+		m_apCapturePlayerIndex=-1;
+	}
+	if(xfer->getXferMode()==XFER_LOAD && ((m_apCapturePreparationFrames==0 && m_apCapturePlayerIndex!=-1)
+		|| (m_apCapturePreparationFrames>0 && (!getSpecialAbilityUpdateModuleData() || !getSpecialAbilityUpdateModuleData()->m_specialPowerTemplate
+		|| getSpecialAbilityUpdateModuleData()->m_specialPowerTemplate->getSpecialPowerType()!=SPECIAL_INFANTRY_CAPTURE_BUILDING
+		|| m_apCapturePreparationFrames>getSpecialAbilityUpdateModuleData()->m_preparationFrames || m_prepFrames>m_apCapturePreparationFrames
+		|| m_apCapturePlayerIndex<0 || m_apCapturePlayerIndex>=MAX_PLAYER_COUNT))))
+		throw SC_INVALID_DATA;
 
 }
 

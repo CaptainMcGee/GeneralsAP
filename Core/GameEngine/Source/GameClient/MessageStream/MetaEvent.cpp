@@ -228,6 +228,14 @@ static const LookupListRec GameMessageMetaTypeNames[] =
 	{ "DEMO_GIVE_RANKLEVEL",											GameMessage::MSG_META_DEMO_GIVE_RANKLEVEL },
 	{ "DEMO_TAKE_RANKLEVEL",											GameMessage::MSG_META_DEMO_TAKE_RANKLEVEL },
 	{ "DEMO_GIVE_SCIENCEPURCHASEPOINTS",					GameMessage::MSG_META_DEMO_GIVE_SCIENCEPURCHASEPOINTS },
+#if defined(RTS_ZEROHOUR)
+	{ "DEMO_AP_UNLOCK_ALL",											GameMessage::MSG_META_DEMO_AP_UNLOCK_ALL },
+	{ "DEMO_AP_RESET",													GameMessage::MSG_META_DEMO_AP_RESET },
+	{ "DEMO_AP_STATUS",												GameMessage::MSG_META_DEMO_AP_STATUS },
+	{ "DEMO_AP_UNLOCK_NEXT_GENERAL",						GameMessage::MSG_META_DEMO_AP_UNLOCK_NEXT_GENERAL },
+	{ "DEMO_AP_UNLOCK_NEXT_GROUP",							GameMessage::MSG_META_DEMO_AP_UNLOCK_NEXT_GROUP },
+	{ "DEMO_AP_DUMP_TEMPLATES",								GameMessage::MSG_META_DEMO_AP_DUMP_TEMPLATES },
+#endif
 	{ "DEMO_SWITCH_TEAMS",												GameMessage::MSG_META_DEMO_SWITCH_TEAMS },
 	{ "DEMO_SWITCH_TEAMS_CHINA_USA",							GameMessage::MSG_META_DEMO_SWITCH_TEAMS_BETWEEN_CHINA_USA },
 	{ "DEMO_TOGGLE_CASHMAPDEBUG",									GameMessage::MSG_META_DEMO_TOGGLE_CASHMAPDEBUG },
@@ -600,6 +608,18 @@ void MetaEventTranslator::onKeyModStateRemoved(GameMessageDisposition &disp, Map
 //-------------------------------------------------------------------------------------------------
 void MetaEventTranslator::onKeyPressed(GameMessageDisposition &disp, Int systemKeyState, MappableKeyType keyType, MappableKeyModState keyModState)
 {
+#if defined(RTS_ZEROHOUR)
+	// Intercept bare F9 in-game before retail CommandMap.ini (TOGGLE_CONTROL_BAR) consumes it.
+	if (keyModState == NONE && keyType == MK_F9
+		&& TheGameLogic != nullptr && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
+	{
+		if ((systemKeyState & KEY_STATE_DOWN) != 0 && !(systemKeyState & KEY_STATE_AUTOREPEAT))
+			ToggleAPLogicMapOverlay();
+		disp = DESTROY_MESSAGE;
+		return;
+	}
+#endif
+
 	// TheSuperHackers @info The regular key handler only triggers events when the mapped key is pressed,
 	// not when the modifier (CTRL, ALT, SHIFT) is pressed, unless the key is MK_NONE.
 
@@ -653,6 +673,56 @@ void MetaEventTranslator::onKeyPressed(GameMessageDisposition &disp, Int systemK
 			break;
 		}
 	}
+
+#if defined(RTS_ZEROHOUR) && (defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE))
+	if (disp != DESTROY_MESSAGE && (systemKeyState & KEY_STATE_DOWN) != 0)
+	{
+		const Bool archipelagoHotkeysAllowed =
+			(TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame());
+		if (archipelagoHotkeysAllowed && keyModState == SHIFT_ALT_CTRL)
+		{
+			switch (keyType)
+			{
+				case MK_7:
+					if (dispatchArchipelagoDebugAction(ARCHIPELAGO_DEBUG_ACTION_UNLOCK_ALL))
+						disp = DESTROY_MESSAGE;
+					break;
+				case MK_8:
+					if (dispatchArchipelagoDebugAction(ARCHIPELAGO_DEBUG_ACTION_RESET))
+						disp = DESTROY_MESSAGE;
+					break;
+				case MK_9:
+					if (dispatchArchipelagoDebugAction(ARCHIPELAGO_DEBUG_ACTION_STATUS))
+						disp = DESTROY_MESSAGE;
+					break;
+				case MK_0:
+					if (dispatchArchipelagoDebugAction(ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GENERAL))
+						disp = DESTROY_MESSAGE;
+					break;
+				case MK_6:
+					if (dispatchArchipelagoDebugAction(ARCHIPELAGO_DEBUG_ACTION_UNLOCK_NEXT_GROUP))
+						disp = DESTROY_MESSAGE;
+					break;
+				case MK_4:
+					if (dispatchArchipelagoDebugAction(ARCHIPELAGO_DEBUG_ACTION_REROLL_SPAWNS))
+						disp = DESTROY_MESSAGE;
+					break;
+				case MK_5:
+					if (dispatchArchipelagoDebugAction(ARCHIPELAGO_DEBUG_ACTION_DUMP_STATE))
+						disp = DESTROY_MESSAGE;
+					break;
+#if defined(RTS_DEBUG)
+				case MK_1:
+					TheMessageStream->appendMessage(GameMessage::MSG_META_DEMO_SKIP_CUTSCENES);
+					disp = DESTROY_MESSAGE;
+					break;
+#endif
+				default:
+					break;
+			}
+		}
+	}
+#endif
 
 	if (systemKeyState & KEY_STATE_DOWN)
 	{

@@ -329,6 +329,8 @@ public:
 	void setMaxAcceleration(Real accel) { m_maxAccel = accel; }
 	void setMaxBraking(Real braking) { m_maxBraking = braking; }
 	void setMaxTurnRate(Real turn) { m_maxTurnRate = turn; }
+	void setSpeedMultiplier(Real mult) { m_speedMultiplier = mult; }
+	Real getSpeedMultiplier() const { return m_speedMultiplier; }
 	void setAllowInvalidPosition(Bool allow) { setFlag(ALLOW_INVALID_POSITION, allow); }
 	void setCloseEnoughDist( Real dist ) { m_closeEnoughDist = dist; }
 	void setCloseEnoughDist3D( Bool setting ) { setFlag(IS_CLOSE_ENOUGH_DIST_3D, setting); }
@@ -464,6 +466,7 @@ private:
 	Real				m_maxAccel;
 	Real				m_maxBraking;
 	Real				m_maxTurnRate;
+	Real				m_speedMultiplier;  ///< Runtime speed multiplier (default 1.0). Applied to template speed in getMaxSpeedForCondition/getMaxAcceleration.
 	Real				m_closeEnoughDist;
 #ifdef CIRCLE_FOR_LANDING
 	Real				m_circleThresh;

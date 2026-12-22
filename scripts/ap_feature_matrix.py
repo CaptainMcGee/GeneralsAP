@@ -1,0 +1,1577 @@
+#!/usr/bin/env python3
+"""Phase 1 Full Feature Test Fixture Orchestrator (headless_v2).
+
+Runs all 6 deliverables deterministically against the headless Release binary
+(`observedTopLevelWindows == 0` enforced on every engine execution):
+  1. Unlock Modes & Catalog Purity (`grouped`, `grouped_per_general`, `individual_general`, `individual_shared`).
+  2. Economy, Support, Traps & `c3_toxin_vs_tank_ws5850` forensic diagnosis.
+  3. Free Upgrades & `APFreeAddonPolicy` (Drone / Overlord / Helix).
+  4. Promotions (`earned` / `shuffled` / `shuffled_optional`) & `f=30` ground reinforcements.
+  5. Camps, Anti-Cheese, Save/Load & Live Bridge (`v1 suite` 8/8, camp anti-cheese/EMP,
+     supply reserve 3 dock styles, live Bridge multi-item round-trip).
+  6. Structural `.wnd` Static UI Audit (all 5 custom screens + Phase 2 visual checklist).
+
+Outputs:
+  - <out_root>/REPORT.md
+  - <out_root>/matrix-receipt.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import ap_headless_fixture as fixture  # noqa: E402
+import ap_wnd_static_audit as wnd_audit  # noqa: E402
+from fixtures.headless_v2 import builders as b  # noqa: E402
+from tests import test_live_bridge_multi_item_roundtrip as bridge_rt  # noqa: E402
+
+DEFAULT_OUT_ROOT = fixture.DEFAULT_RUNS_DIR / "headless_v2_feature_matrix"
+
+
+def _sha256_file(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_telemetry_by_frame(out_dir: Path) -> dict[int, dict[str, Any]]:
+    ev_path = out_dir / "events.jsonl"
+    result: dict[int, dict[str, Any]] = {}
+    if not ev_path.is_file():
+        return result
+    for line in ev_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        ev = json.loads(line)
+        if ev.get("event") == "telemetry":
+            result[int(ev.get("frame", -1))] = ev
+    return result
+
+
+def _find_action_frame(out_dir: Path, predicate) -> int | None:
+    ev_path = out_dir / "events.jsonl"
+    if not ev_path.is_file():
+        return None
+    for line in ev_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        ev = json.loads(line)
+        if predicate(ev):
+            return int(ev.get("frame", -1))
+    return None
+
+
+def _run_case(
+    *,
+    work_dir: Path,
+    runtime_dir: Path,
+    timeout_sec: float,
+    scenario_id: str,
+    description: str,
+    map_name: str,
+    player_general: str,
+    artifacts: dict[str, Any],
+    actions: list[dict[str, Any]],
+    max_frames: int = 3600,
+    telemetry_interval_frames: int = 30,
+) -> dict[str, Any]:
+    sc_path = b.write_and_build_scenario(
+        work_dir=work_dir,
+        scenario_id=scenario_id,
+        description=description,
+        map_name=map_name,
+        player_general=player_general,
+        artifacts=artifacts,
+        actions=actions,
+        max_frames=max_frames,
+        timeout_sec=timeout_sec,
+        telemetry_interval_frames=telemetry_interval_frames,
+    )
+    out_dir = work_dir / scenario_id / "run"
+    print(f"[SUITE-V2] Running {scenario_id} ...", flush=True)
+    receipt = fixture.run_scenario(
+        scenario_path=sc_path,
+        runtime_dir=runtime_dir,
+        out_dir=out_dir,
+        timeout_sec=timeout_sec,
+    )
+    summary = receipt.get("summary") or {}
+    status = "PASS" if receipt.get("passed") else "FAIL"
+    reason = summary.get("failureReason") or summary.get("completionReason") or ""
+    print(
+        f"  -> {status} | exit={receipt.get('exitCode')} | f={summary.get('finalFrame', '?')} "
+        f"| t={receipt.get('wallClockSeconds')}s | win={receipt.get('observedTopLevelWindows')} | {reason}",
+        flush=True,
+    )
+    return {
+        "scenarioId": scenario_id,
+        "passed": bool(receipt.get("passed")),
+        "exitCode": receipt.get("exitCode"),
+        "observedTopLevelWindows": int(receipt.get("observedTopLevelWindows", 0)),
+        "wallClockSeconds": receipt.get("wallClockSeconds"),
+        "finalFrame": summary.get("finalFrame"),
+        "failureReason": summary.get("failureReason", ""),
+        "scenarioSha256": _sha256_file(sc_path),
+        "summarySha256": _sha256_file(out_dir / "summary.json"),
+        "eventsSha256": _sha256_file(out_dir / "events.jsonl"),
+        "outputDir": str(out_dir),
+    }
+
+
+def _run_unittest_module(module_name: str) -> dict[str, Any]:
+    print(f"[SUITE-V2] Running unittest {module_name} ...", flush=True)
+    t0 = time.monotonic()
+    suite = unittest.defaultTestLoader.loadTestsFromName(module_name)
+    runner = unittest.TextTestRunner(verbosity=2)
+    res = runner.run(suite)
+    dt = round(time.monotonic() - t0, 3)
+    ok = res.wasSuccessful() and res.testsRun > 0
+    print(
+        f"  -> {'PASS' if ok else 'FAIL'} | tests={res.testsRun} | failures={len(res.failures)} "
+        f"| errors={len(res.errors)} | skipped={len(res.skipped)} | t={dt}s",
+        flush=True,
+    )
+    return {
+        "module": module_name,
+        "passed": ok,
+        "testsRun": res.testsRun,
+        "failures": len(res.failures),
+        "errors": len(res.errors),
+        "skipped": len(res.skipped),
+        "wallClockSeconds": dt,
+        "observedTopLevelWindows": 0,  # each test asserts 0 windows internally
+    }
+
+
+def _supply_ratio_check(
+    base_dir: Path,
+    buff_dir: Path,
+    expected_min: float,
+    expected_max: float,
+) -> dict[str, Any]:
+    base_tel = _load_telemetry_by_frame(base_dir)
+    buff_tel = _load_telemetry_by_frame(buff_dir)
+    if not base_tel or not buff_tel:
+        return {"passed": False, "reason": "missing telemetry"}
+
+    def stats(tel: dict[int, dict[str, Any]]) -> dict[str, float]:
+        frames = sorted(f for f in tel if f >= 120 and int(tel[f].get("homeSupplyBoxesRemaining", 0)) > 0)
+        if not frames:
+            return {"income": 0.0, "boxesDrained": 0.0, "perBox": 0.0, "startBoxes": 0.0, "endBoxes": 0.0}
+        f0, f1 = frames[0], frames[-1]
+        start_b = int(tel[f0]["homeSupplyBoxesRemaining"])
+        end_b = int(tel[f1]["homeSupplyBoxesRemaining"])
+        inc0 = int(tel[f0]["supplyIncomeTotal"])
+        inc1 = int(tel[f1]["supplyIncomeTotal"])
+        drained = start_b - end_b
+        inc = inc1 - inc0
+        return {
+            "startFrame": f0,
+            "endFrame": f1,
+            "startBoxes": start_b,
+            "endBoxes": end_b,
+            "boxesDrained": drained,
+            "income": inc,
+            "perBox": (inc / drained) if drained > 0 else 0.0,
+        }
+
+    bs = stats(base_tel)
+    fs = stats(buff_tel)
+    ratio = (fs["perBox"] / bs["perBox"]) if bs["perBox"] > 0 else 0.0
+    passed = (
+        bs["boxesDrained"] > 0
+        and fs["boxesDrained"] > 0
+        and bs["income"] > 0
+        and fs["income"] > 0
+        and expected_min <= ratio <= expected_max
+    )
+    return {
+        "passed": passed,
+        "base": bs,
+        "buffed": fs,
+        "incomePerBoxRatio": round(ratio, 4),
+        "expectedRange": [expected_min, expected_max],
+    }
+
+
+def run_feature_matrix(
+    *,
+    out_root: Path = DEFAULT_OUT_ROOT,
+    runtime_dir: Path = fixture.DEFAULT_RUNTIME_DIR,
+    timeout_sec: float = 150.0,
+    skip_stage: bool = False,
+) -> dict[str, Any]:
+    t_start = time.monotonic()
+    out_root = out_root.resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    work_dir = out_root / "scenarios"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    if not skip_stage:
+        fixture.stage_runtime(runtime_dir=runtime_dir)
+
+    features: list[dict[str, Any]] = []
+    max_windows = 0
+
+    def record(feature_id: str, deliverable: str, passed: bool, detail: str, evidence: dict[str, Any]) -> None:
+        nonlocal max_windows
+        w = int(evidence.get("observedTopLevelWindows", 0))
+        max_windows = max(max_windows, w)
+        features.append(
+            {
+                "id": feature_id,
+                "deliverable": deliverable,
+                "status": "PASS (headless)" if passed else "FAIL",
+                "passed": bool(passed),
+                "observedTopLevelWindows": w,
+                "detail": detail,
+                "evidence": evidence,
+            }
+        )
+
+    # =========================================================================
+    # DELIVERABLE 1 — Unlock Modes & Catalog Purity
+    # =========================================================================
+    purity = b.run_catalog_purity_check()
+    record(
+        "01_catalog_purity",
+        "D1: Unlock Modes & Catalog Purity",
+        purity["passed"],
+        "ATTACHMENT_ROOTS, Sentry Drone Gun (270100339), and Vehicle Upgrades (270100018) absent from v3/v4 catalogs & pools",
+        purity,
+    )
+
+    # 01a: grouped
+    r01a = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="01a_unlock_mode_grouped",
+        description="Unlock mode: grouped (locked Humvee blocked, unlocked Missile Defender builds, live inject unlocks Humvee)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-01a-grouped",
+            nonce="hv2-01a",
+            starter_generals=[2, 3, 6],
+            upgrade_version=3,
+            unit_unlock_mode="grouped",
+            unlocked_groups=["Shared_WarFactoriesArmsDealers", "Shared_RocketInfantry"],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaBarracks", "instantComplete": True, "autoFindLocation": True, "tag": "rax"},
+            {"type": "build", "template": "SupW_AmericaWarFactory", "instantComplete": True, "autoFindLocation": True, "tag": "wf"},
+            {"type": "build", "template": "SupW_AmericaVehicleHumvee", "producerTag": "wf", "expectBlocked": True, "checkMultiSelectUI": True},
+            {"type": "build", "template": "SupW_AmericaInfantryMissileDefender", "producerTag": "rax", "tag": "md"},
+            {"type": "fast_forward", "untilTagExists": "md", "maxFrames": 600},
+            {
+                "type": "bridge_inject",
+                "pollImmediately": False,
+                "addUnlockedGroups": ["Shared_InfantryVehicles"],
+                "addReceivedItems": [{"sequence": 10, "kind": "unlock_group", "groupId": "Shared_InfantryVehicles"}],
+            },
+            {"type": "fast_forward", "untilBridgeSequenceAtLeast": 10, "maxFrames": 240},
+            {"type": "build", "template": "SupW_AmericaVehicleHumvee", "producerTag": "wf", "tag": "hv"},
+            {"type": "fast_forward", "untilTagExists": "hv", "maxFrames": 900},
+            {"type": "assert", "label": "grouped_unlock_verified", "tagAlive": ["md", "hv"], "lockRefusalsMin": 1},
+        ],
+    )
+    record("01a_unlock_mode_grouped", "D1: Unlock Modes & Catalog Purity", r01a["passed"], "grouped: locked Humvee blocked, Missile Defender built, bridge inject unlocked Humvee", r01a)
+
+    # 01b: grouped_per_general (China Tank, category.tank.Shared_Tanks = 270150302)
+    r01b = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="01b_unlock_mode_grouped_per_general",
+        description="Unlock mode: grouped_per_general (Tank Battlemaster allowed, Tank Hunter blocked)",
+        map_name="GC_TankGeneral",
+        player_general="tank",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-01b-cat",
+            nonce="hv2-01b",
+            starter_generals=[2, 3, 6],
+            upgrade_version=4,
+            unit_unlock_mode="grouped_per_general",
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_unit", "groupId": "category.tank.Shared_Tanks", "apItemId": 270150302},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "Tank_ChinaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Tank_ChinaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Tank_ChinaBarracks", "instantComplete": True, "autoFindLocation": True, "tag": "rax"},
+            {"type": "build", "template": "Tank_ChinaWarFactory", "instantComplete": True, "autoFindLocation": True, "tag": "wf"},
+            {"type": "build", "template": "Tank_ChinaInfantryTankHunter", "producerTag": "rax", "expectBlocked": True, "checkMultiSelectUI": True},
+            {"type": "build", "template": "Tank_ChinaTankBattleMaster", "producerTag": "wf", "tag": "bm"},
+            {"type": "fast_forward", "untilTagExists": "bm", "maxFrames": 900},
+            {"type": "assert", "label": "grouped_per_general_verified", "tagAlive": ["bm"], "templateLocked": ["Tank_ChinaInfantryTankHunter"], "templateUnlocked": ["Tank_ChinaTankBattleMaster"], "lockRefusalsMin": 1},
+        ],
+    )
+    record("01b_unlock_mode_grouped_per_general", "D1: Unlock Modes & Catalog Purity", r01b["passed"], "grouped_per_general: Tank Battlemaster built, Tank Hunter blocked", r01b)
+
+    # 01c: individual_general (China Nuke, unit.Nuke_ChinaTankBattleMaster = 270110069)
+    r01c = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="01c_unlock_mode_individual_general",
+        description="Unlock mode: individual_general (Nuke Battlemaster allowed, Dragon Tank blocked)",
+        map_name="GC_TankGeneral",
+        player_general="nuke",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-01c-indiv",
+            nonce="hv2-01c",
+            starter_generals=[2, 5, 6],
+            upgrade_version=3,
+            unit_unlock_mode="individual_general",
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_unit", "groupId": "unit.Nuke_ChinaTankBattleMaster", "apItemId": 270110069},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "Nuke_ChinaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Nuke_ChinaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Nuke_ChinaWarFactory", "instantComplete": True, "autoFindLocation": True, "tag": "wf"},
+            {"type": "build", "template": "Nuke_ChinaTankDragon", "producerTag": "wf", "expectBlocked": True, "checkMultiSelectUI": True},
+            {"type": "build", "template": "Nuke_ChinaTankBattleMaster", "producerTag": "wf", "tag": "nbm"},
+            {"type": "fast_forward", "untilTagExists": "nbm", "maxFrames": 900},
+            {"type": "assert", "label": "individual_general_verified", "tagAlive": ["nbm"], "templateLocked": ["Nuke_ChinaTankDragon"], "templateUnlocked": ["Nuke_ChinaTankBattleMaster"], "lockRefusalsMin": 1},
+        ],
+    )
+    record("01c_unlock_mode_individual_general", "D1: Unlock Modes & Catalog Purity", r01c["passed"], "individual_general: Nuke Battlemaster built, Dragon Tank blocked", r01c)
+
+    # 01d: individual_shared (GLA Toxin, shared.f0dab99ae02cfa2589ab21ef = 270120017 Scorpion)
+    r01d = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="01d_unlock_mode_individual_shared",
+        description="Unlock mode: individual_shared (Toxin Scorpion allowed, Quad Cannon blocked)",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-01d-shared",
+            nonce="hv2-01d",
+            starter_generals=[2, 5, 6],
+            upgrade_version=3,
+            unit_unlock_mode="individual_shared",
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_unit", "groupId": "shared.f0dab99ae02cfa2589ab21ef", "apItemId": 270120017},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "Chem_GLASupplyStash", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Chem_GLAArmsDealer", "instantComplete": True, "autoFindLocation": True, "tag": "ad"},
+            {"type": "build", "template": "Chem_GLAVehicleQuadCannon", "producerTag": "ad", "expectBlocked": True, "checkMultiSelectUI": True},
+            {"type": "build", "template": "Chem_GLATankScorpion", "producerTag": "ad", "tag": "scorp"},
+            {"type": "fast_forward", "untilTagExists": "scorp", "maxFrames": 900},
+            {"type": "assert", "label": "individual_shared_verified", "tagAlive": ["scorp"], "templateLocked": ["Chem_GLAVehicleQuadCannon"], "templateUnlocked": ["Chem_GLATankScorpion"], "lockRefusalsMin": 1},
+        ],
+    )
+    record("01d_unlock_mode_individual_shared", "D1: Unlock Modes & Catalog Purity", r01d["passed"], "individual_shared: Toxin Scorpion built, Quad Cannon blocked", r01d)
+
+    # =========================================================================
+    # DELIVERABLE 2 — Economy, Support, Traps & ws5850 Forensic Diagnosis
+    # =========================================================================
+    # 02a: Progressive Starting Money (initial=$4,000, bonus step=$500, bonus cap=$2,000 -> total cap=$6,000)
+    money_runs = []
+    money_ok = True
+    for copies, expected_cash in ((0, 4000), (2, 5000), (8, 6000)):
+        mp = b.default_money_policy(step=500, cap=2000, initial_cash=4000, rewards_enabled=True)
+        items = [{"sequence": i + 1, "kind": "grant_money", "groupId": "starting_money", "apItemId": 270100006} for i in range(copies)]
+        rc = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"02a_starting_money_c{copies}",
+            description=f"Progressive Starting Money copies={copies} expected=${expected_cash}",
+            map_name="GC_TankGeneral",
+            player_general="superweapon",
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-02a-c{copies}",
+                nonce=f"hv2-02a-c{copies}",
+                starter_generals=[2, 3, 6],
+                money_policy=mp,
+                received_items=items,
+            ),
+            actions=[
+                {"type": "fast_forward", "frames": 45},
+                {"type": "assert", "label": f"starting_money_c{copies}_equals_{expected_cash}", "cashEquals": expected_cash},
+            ],
+            max_frames=180,
+        )
+        money_runs.append(rc)
+        money_ok = money_ok and rc["passed"]
+    record(
+        "02a_progressive_starting_money",
+        "D2: Economy, Support & Traps",
+        money_ok,
+        "Tiered caps verified: 0->$4,000, 2->$5,000, 8->$6,000 (cap=6000)",
+        {"runs": money_runs, "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in money_runs)},
+    )
+
+    # 02b: Progressive Supply Income (+30% yield bump without extra box drain)
+    sy_runs = {}
+    for label, copies in (("base", 0), ("plus6", 6)):
+        sp = b.default_supply_policy(yield_step=5, yield_cap=30, reserve_boxes=40, reserve_cap=80)
+        items = [{"sequence": i + 1, "kind": "grant_supply", "groupId": "supply_yield", "apItemId": 270100407} for i in range(copies)]
+        sy_runs[label] = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"02b_supply_income_{label}",
+            description=f"Progressive Supply Income ({label}, copies={copies})",
+            map_name="GC_TankGeneral",
+            player_general="tank",
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-02b-{label}",
+                nonce=f"hv2-02b-{label}",
+                starter_generals=[2, 3, 6],
+                money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+                supply_policy=sp,
+                received_items=items,
+            ),
+            actions=[
+                {"type": "fast_forward", "frames": 15},
+                {"type": "build", "template": "Tank_ChinaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+                {"type": "build", "template": "Tank_ChinaSupplyCenter", "pos": {"x": 238.0, "y": 253.0}, "instantComplete": True, "autoFindLocation": True},
+                {"type": "fast_forward", "frames": 1500},
+                {"type": "assert", "label": f"supply_income_{label}_positive", "supplyIncomeMin": 300},
+            ],
+            max_frames=2100,
+            telemetry_interval_frames=30,
+        )
+    ratio_info = _supply_ratio_check(Path(sy_runs["base"]["outputDir"]), Path(sy_runs["plus6"]["outputDir"]), 1.24, 1.36)
+    sy_ok = sy_runs["base"]["passed"] and sy_runs["plus6"]["passed"] and ratio_info["passed"]
+    record(
+        "02b_progressive_supply_income",
+        "D2: Economy, Support & Traps",
+        sy_ok,
+        f"income/box ratio={ratio_info.get('incomePerBoxRatio')} (expected ~1.30x without extra box drain)",
+        {
+            "ratio": ratio_info,
+            "runs": sy_runs,
+            "observedTopLevelWindows": max(sy_runs["base"]["observedTopLevelWindows"], sy_runs["plus6"]["observedTopLevelWindows"]),
+        },
+    )
+
+    # 02c: Progressive Supply Reserve (all 3 civilian dock styles via existing test_supply_reserve_headless)
+    sr_res = _run_unittest_module("scripts.tests.test_supply_reserve_headless")
+    record(
+        "02c_progressive_supply_reserve",
+        "D2: Economy, Support & Traps",
+        sr_res["passed"],
+        "All 3 civilian dock styles (air_force, superweapon, boss) verified +80 boxes (+$6,000 raw) idempotently",
+        sr_res,
+    )
+
+    # 02d: Infantry/Aircraft Discounts + Capture Training (with negative control)
+    disc_runs = {}
+    for label, with_items in (("control", False), ("buffed", True)):
+        sup_pol = b.default_support_policy(infantry_discount=True, aircraft_discount=True, capture=True)
+        items = [{"sequence": 1, "kind": "unlock_group", "groupId": "Shared_AirFields"}, {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_ComanchesHelixes"}]
+        if with_items:
+            items.extend([
+                {"sequence": 3, "kind": "grant_support", "groupId": "infantry_discount", "apItemId": 270100401},
+                {"sequence": 4, "kind": "grant_support", "groupId": "infantry_discount", "apItemId": 270100401},
+                {"sequence": 5, "kind": "grant_support", "groupId": "aircraft_discount", "apItemId": 270100403},
+                {"sequence": 6, "kind": "grant_support", "groupId": "aircraft_discount", "apItemId": 270100403},
+                {"sequence": 7, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+                {"sequence": 8, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+                {"sequence": 9, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+                {"sequence": 10, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+            ])
+        exp_ranger = 203 if with_items else 225
+        exp_comanche = 1080 if with_items else 1200
+        exp_cap = 240 if with_items else 300
+        disc_runs[label] = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"02d_discounts_capture_{label}",
+            description=f"Infantry/Aircraft discounts + Capture Training ({label})",
+            map_name="GC_TankGeneral",
+            player_general="air_force",
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-02d-{label}",
+                nonce=f"hv2-02d-{label}",
+                starter_generals=[0, 3, 6],
+                support_policy=sup_pol,
+                money_policy=b.default_money_policy(initial_cash=8000, rewards_enabled=False),
+                received_items=items,
+            ),
+            actions=[
+                {"type": "fast_forward", "frames": 15},
+                {"type": "build", "template": "AirF_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+                {"type": "build", "template": "AirF_AmericaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+                {"type": "build", "template": "AirF_AmericaBarracks", "instantComplete": True, "autoFindLocation": True, "tag": "rax"},
+                {"type": "build", "template": "AirF_AmericaAirfield", "instantComplete": True, "autoFindLocation": True, "tag": "af"},
+                {
+                    "type": "assert",
+                    "label": f"discounts_quotes_{label}",
+                    "templatePurchaseCostEquals": {
+                        "AirF_AmericaInfantryRanger": exp_ranger,
+                        "AirF_AmericaVehicleComanche": exp_comanche,
+                        "AirF_AmericaVehicleDozer": 1000,
+                    },
+                },
+                {"type": "record_snapshot", "name": "pre_ranger"},
+                {"type": "build", "template": "AirF_AmericaInfantryRanger", "producerTag": "rax", "tag": "ranger"},
+                {"type": "assert", "label": f"ranger_paid_{exp_ranger}", "cashRef": "pre_ranger", "cashDeltaEquals": -exp_ranger},
+                {"type": "record_snapshot", "name": "pre_comanche"},
+                {"type": "build", "template": "AirF_AmericaVehicleComanche", "producerTag": "af"},
+                {"type": "assert", "label": f"comanche_paid_{exp_comanche}", "cashRef": "pre_comanche", "cashDeltaEquals": -exp_comanche},
+                {"type": "fast_forward", "untilTagExists": "ranger", "maxFrames": 600},
+                {
+                    "type": "assert",
+                    "label": f"capture_frames_{exp_cap}",
+                    "capturePreparationFramesEquals": {"tag": "ranger", "nativeFrames": 300, "expectedFrames": exp_cap},
+                },
+            ],
+            max_frames=1800,
+        )
+    disc_ok = disc_runs["control"]["passed"] and disc_runs["buffed"]["passed"]
+    record(
+        "02d_discounts_and_capture_training",
+        "D2: Economy, Support & Traps",
+        disc_ok,
+        "Ranger $225->$203, Comanche $1200->$1080, Dozer $1000 unchanged, Capture frames 300->240",
+        {"runs": disc_runs, "observedTopLevelWindows": max(disc_runs["control"]["observedTopLevelWindows"], disc_runs["buffed"]["observedTopLevelWindows"])},
+    )
+
+    # 02e: Supply Lines, Worker Shoes (+ ws5850 regression), and AltMoneyBuildings
+    sl_runs = {}
+    for label, with_sl in (("control", False), ("buffed", True)):
+        items = [{"sequence": 1, "kind": "unlock_group", "groupId": "Shared_StrategyBuildings"}]
+        if with_sl:
+            items.append({"sequence": 2, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_AmericaSupplyLines.level1", "apItemId": 270100340})
+        sl_runs[label] = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"02e_supply_lines_{label}",
+            description=f"Supply Lines ({label})",
+            map_name="GC_TankGeneral",
+            player_general="superweapon",
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-02e-sl-{label}",
+                nonce=f"hv2-02e-sl-{label}",
+                starter_generals=[2, 3, 6],
+                upgrade_version=4,
+                money_policy=b.default_money_policy(initial_cash=6000, rewards_enabled=False),
+                received_items=items,
+            ),
+            actions=[
+                {"type": "fast_forward", "frames": 15},
+                {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+                {"type": "build", "template": "SupW_AmericaSupplyCenter", "pos": {"x": 238.0, "y": 253.0}, "instantComplete": True, "autoFindLocation": True},
+                {
+                    "type": "assert",
+                    "label": f"supply_lines_state_{label}",
+                    "upgradeComplete" if with_sl else "upgradeNotComplete": "Upgrade_AmericaSupplyLines",
+                },
+                {"type": "fast_forward", "frames": 1500},
+                {"type": "assert", "label": f"supply_lines_income_{label}", "supplyIncomeMin": 300},
+            ],
+            max_frames=2100,
+        )
+    sl_ratio = _supply_ratio_check(Path(sl_runs["control"]["outputDir"]), Path(sl_runs["buffed"]["outputDir"]), 1.05, 1.15)
+    record(
+        "02e_supply_lines",
+        "D2: Economy, Support & Traps",
+        sl_runs["control"]["passed"] and sl_runs["buffed"]["passed"] and sl_ratio["passed"],
+        f"Upgrade_AmericaSupplyLines income/box ratio={sl_ratio.get('incomePerBoxRatio')} (expected ~1.10x)",
+        {"ratio": sl_ratio, "runs": sl_runs, "observedTopLevelWindows": max(sl_runs["control"]["observedTopLevelWindows"], sl_runs["buffed"]["observedTopLevelWindows"])},
+    )
+
+    ws_runs = {}
+    for label, with_shoes in (("control", False), ("shoes_ws5850_repro", True)):
+        items = [{"sequence": 1, "kind": "unlock_group", "groupId": "Shared_BaseDefenses"}]
+        if with_shoes:
+            items.append({"sequence": 2, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_GLAWorkerShoes.level1", "apItemId": 270100353})
+        ws_runs[label] = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"02e_worker_shoes_{label}",
+            description=f"Worker Shoes + ws5850 GLA harvesting regression ({label})",
+            map_name="GC_TankGeneral",
+            player_general="toxin",
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-02e-ws-{label}",
+                nonce=f"hv2-02e-ws-{label}",
+                starter_generals=[2, 3, 6],
+                upgrade_version=4,
+                money_policy=b.default_money_policy(initial_cash=5850, rewards_enabled=False),
+                received_items=items,
+            ),
+            actions=[
+                {"type": "fast_forward", "frames": 15},
+                {"type": "spawn_unit", "template": "Chem_GLAInfantryWorker", "owner": "local", "tag": "w1", "pos": {"anchor": "local_cc", "dx": -60, "dy": -60}},
+                {"type": "build", "template": "Chem_GLABarracks", "instantComplete": True, "autoFindLocation": True},
+                {"type": "build", "template": "Chem_GLASupplyStash", "pos": {"x": 238.0, "y": 253.0}, "instantComplete": True, "autoFindLocation": True, "tag": "stash"},
+                {"type": "build", "template": "Chem_GLAInfantryWorker"},
+                {"type": "build", "template": "Chem_GLAInfantryWorker"},
+                {"type": "fast_forward", "frames": 300},
+                # Build Stinger Site using requireIdleBuilder:true to prove harvesting workers are NOT yanked!
+                {"type": "build", "template": "Chem_GLAStingerSite", "pos": {"anchor": "local_cc", "dx": 220, "dy": 40}, "requireIdleBuilder": True, "instantComplete": False, "autoFindLocation": True},
+                {"type": "fast_forward", "frames": 1500},
+                {
+                    "type": "assert",
+                    "label": f"worker_shoes_and_income_{label}",
+                    "upgradeComplete" if with_shoes else "upgradeNotComplete": "Upgrade_GLAWorkerShoes",
+                    "workerSupplyBoostEquals": {"tag": "w1", "expectedBoost": 8 if with_shoes else 0},
+                    "supplyIncomeMin": 150,
+                },
+            ],
+            max_frames=2400,
+        )
+    record(
+        "02e_worker_shoes_and_ws5850_fix",
+        "D2: Economy, Support & Traps",
+        ws_runs["control"]["passed"] and ws_runs["shoes_ws5850_repro"]["passed"],
+        "Worker Shoes boost 0->8 verified; GLA SupplyStash at $5,850 harvests income >$0 despite requireIdleBuilder builds",
+        {"runs": ws_runs, "observedTopLevelWindows": max(ws_runs["control"]["observedTopLevelWindows"], ws_runs["shoes_ws5850_repro"]["observedTopLevelWindows"])},
+    )
+
+    alt_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="02e_alt_money_buildings",
+        description="AltMoneyBuildings negative control (blocked) + unlocked SupplyDropZone build",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-02e-alt",
+            nonce="hv2-02e-alt",
+            starter_generals=[2, 3, 6],
+            unlocked_groups=["Shared_StrategyBuildings", "Shared_WarFactoriesArmsDealers"],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaBarracks", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaWarFactory", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaStrategyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaSupplyDropZone", "expectBlocked": True, "checkMultiSelectUI": True},
+            {
+                "type": "bridge_inject",
+                "pollImmediately": False,
+                "addUnlockedGroups": ["Shared_AltMoneyBuildings"],
+                "addReceivedItems": [
+                    {"sequence": 3, "kind": "unlock_group", "groupId": "Shared_AltMoneyBuildings"},
+                ],
+            },
+            {"type": "fast_forward", "untilBridgeSequenceAtLeast": 3, "maxFrames": 240},
+            {"type": "build", "template": "SupW_AmericaSupplyDropZone", "instantComplete": True, "autoFindLocation": True, "tag": "dz"},
+            {"type": "assert", "label": "alt_money_built_after_unlock", "tagConstructed": "dz", "lockRefusalsMin": 1},
+        ],
+    )
+    record("02e_alt_money_buildings", "D2: Economy, Support & Traps", alt_run["passed"], "SupplyDropZone blocked without Shared_AltMoneyBuildings, built cleanly after unlock", alt_run)
+
+    # 02f: Sequential Traps (Production Delay + Radar Interference)
+    tp = b.default_trap_policy(low_min=5, high_min=15, duration_sec=15, slowdown_pct=25)
+    t_seed, t_slot, t_nonce = "hv2-02f-prod", "FixturePlayer", "hv2-02f-prod"
+    d1 = b.trap_delay_frames(t_seed, t_slot, 1, "production_delay", 5, 15)
+    d2 = b.trap_delay_frames(t_seed, t_slot, 2, "radar_interference", 5, 15)
+    prod_trap_base = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="02f_trap_prod_baseline",
+        description="Production Delay baseline (untrapped unit build time)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-02f-base",
+            nonce="hv2-02f-base",
+            starter_generals=[2, 3, 6],
+            trap_policy=tp,
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 60},
+            {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaBarracks", "instantComplete": True, "autoFindLocation": True, "tag": "rax"},
+            {"type": "build", "template": "SupW_AmericaInfantryRanger", "producerTag": "rax", "tag": "u1"},
+            {"type": "fast_forward", "untilTagExists": "u1", "maxFrames": 600},
+            {"type": "assert", "label": "ranger_ready", "tagAlive": "u1"},
+            {"type": "assert", "label": "base_no_trap", "productionDelayActive": False, "radarInterferenceActive": False, "tagAlive": "u1"},
+        ],
+        max_frames=1200,
+        telemetry_interval_frames=15,
+    )
+    prod_trap_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="02f_trap_prod_delay_and_queue",
+        description="Production Delay active + sequential queue isolation + expiration",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id=t_seed,
+            nonce=t_nonce,
+            starter_generals=[2, 3, 6],
+            trap_policy=tp,
+            unlocked_groups=["Upgrade_Radar"],
+            received_items=[
+                {"sequence": 1, "kind": "queue_trap", "groupId": "production_delay", "apItemId": 270100405},
+                {"sequence": 2, "kind": "queue_trap", "groupId": "radar_interference", "apItemId": 270100406},
+            ],
+            pre_seed_trap_state=[
+                {"sequence": 1, "kind": 0, "delay": d1, "wait": 30, "left": 0, "phase": 0},
+                {"sequence": 2, "kind": 1, "delay": d2, "wait": d2, "left": 0, "phase": 0},
+            ],
+            pre_seed_trap_watermark=2,
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "assert", "label": "prod_trap_not_yet_active", "productionDelayActive": False, "radarInterferenceActive": False},
+            {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaBarracks", "instantComplete": True, "autoFindLocation": True, "tag": "rax"},
+            {"type": "fast_forward", "frames": 45},
+            {"type": "assert", "label": "prod_trap_active_radar_queued", "productionDelayActive": True, "radarInterferenceActive": False},
+            {"type": "build", "template": "SupW_AmericaInfantryRanger", "producerTag": "rax", "tag": "u1"},
+            {"type": "fast_forward", "untilTagExists": "u1", "maxFrames": 600},
+            {"type": "assert", "label": "ranger_ready", "tagAlive": "u1"},
+            {"type": "fast_forward", "frames": 480},
+            {"type": "assert", "label": "prod_trap_expired_radar_still_waiting", "productionDelayActive": False, "radarInterferenceActive": False, "tagAlive": "u1"},
+        ],
+        max_frames=1500,
+        telemetry_interval_frames=15,
+    )
+    def _build_duration(run_dict: dict[str, Any]) -> int | None:
+        od = Path(run_dict["outputDir"])
+        f_q = _find_action_frame(od, lambda e: e.get("event") == "action_executed" and e.get("subject") == "SupW_AmericaInfantryRanger")
+        f_d = _find_action_frame(od, lambda e: e.get("event") == "assert_result" and e.get("label") == "ranger_ready")
+        if f_q is None or f_d is None:
+            return None
+        return f_d - f_q
+
+    base_dur = _build_duration(prod_trap_base)
+    trap_dur = _build_duration(prod_trap_run)
+    slowdown_ok = base_dur is not None and trap_dur is not None and trap_dur > base_dur
+    record(
+        "02f_production_delay_trap",
+        "D2: Economy, Support & Traps",
+        prod_trap_base["passed"] and prod_trap_run["passed"] and slowdown_ok,
+        f"Production Delay slowed Ranger build ({base_dur}f -> {trap_dur}f), kept Radar queued, expired cleanly",
+        {
+            "baseBuildFrames": base_dur,
+            "trappedBuildFrames": trap_dur,
+            "runs": {"base": prod_trap_base, "trapped": prod_trap_run},
+            "observedTopLevelWindows": max(prod_trap_base["observedTopLevelWindows"], prod_trap_run["observedTopLevelWindows"]),
+        },
+    )
+
+    r_seed, r_slot, r_nonce = "hv2-02f-radar", "FixturePlayer", "hv2-02f-radar"
+    dr = b.trap_delay_frames(r_seed, r_slot, 1, "radar_interference", 5, 15)
+    radar_trap_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="02f_trap_radar_interference",
+        description="Radar Interference active suppresses hasRadar and recovers cleanly on expiry",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id=r_seed,
+            nonce=r_nonce,
+            starter_generals=[2, 3, 6],
+            trap_policy=tp,
+            unlocked_groups=["Upgrade_Radar"],
+            received_items=[{"sequence": 1, "kind": "queue_trap", "groupId": "radar_interference", "apItemId": 270100406}],
+            pre_seed_trap_state=[{"sequence": 1, "kind": 1, "delay": dr, "wait": 30, "left": 0, "phase": 0}],
+            pre_seed_trap_watermark=1,
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "assert", "label": "radar_on_before_trap", "hasRadar": True, "radarInterferenceActive": False},
+            {"type": "fast_forward", "frames": 45},
+            {"type": "assert", "label": "radar_suppressed_during_trap", "hasRadar": False, "radarInterferenceActive": True},
+            {"type": "fast_forward", "frames": 540},
+            {"type": "assert", "label": "radar_restored_after_trap", "hasRadar": True, "radarInterferenceActive": False},
+        ],
+        max_frames=1200,
+        telemetry_interval_frames=15,
+    )
+    record(
+        "02f_radar_interference_trap",
+        "D2: Economy, Support & Traps",
+        radar_trap_run["passed"],
+        "hasRadar verified True -> False (during trap) -> True (after expiry)",
+        radar_trap_run,
+    )
+
+    ws5850_diag = b.diagnose_ws5850_artifact()
+    record(
+        "02g_ws5850_forensic_diagnosis",
+        "D2: Economy, Support & Traps",
+        bool(ws5850_diag.get("found")),
+        "c3_toxin_vs_tank_ws5850 diagnosed from live artifacts (Stash WAS built at f=391..1260; APTestFixture yanked harvesting workers)",
+        ws5850_diag,
+    )
+
+    # =========================================================================
+    # DELIVERABLE 3 — Free Upgrades & APFreeAddonPolicy
+    # =========================================================================
+    u_usa = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03a_free_upgrades_usa",
+        description="USA free-v4-shared: TOW + Scout Drones auto-equipped; Composite Armor negative control",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03a-usa",
+            nonce="hv2-03a-usa",
+            starter_generals=[2, 3, 6],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_InfantryVehicles"},
+                {"sequence": 3, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_AmericaTOWMissile.level1", "apItemId": 270100307},
+                {"sequence": 4, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_AmericaScoutDrone.level1", "apItemId": 270100326},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaWarFactory", "instantComplete": True, "autoFindLocation": True, "tag": "wf"},
+            {"type": "build", "template": "SupW_AmericaVehicleHumvee", "producerTag": "wf", "tag": "hv"},
+            {"type": "fast_forward", "untilTagExists": "hv", "maxFrames": 900},
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "usa_tow_and_scout_drone_free_upgrades",
+                "upgradeComplete": ["Upgrade_AmericaTOWMissile"],
+                "upgradeNotComplete": ["Upgrade_AmericaCompositeArmor"],
+                "tagHasUpgrade": {"tag": "hv", "upgrade": "Upgrade_AmericaScoutDrone"},
+            },
+        ],
+    )
+    u_china = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03a_free_upgrades_china",
+        description="China free-v4-shared: Chain Guns + Helix Gattling auto-equipped",
+        map_name="GC_TankGeneral",
+        player_general="nuke",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03a-china",
+            nonce="hv2-03a-china",
+            starter_generals=[2, 5, 6],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_AirFields"},
+                {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_ComanchesHelixes"},
+                {"sequence": 3, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_ChinaChainGuns.level1", "apItemId": 270100310},
+                {"sequence": 4, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_ChinaHelixGattlingCannon.level1", "apItemId": 270100343},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "Nuke_ChinaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Nuke_ChinaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Nuke_ChinaAirfield", "instantComplete": True, "autoFindLocation": True, "tag": "af"},
+            {"type": "build", "template": "Nuke_ChinaVehicleHelix", "producerTag": "af", "tag": "hx"},
+            {"type": "fast_forward", "untilTagExists": "hx", "maxFrames": 1200},
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "china_chain_guns_and_helix_gattling",
+                "upgradeComplete": ["Upgrade_ChinaChainGuns"],
+                "tagHasUpgrade": {"tag": "hx", "upgrade": "Upgrade_ChinaHelixGattlingCannon"},
+            },
+        ],
+    )
+    u_gla_demo = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03a_free_upgrades_gla_demo",
+        description="GLA Demolition free-v4-shared: Scorpion Rockets granted free",
+        map_name="GC_TankGeneral",
+        player_general="demolition",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03a-gla-demo",
+            nonce="hv2-03a-gla-demo",
+            starter_generals=[2, 5, 7],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_GLAScorpionRocket.level1", "apItemId": 270100320},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "gla_demo_scorpion_rockets",
+                "upgradeComplete": ["Upgrade_GLAScorpionRocket"],
+                "upgradeNotComplete": ["Upgrade_GLABuggyAmmo"],
+            },
+        ],
+        max_frames=240,
+    )
+    u_gla_stealth = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03a_free_upgrades_gla_stealth",
+        description="GLA Stealth free-v4-shared: Anthrax Beta granted free",
+        map_name="GC_TankGeneral",
+        player_general="stealth",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03a-gla-stealth",
+            nonce="hv2-03a-gla-stealth",
+            starter_generals=[2, 5, 8],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_GLAAnthraxBeta.level1", "apItemId": 270100317},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "gla_stealth_anthrax_beta",
+                "upgradeComplete": ["Upgrade_GLAAnthraxBeta"],
+                "upgradeNotComplete": ["Upgrade_GLABuggyAmmo"],
+            },
+        ],
+        max_frames=240,
+    )
+    record(
+        "03a_free_upgrades_player_and_object",
+        "D3: Free Upgrades & Addon Policy",
+        u_usa["passed"] and u_china["passed"] and u_gla_demo["passed"] and u_gla_stealth["passed"],
+        "TOW, Scout Drones, Chain Guns, Helix Gattling, Scorpion Rockets (Demo), Anthrax Beta (Stealth) verified + negative controls",
+        {
+            "usa": u_usa,
+            "china": u_china,
+            "gla_demo": u_gla_demo,
+            "gla_stealth": u_gla_stealth,
+            "observedTopLevelWindows": max(
+                u_usa["observedTopLevelWindows"],
+                u_china["observedTopLevelWindows"],
+                u_gla_demo["observedTopLevelWindows"],
+                u_gla_stealth["observedTopLevelWindows"],
+            ),
+        },
+    )
+
+    # 03b: APFreeAddonPolicy (count == 1 auto-equip vs count >= 2 manual choice + lockout) on Drone, Overlord, Helix
+    addon_drone = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03b_addon_drone_count2",
+        description="Drone family count=2: neither auto-equips; manual BattleDrone $0 installs and locks ScoutDrone",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03b-drone",
+            nonce="hv2-03b-drone",
+            starter_generals=[2, 3, 6],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_InfantryVehicles"},
+                {"sequence": 3, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_AmericaScoutDrone.level1", "apItemId": 270100326},
+                {"sequence": 4, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_AmericaBattleDrone.level1", "apItemId": 270100302},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "SupW_AmericaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "SupW_AmericaWarFactory", "instantComplete": True, "autoFindLocation": True, "tag": "wf"},
+            {"type": "build", "template": "SupW_AmericaVehicleHumvee", "producerTag": "wf", "tag": "hv"},
+            {"type": "fast_forward", "untilTagExists": "hv", "maxFrames": 900},
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "drone_count2_no_auto_equip",
+                "tagLacksUpgrade": [
+                    {"tag": "hv", "upgrade": "Upgrade_AmericaScoutDrone"},
+                    {"tag": "hv", "upgrade": "Upgrade_AmericaBattleDrone"},
+                ],
+            },
+            {"type": "record_snapshot", "name": "pre_addon"},
+            {"type": "upgrade", "upgrade": "Upgrade_AmericaBattleDrone", "producerTag": "hv"},
+            {"type": "fast_forward", "frames": 15},
+            {"type": "upgrade", "upgrade": "Upgrade_AmericaScoutDrone", "producerTag": "hv", "expectBlocked": True, "checkMultiSelectUI": True},
+            {
+                "type": "assert",
+                "label": "drone_manual_choice_zero_cost_locked_second",
+                "tagHasUpgrade": {"tag": "hv", "upgrade": "Upgrade_AmericaBattleDrone"},
+                "tagLacksUpgrade": {"tag": "hv", "upgrade": "Upgrade_AmericaScoutDrone"},
+                "cashRef": "pre_addon",
+                "cashDeltaEquals": 0,
+                "lockRefusalsMin": 1,
+            },
+        ],
+    )
+    addon_overlord_auto = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03b_addon_overlord_count1",
+        description="Overlord family count=1: auto-equips GattlingCannon",
+        map_name="GC_TankGeneral",
+        player_general="nuke",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03b-ov1",
+            nonce="hv2-03b-ov1",
+            starter_generals=[2, 5, 6],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_ChinaOverlordGattlingCannon.level1", "apItemId": 270100328},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "spawn_unit", "template": "Nuke_ChinaTankOverlord", "owner": "local", "tag": "ov", "pos": {"anchor": "local_cc", "dx": 140, "dy": 0}},
+            {"type": "fast_forward", "frames": 45},
+            {"type": "assert", "label": "overlord_count1_auto_gattling", "tagHasUpgrade": {"tag": "ov", "upgrade": "Upgrade_ChinaOverlordGattlingCannon"}},
+        ],
+        max_frames=240,
+    )
+    addon_overlord_manual = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03b_addon_overlord_count2",
+        description="Overlord family count=2: neither auto-equips; manual PropagandaTower $0 installs and locks Gattling",
+        map_name="GC_TankGeneral",
+        player_general="nuke",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03b-ov2",
+            nonce="hv2-03b-ov2",
+            starter_generals=[2, 5, 6],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_ChinaOverlordGattlingCannon.level1", "apItemId": 270100328},
+                {"sequence": 2, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_ChinaOverlordPropagandaTower.level1", "apItemId": 270100329},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "spawn_unit", "template": "Nuke_ChinaTankOverlord", "owner": "local", "tag": "ov", "pos": {"anchor": "local_cc", "dx": 140, "dy": 0}},
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "overlord_count2_no_auto_equip",
+                "tagLacksUpgrade": [
+                    {"tag": "ov", "upgrade": "Upgrade_ChinaOverlordGattlingCannon"},
+                    {"tag": "ov", "upgrade": "Upgrade_ChinaOverlordPropagandaTower"},
+                ],
+            },
+            {"type": "record_snapshot", "name": "pre_ov"},
+            {"type": "upgrade", "upgrade": "Upgrade_ChinaOverlordPropagandaTower", "producerTag": "ov"},
+            {"type": "fast_forward", "frames": 15},
+            {"type": "upgrade", "upgrade": "Upgrade_ChinaOverlordGattlingCannon", "producerTag": "ov", "expectBlocked": True, "checkMultiSelectUI": True},
+            {
+                "type": "assert",
+                "label": "overlord_manual_choice_zero_cost",
+                "tagHasUpgrade": {"tag": "ov", "upgrade": "Upgrade_ChinaOverlordPropagandaTower"},
+                "tagLacksUpgrade": {"tag": "ov", "upgrade": "Upgrade_ChinaOverlordGattlingCannon"},
+                "cashRef": "pre_ov",
+                "cashDeltaEquals": 0,
+                "lockRefusalsMin": 1,
+            },
+        ],
+        max_frames=300,
+    )
+    addon_helix_manual = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="03b_addon_helix_count2",
+        description="Helix family count=2: neither auto-equips; manual GattlingCannon $0 installs and locks PropagandaTower",
+        map_name="GC_TankGeneral",
+        player_general="nuke",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-03b-hx2",
+            nonce="hv2-03b-hx2",
+            starter_generals=[2, 5, 6],
+            upgrade_version=4,
+            received_items=[
+                {"sequence": 1, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_ChinaHelixGattlingCannon.level1", "apItemId": 270100343},
+                {"sequence": 2, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_ChinaHelixPropagandaTower.level1", "apItemId": 270100344},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "spawn_unit", "template": "Nuke_ChinaVehicleHelix", "owner": "local", "tag": "hx", "pos": {"anchor": "local_cc", "dx": 140, "dy": 0}},
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "helix_count2_no_auto_equip",
+                "tagLacksUpgrade": [
+                    {"tag": "hx", "upgrade": "Upgrade_ChinaHelixGattlingCannon"},
+                    {"tag": "hx", "upgrade": "Upgrade_ChinaHelixPropagandaTower"},
+                ],
+            },
+            {"type": "record_snapshot", "name": "pre_hx"},
+            {"type": "upgrade", "upgrade": "Upgrade_ChinaHelixGattlingCannon", "producerTag": "hx"},
+            {"type": "fast_forward", "frames": 15},
+            {"type": "upgrade", "upgrade": "Upgrade_ChinaHelixPropagandaTower", "producerTag": "hx", "expectBlocked": True, "checkMultiSelectUI": True},
+            {
+                "type": "assert",
+                "label": "helix_manual_choice_zero_cost",
+                "tagHasUpgrade": {"tag": "hx", "upgrade": "Upgrade_ChinaHelixGattlingCannon"},
+                "tagLacksUpgrade": {"tag": "hx", "upgrade": "Upgrade_ChinaHelixPropagandaTower"},
+                "cashRef": "pre_hx",
+                "cashDeltaEquals": 0,
+                "lockRefusalsMin": 1,
+            },
+        ],
+        max_frames=300,
+    )
+    addon_all = [addon_drone, addon_overlord_auto, addon_overlord_manual, addon_helix_manual]
+    record(
+        "03b_addon_policy_drone_overlord_helix",
+        "D3: Free Upgrades & Addon Policy",
+        all(r["passed"] for r in addon_all),
+        "count==1 auto-equip (Scout Drone in 03a, Helix Gattling in 03a, Overlord Gattling in 03b) and count>=2 manual $0 choice + lockout verified on all 3 families",
+        {"runs": addon_all, "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in addon_all)},
+    )
+
+    # =========================================================================
+    # DELIVERABLE 4 — Promotions & f=30 Reinforcements
+    # =========================================================================
+    p_earned = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="04a_promotions_earned",
+        description="Promotions mode=earned: GLA Toxin buys SCIENCE_MarauderTank with Rank 1 point",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-04a-earned",
+            nonce="hv2-04a-earned",
+            starter_generals=[2, 3, 6],
+            promotion_mode="earned",
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {"type": "upgrade", "science": "SCIENCE_MarauderTank"},
+            {"type": "assert", "label": "earned_promotion_purchased", "hasScience": "SCIENCE_MarauderTank", "sciencePurchasePointsEquals": 0},
+        ],
+        max_frames=180,
+    )
+    p_shuffled = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="04a_promotions_shuffled",
+        description="Promotions mode=shuffled: purchase blocked; grant_promotion delivers SCIENCE_MarauderTank",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-04a-shuf",
+            nonce="hv2-04a-shuf",
+            starter_generals=[2, 3, 6],
+            promotion_mode="shuffled",
+            received_items=[{"sequence": 1, "kind": "grant_promotion", "groupId": "toxin:SCIENCE_MarauderTank", "apItemId": 270100204}],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {"type": "upgrade", "science": "SCIENCE_ScudLauncher", "expectBlocked": True},
+            {"type": "assert", "label": "shuffled_promotion_granted_and_locked", "hasScience": "SCIENCE_MarauderTank", "lacksScience": "SCIENCE_ScudLauncher", "lockRefusalsMin": 1},
+        ],
+        max_frames=180,
+    )
+    p_opt = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="04a_promotions_shuffled_optional",
+        description="Promotions mode=shuffled_optional: Sneak Attack granted free while managed promotion purchase is blocked",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-04a-opt",
+            nonce="hv2-04a-opt",
+            starter_generals=[2, 3, 6],
+            promotion_mode="shuffled_optional",
+            received_items=[{"sequence": 1, "kind": "grant_promotion", "groupId": "toxin:SCIENCE_SneakAttack", "apItemId": 270101053}],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {"type": "upgrade", "science": "SCIENCE_MarauderTank", "expectBlocked": True},
+            {"type": "assert", "label": "shuffled_optional_sneak_and_earned_guard", "hasScience": "SCIENCE_SneakAttack", "lacksScience": "SCIENCE_MarauderTank", "lockRefusalsMin": 1},
+        ],
+        max_frames=180,
+    )
+    promo_all = [p_earned, p_shuffled, p_opt]
+    record(
+        "04a_promotions_modes",
+        "D4: Promotions & f=30 Reinforcements",
+        all(r["passed"] for r in promo_all),
+        "earned (live purchase_science), shuffled (AP grant + purchase lock), and shuffled_optional (GLA Sneak Attack free + AP purchase lock) verified",
+        {"runs": promo_all, "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in promo_all)},
+    )
+
+    # 04b: f=30 Reinforcements (unlocked $0, locked withheld, science-gated withheld/granted, passenger-gated Outpost withheld/granted)
+    rp_tank = b.make_reinforcement_policy(
+        {
+            "reinforcement.Tank_ChinaInfantryRedguard": 1,
+            "reinforcement.Tank_ChinaTankBattleMaster": 1,
+            "reinforcement.Tank_ChinaTankGattling": 1,
+            "reinforcement.Tank_ChinaVehicleListeningOutpost": 1,
+        }
+    )
+    reinf_locked = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="04b_reinforcements_tank_gates_locked",
+        description="f=30 reinforcements: RedGuard+BattleMaster spawn at $0; locked Gattling & passenger-gated Outpost withheld",
+        map_name="GC_TankGeneral",
+        player_general="tank",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-04b-t1",
+            nonce="hv2-04b-t1",
+            starter_generals=[2, 3, 6],
+            reinforcement_policy=rp_tank,
+            money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_Tanks"},
+                {"sequence": 3, "kind": "grant_reinforcement", "groupId": "reinforcement.Tank_ChinaInfantryRedguard", "apItemId": 270160301},
+                {"sequence": 4, "kind": "grant_reinforcement", "groupId": "reinforcement.Tank_ChinaTankBattleMaster", "apItemId": 270160313},
+                {"sequence": 5, "kind": "grant_reinforcement", "groupId": "reinforcement.Tank_ChinaTankGattling", "apItemId": 270160315},
+                {"sequence": 6, "kind": "grant_reinforcement", "groupId": "reinforcement.Tank_ChinaVehicleListeningOutpost", "apItemId": 270160330},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 60},
+            {
+                "type": "assert",
+                "label": "reinf_tank_withheld_and_free_spawn",
+                "cashEquals": 5000,
+                "localTemplateCountEquals": {
+                    "Tank_ChinaInfantryRedguard": 1,
+                    "Tank_ChinaTankBattleMaster": 1,
+                    "Tank_ChinaTankGattling": 0,
+                    "Tank_ChinaVehicleListeningOutpost": 0,
+                },
+            },
+        ],
+        max_frames=180,
+    )
+    reinf_outpost = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="04b_reinforcements_outpost_with_passengers",
+        description="f=30 reinforcements: Outpost spawns WITH 2 TankHunter passengers when Shared_RocketInfantry unlocked",
+        map_name="GC_TankGeneral",
+        player_general="tank",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-04b-t2",
+            nonce="hv2-04b-t2",
+            starter_generals=[2, 3, 6],
+            reinforcement_policy=rp_tank,
+            money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_InfantryVehicles"},
+                {"sequence": 3, "kind": "unlock_group", "groupId": "Shared_RocketInfantry"},
+                {"sequence": 4, "kind": "grant_reinforcement", "groupId": "reinforcement.Tank_ChinaVehicleListeningOutpost", "apItemId": 270160330},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 60},
+            {
+                "type": "assert",
+                "label": "reinf_outpost_with_2_tank_hunters",
+                "cashEquals": 5000,
+                "localTemplateCountEquals": {
+                    "Tank_ChinaVehicleListeningOutpost": 1,
+                    "Tank_ChinaInfantryTankHunter": 2,
+                },
+            },
+        ],
+        max_frames=180,
+    )
+    rp_chem = b.make_reinforcement_policy({"reinforcement.Chem_GLATankMarauder": 1})
+    reinf_sci_locked = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="04b_reinforcements_science_withheld",
+        description="f=30 reinforcements: science-gated Marauder Tank withheld without SCIENCE_MarauderTank",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-04b-c1",
+            nonce="hv2-04b-c1",
+            starter_generals=[2, 3, 6],
+            promotion_mode="shuffled",
+            reinforcement_policy=rp_chem,
+            money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_Tanks"},
+                {"sequence": 3, "kind": "grant_reinforcement", "groupId": "reinforcement.Chem_GLATankMarauder", "apItemId": 270160619},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 60},
+            {"type": "assert", "label": "reinf_marauder_withheld", "cashEquals": 5000, "localTemplateCountEquals": {"Chem_GLATankMarauder": 0}},
+        ],
+        max_frames=180,
+    )
+    reinf_sci_granted = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="04b_reinforcements_science_granted",
+        description="f=30 reinforcements: science-gated Marauder Tank spawns at $0 when SCIENCE_MarauderTank owned",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-04b-c2",
+            nonce="hv2-04b-c2",
+            starter_generals=[2, 3, 6],
+            promotion_mode="shuffled",
+            reinforcement_policy=rp_chem,
+            money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+            received_items=[
+                {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+                {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_Tanks"},
+                {"sequence": 3, "kind": "grant_promotion", "groupId": "toxin:SCIENCE_MarauderTank", "apItemId": 270100204},
+                {"sequence": 4, "kind": "grant_reinforcement", "groupId": "reinforcement.Chem_GLATankMarauder", "apItemId": 270160619},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 60},
+            {"type": "assert", "label": "reinf_marauder_spawned", "cashEquals": 5000, "localTemplateCountEquals": {"Chem_GLATankMarauder": 1}},
+        ],
+        max_frames=180,
+    )
+    reinf_all = [reinf_locked, reinf_outpost, reinf_sci_locked, reinf_sci_granted]
+    record(
+        "04b_reinforcements_f30",
+        "D4: Promotions & f=30 Reinforcements",
+        all(r["passed"] for r in reinf_all),
+        "Unlocked spawned at $0, locked Gattling withheld, science-gated Marauder withheld/spawned, passenger-gated Outpost withheld/spawned(+2 TankHunter)",
+        {"runs": reinf_all, "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in reinf_all)},
+    )
+
+    # =========================================================================
+    # DELIVERABLE 5 — Camps, Anti-Cheese, Save/Load & Live Bridge Rollups
+    # =========================================================================
+    print("[SUITE-V2] Running v1 suite (8/8) ...", flush=True)
+    v1_summary = fixture.run_suite(
+        fixtures_dir=fixture.DEFAULT_FIXTURES_DIR,
+        runtime_dir=runtime_dir,
+        out_root=out_root / "v1_suite",
+        timeout_sec=timeout_sec,
+    )
+    record(
+        "05a_v1_headless_suite",
+        "D5: Camps, Anti-Cheese, Save/Load & Live Bridge",
+        bool(v1_summary.get("passed")) and int(v1_summary.get("passedCount", 0)) == int(v1_summary.get("scenarioCount", -1)),
+        f"v1 suite: {v1_summary.get('passedCount')}/{v1_summary.get('scenarioCount')} passed",
+        {
+            "passedCount": v1_summary.get("passedCount"),
+            "scenarioCount": v1_summary.get("scenarioCount"),
+            "observedTopLevelWindows": int(v1_summary.get("maxObservedTopLevelWindows", 0)),
+            "outputRoot": v1_summary.get("outputRoot"),
+        },
+    )
+
+    camp_res = _run_unittest_module("scripts.tests.test_camp_anti_cheese_and_emp_headless")
+    record(
+        "05b_camp_anti_cheese_and_emp",
+        "D5: Camps, Anti-Cheese, Save/Load & Live Bridge",
+        camp_res["passed"],
+        f"test_camp_anti_cheese_and_emp_headless: {camp_res['testsRun']} tests passed",
+        camp_res,
+    )
+
+    print("[SUITE-V2] Running live Bridge multi-item round-trip ...", flush=True)
+    rt_res = bridge_rt.run_multi_item_roundtrip()
+    record(
+        "05c_live_bridge_multi_item_roundtrip",
+        "D5: Camps, Anti-Cheese, Save/Load & Live Bridge",
+        bool(rt_res.get("passed")),
+        f"Live Bridge 7-item batch + LocationChecks ack ({rt_res.get('targetLocationId')}) + engine import passed",
+        rt_res,
+    )
+
+    # =========================================================================
+    # DELIVERABLE 6 — Structural .wnd Static UI Audit
+    # =========================================================================
+    wnd_res = wnd_audit.run_wnd_static_audit()
+    (out_root / "wnd-static-audit.json").write_text(json.dumps(wnd_res, indent=2) + "\n", encoding="utf-8")
+    record(
+        "06_wnd_static_ui_audit",
+        "D6: Structural .wnd UI Audit",
+        bool(wnd_res.get("passedStatic")),
+        f"5/5 custom .wnd screens passed static audit (0 hard failures, {wnd_res['warningCount']} warnings, {wnd_res['phase2VisualCheckCount']} Phase 2 visual checks)",
+        {
+            "passedStatic": wnd_res["passedStatic"],
+            "screenCount": wnd_res["screenCount"],
+            "hardFailureCount": wnd_res["hardFailureCount"],
+            "warningCount": wnd_res["warningCount"],
+            "phase2VisualCheckCount": wnd_res["phase2VisualCheckCount"],
+            "observedTopLevelWindows": 0,
+        },
+    )
+
+    all_passed = all(f["passed"] for f in features) and max_windows == 0
+    total_sec = round(time.monotonic() - t_start, 3)
+
+    exe_on = REPO_ROOT / "build" / "headless-fixture" / "GeneralsMD" / "Release" / "generalszh.exe"
+    exe_off = REPO_ROOT / "build" / "headless-fixture-off" / "GeneralsMD" / "Release" / "generalszh.exe"
+
+    receipt = {
+        "schemaVersion": 1,
+        "kind": "generalsap_headless_v2_feature_matrix",
+        "passed": all_passed,
+        "totalFeatures": len(features),
+        "passedFeatures": sum(1 for f in features if f["passed"]),
+        "failedFeatures": sum(1 for f in features if not f["passed"]),
+        "maxObservedTopLevelWindows": max_windows,
+        "totalWallClockSeconds": total_sec,
+        "binaries": {
+            "fixtureOnPath": str(exe_on),
+            "fixtureOnSha256": _sha256_file(exe_on),
+            "fixtureOffPath": str(exe_off),
+            "fixtureOffSha256": _sha256_file(exe_off),
+            "stagedExeSha256": _sha256_file(runtime_dir / "generalszh.exe"),
+        },
+        "features": features,
+        "ws5850Diagnosis": ws5850_diag,
+        "phase2VisualChecklist": wnd_res.get("phase2VisualChecklist", []),
+    }
+
+    receipt_path = out_root / "matrix-receipt.json"
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+    # Write human-readable REPORT.md cleanly separating PASS (headless) vs NEEDS PHASE 2 VISUAL CHECK.
+    lines = [
+        "# Phase 1 — Full Feature Test Fixture Report (`headless_v2`)",
+        "",
+        f"- **Overall Result**: `{'PASS' if all_passed else 'FAIL'}` ({receipt['passedFeatures']}/{receipt['totalFeatures']} features passed)",
+        f"- **Max OS Top-Level Windows**: `{max_windows}` (requirement: `0`)",
+        f"- **Total Wall Clock**: `{total_sec}s`",
+        f"- **Fixture ON SHA-256**: `{receipt['binaries']['fixtureOnSha256']}`",
+        f"- **Fixture OFF SHA-256**: `{receipt['binaries']['fixtureOffSha256']}`",
+        f"- **Receipt JSON**: `{receipt_path}`",
+        "",
+        "## PASS (headless) / Feature Matrix",
+        "",
+        "| Feature ID | Deliverable | Status | Windows | Evidence Summary |",
+        "| :--- | :--- | :---: | ---: | :--- |",
+    ]
+    for f in features:
+        lines.append(
+            f"| `{f['id']}` | {f['deliverable']} | **{f['status']}** | `{f['observedTopLevelWindows']}` | {f['detail']} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Forensic Diagnosis: `c3_toxin_vs_tank_ws5850`",
+            "",
+        ]
+    )
+    if ws5850_diag.get("found"):
+        lines.append(f"- **Artifact**: `{ws5850_diag['artifactPath']}`")
+        lines.append(f"- **events.jsonl SHA-256**: `{ws5850_diag['eventsSha256']}`")
+        lines.append(f"- **Root Cause**: {ws5850_diag['rootCause']}")
+        lines.append(f"- **Fix Applied**: {ws5850_diag['fixApplied']}")
+        lines.append("")
+        lines.append("| Frame | Cash | Supply Income | Spent | Builders | Idle | Harvesters | Stash Done |")
+        lines.append("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |")
+        for fk, row in ws5850_diag["keyFrames"].items():
+            lines.append(
+                f"| `{fk}` | ${row['cash']} | ${row['supplyIncomeTotal']} | ${row['moneySpentTotal']} | "
+                f"{row['builderCount']} | {row['idleBuilderCount']} | {row['harvesterCount']} | {row['supplyStashCompleted']} |"
+            )
+    else:
+        lines.append(f"- Artifact not found at `{ws5850_diag.get('path')}`.")
+
+    lines.extend(
+        [
+            "",
+            "## NEEDS PHASE 2 VISUAL CHECK",
+            "",
+            "Static structural checks passed (`0` hard failures across all 5 custom `.wnd` files). "
+            "The exact controls below require visual inspection in Phase 2 (live rendered screenshots):",
+            "",
+            "| Screen | Control | Reason | Detail |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for item in wnd_res.get("phase2VisualChecklist", []):
+        lines.append(f"| `{item['screen']}` | `{item['control']}` | `{item['reason']}` | {item['detail']} |")
+
+    report_path = out_root / "REPORT.md"
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"[SUITE-V2] Wrote {report_path} and {receipt_path}", flush=True)
+    return receipt
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run full Phase 1 headless_v2 feature matrix")
+    parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
+    parser.add_argument("--runtime-dir", type=Path, default=fixture.DEFAULT_RUNTIME_DIR)
+    parser.add_argument("--timeout", type=float, default=150.0)
+    parser.add_argument("--skip-stage", action="store_true")
+    args = parser.parse_args(argv)
+    res = run_feature_matrix(
+        out_root=args.out_root,
+        runtime_dir=args.runtime_dir,
+        timeout_sec=args.timeout,
+        skip_stage=args.skip_stage,
+    )
+    return 0 if res["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,65 @@
+// Only the marked caller statements come from production. Stub callees record
+// dispatch/order; this fixture does not claim to test spawning or game physics.
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <iostream>
+using UnsignedInt = unsigned;
+std::vector<std::string> events;
+struct State {
+    bool reference = false;
+    bool hasSlotDataReference() { events.push_back("reference"); return reference; }
+    void update() { events.push_back("state"); }
+};
+struct Spawner {
+    bool enabled = false;
+    std::string lastMap;
+    bool loadedSave = false;
+    bool isEnabled() { return enabled; }
+    void runAfterMapLoad(const std::string& name, bool saved) {
+        events.push_back("map"); lastMap = name; loadedSave = saved;
+    }
+    void update() { events.push_back("camp"); }
+};
+struct Global { std::string m_mapName = "GC_TankGeneral"; } global;
+struct Client { void setFrame(unsigned frame) { events.push_back("frame:" + std::to_string(frame)); } } client;
+State* TheArchipelagoState = nullptr;
+Spawner* TheUnlockableCheckSpawner = nullptr;
+Global* TheGlobalData = &global;
+Client* TheGameClient = &client;
+unsigned frame = 37;
+unsigned getFrame() { return frame; }
+void mapLoaded(bool loadingSaveGame) { /* MAP_DISPATCH */ }
+void tick() { /* TICK_DISPATCH */ }
+void expect(const std::vector<std::string>& wanted) {
+    if (events != wanted) throw std::runtime_error("production dispatch/order differs");
+    events.clear();
+}
+int main() {
+    try {
+        State state; Spawner camp;
+        mapLoaded(false); expect({}); // absent systems
+        TheUnlockableCheckSpawner = &camp;
+        mapLoaded(false); expect({}); // ordinary map, no demo or seed
+        TheArchipelagoState = &state;
+        mapLoaded(false); expect({"reference"}); // state alone is not a seed reference
+        state.reference = true;
+        mapLoaded(false); expect({"reference", "map"}); // seeded map, demo disabled
+        if (camp.lastMap != "GC_TankGeneral" || camp.loadedSave) throw std::runtime_error("map arguments differ");
+        global.m_mapName = "GC_ChemGeneral";
+        mapLoaded(true); expect({"reference", "map"}); // next map and save flag forwarded
+        if (camp.lastMap != "GC_ChemGeneral" || !camp.loadedSave) throw std::runtime_error("save arguments differ");
+        TheArchipelagoState = nullptr; camp.enabled = true;
+        mapLoaded(false); expect({"map"}); // legacy demo remains supported without AP state
+        TheArchipelagoState = &state; camp.enabled = false;
+        tick(); expect({"frame:37", "state"}); // polling must not depend on camp enablement
+        camp.enabled = true;
+        tick(); tick(); expect({"frame:37", "state", "camp", "frame:37", "state", "camp"});
+        TheArchipelagoState = nullptr; TheUnlockableCheckSpawner = nullptr;
+        tick(); expect({"frame:37"}); // null-safe ordinary lifecycle
+        std::cout << "PASS 9 production caller lifecycle cases\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n'; return 1;
+    }
+}

@@ -67,11 +67,14 @@ public:
 	Int getBoxesStored() const { return m_boxesStored; }
 
 	void setCashValue( Int cashValue );
+    Bool addAPReserveBoxes(Int boxes);
+    Bool hasScriptedCashValue() const {return m_apScriptedCashValue;}
 
 	virtual void onObjectCreated() override;
 protected:
 
 
 	Int m_boxesStored;
+    Bool m_apScriptedCashValue;
 
 };

@@ -589,6 +589,7 @@ public:
 
 	/// calculate how much money it will take the given player to build this unit
 	Int calcCostToBuild( const Player* player) const;
+	Int calcPurchaseCostToBuild( const Player* player) const;
 
 	/// Used only by Skirmish AI. Everyone else should call calcCostToBuild.
 	Int friend_getBuildCost() const { return m_buildCost; }

@@ -204,6 +204,11 @@ void Display::playMovie( AsciiString movieName)
 	if (TheGlobalData->m_headless)
 		return;
 
+#if defined(RTS_DEBUG)
+	if ( TheGlobalData && TheGlobalData->m_skipCutscenesForDebug )
+		return;
+#endif
+
 	stopMovie();
 
 

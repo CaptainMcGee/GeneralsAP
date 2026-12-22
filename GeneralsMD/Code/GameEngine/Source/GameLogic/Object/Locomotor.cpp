@@ -868,9 +868,9 @@ Real Locomotor::getMaxSpeedForCondition(BodyDamageType condition) const
 	Real speed;
 
 	if( IS_CONDITION_BETTER( condition, TheGlobalData->m_movementPenaltyDamageState ) )
-		speed = m_template->getActualMaxSpeed();
+		speed = m_template->getActualMaxSpeed() * m_speedMultiplier;
 	else
-		speed = m_template->getActualMaxSpeedDamaged();
+		speed = m_template->getActualMaxSpeedDamaged() * m_speedMultiplier;
 
 	Real maxSpeed = getMaxSpeedOverride();
 	if (speed > maxSpeed)

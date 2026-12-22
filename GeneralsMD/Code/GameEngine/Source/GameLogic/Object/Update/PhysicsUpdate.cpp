@@ -40,6 +40,8 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "Common/Team.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Module/CrushDie.h"		// for CrushEnum
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
@@ -1206,6 +1208,16 @@ void PhysicsBehavior::onCollide( Object *other, const Coord3D *loc, const Coord3
 	// if we're both on parachutes, we never collide with each other.
 	/// @todo srj -- ugh, an awful hack for paradrop problems. fix someday.
 	if (obj->testStatus(OBJECT_STATUS_PARACHUTING) && other->testStatus(OBJECT_STATUS_PARACHUTING))
+	{
+		return;
+	}
+
+	// Spawned archipelago units pass through allied units (other spawned units and
+	// enemy AI units) but still collide with player units (enemies).
+	if (TheUnlockableCheckSpawner != nullptr
+		&& TheUnlockableCheckSpawner->isEnabled()
+		&& TheUnlockableCheckSpawner->isSpawnedUnit(obj)
+		&& obj->getRelationship(other) == ALLIES)
 	{
 		return;
 	}

@@ -1,0 +1,61 @@
+static int checks=0;static void check(bool y,const char*m){if(!y)throw std::runtime_error(m);checks++;}
+static std::string read(const std::filesystem::path&p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("fixture missing");return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};}
+int main(int argc,char**argv){try{
+    check(argc==2,"explicit synthetic fixture directory required");
+    for(const auto& file:std::filesystem::directory_iterator(argv[1])){
+        std::string name=file.path().filename().string();if(name.find("slot-")!=0||name.find(".inbound.json")!=std::string::npos||name.find(".session.json")!=std::string::npos||file.path().extension()!=".json")continue;
+        ArchipelagoJson::JsonValue slot,inbound;std::string error,mode;
+        check(ArchipelagoJson::JsonParser(read(file.path())).parse(slot,error),"slot JSON failed");
+        check(FoundrySlotValidation::validate(slot,error),error.c_str());
+        check(APFreeUpgradePolicy::readMode(slot,mode,error)&&APRosterPolicy::modern(mode),"scope lost in native reader");
+        auto path=file.path();path.replace_extension("inbound.json");
+        std::vector<ArchipelagoProgress::Receipt>receipts;
+        check(ArchipelagoProgress::parseInbound(read(path),inbound,receipts,error),error.c_str());
+        ArchipelagoState state;state.m_upgradeMode=mode.c_str();state.m_slotData.version=4;
+        state.m_slotData.selected.clear();state.m_startingGenerals.clear();
+        for(const auto& g:slot.get("starterGenerals")->arrayValue){state.m_slotData.selected.insert((int)g.numberValue);state.m_startingGenerals.insert((int)g.numberValue);}
+        int cursor=-1,collateral=0;std::set<AsciiString>unitKeys;
+        check(ArchipelagoProgress::applyReceipts(receipts,cursor,[&](const std::string&){collateral++;return true;},[&](const std::string&){collateral++;return true;},
+            [&](const std::string&k){state.m_receivedUpgrades.insert(AsciiString(k.c_str()));return true;},[](const ArchipelagoProgress::Receipt&){return false;},
+            [&](const std::string&k){unitKeys.insert(AsciiString(k.c_str()));return true;},[](const ArchipelagoProgress::Receipt&){return false;},[](const ArchipelagoProgress::Receipt&){return false;},[](const ArchipelagoProgress::Receipt&){return false;},error),error.c_str());
+        check(collateral==0,"research granted buildings or promotions");
+        UpgradeCenter upgrades;for(const auto&r:APRosterCatalog::Upgrades)upgrades.entries[r.native]={AsciiString(r.native),r.objectUpgrade?1:0};
+        PlayerList players;GameLogic logic;ControlBar bar;CombatBehavior camps;
+        ThePlayerList=&players;TheGameLogic=&logic;TheControlBar=&bar;TheUpgradeCenter=&upgrades;TheAPCombatBehavior=&camps;TheArchipelagoState=&state;
+        for(int g:state.m_startingGenerals){
+            Player player;player.side.name=APIndividualUnits::side(g);players.local=&player;
+            state.reconcileFreeUpgrades();
+            for(const auto&r:APRosterCatalog::Upgrades)if(r.general==g&&r.scoped==APRosterPolicy::scoped(mode)&&!r.objectUpgrade)
+                check(player.complete.count(r.native)!=0,"missing native PLAYER research effect");
+            int before=player.grants;state.reconcileFreeUpgrades();check(player.grants==before,"research replay reset native effect");
+            Player enemy;enemy.side.name=player.side.name;
+            for(const auto&r:APRosterCatalog::Upgrades)if(r.general==g&&r.scoped==APRosterPolicy::scoped(mode)){
+                check(!state.ownsScopedUpgrade(&enemy,&r),"ordinary enemy acquired player research");
+                if(r.objectUpgrade&&r.addonFamily){
+                    auto target=std::find_if(std::begin(APRosterCatalog::Targets),std::end(APRosterCatalog::Targets),[&](const APRosterCatalog::Target&t){return std::string(t.key)==r.key&&t.general==g;});
+                    check(target!=std::end(APRosterCatalog::Targets),"missing addon target");
+                    Object obj;obj.owner=&player;obj.type.name=target->name;obj.commands=target->name;
+                    bar.sets[target->name].buttons={{&upgrades.entries[r.native],{}}};logic.first=&obj;
+                    check(state.scopedUpgradeChoice(&obj,&upgrades.entries[r.native]),"native addon choice blocked despite entitlement");
+                    check(state.applyFreeUpgradeChoice(&obj,&upgrades.entries[r.native])&&obj.grants==1,"addon not applied free");
+                    check(!state.applyFreeUpgradeChoice(&obj,&upgrades.entries[r.native]),"addon replay replaced installed effect");
+                    obj.camp=true;check(!state.scopedUpgradeChoice(&obj,&upgrades.entries[r.native]),"camp acquired player addon");logic.first=NULL;
+                }
+            }
+        }
+        APIndividualUnits::Policy units;check(APIndividualUnits::read(slot,units,error),"unit policy rejected");
+        if(units.categories())for(const auto&r:APIndividualCatalog::Entries)if(state.m_startingGenerals.count(r.general)){
+            bool member=false;for(const auto&m:APRosterCatalog::Members)if(std::string(m.unit)==r.key)member=true;
+            if(member){check(APIndividualUnits::owns(units,unitKeys,&r,APIndividualUnits::side(r.general),true),"category did not unlock its actual units");
+                check(!APIndividualUnits::owns(units,unitKeys,&r,APIndividualUnits::side((r.general+1)%9),true),"category crossed general boundary");}
+        }
+        auto saved=inbound;auto& keys=saved.objectValue["receivedUpgrades"];keys.type=ArchipelagoJson::JsonValue::JSON_ARRAY;
+        for(const auto& key:state.m_receivedUpgrades){ArchipelagoJson::JsonValue v;v.type=ArchipelagoJson::JsonValue::JSON_STRING;v.stringValue=key;keys.arrayValue.push_back(v);}
+        std::set<AsciiString> restored;std::string restoredMode;
+        check(APFreeUpgradePolicy::readSaved(saved,restored,restoredMode,error)&&restored==state.m_receivedUpgrades&&restoredMode==mode,"saved research entitlements changed");
+        auto bad=slot;bad.objectValue["rosterScopePolicy"].objectValue["catalogHash"].stringValue=std::string(64,'0');check(!FoundrySlotValidation::validate(bad,error),"stale catalog admitted");
+        auto corrupt=inbound;corrupt.objectValue["receivedItems"].arrayValue[0].objectValue["apItemId"].numberValue=-1;
+        check(!ArchipelagoProgress::parseInbound(ArchipelagoProgress::jsonText(corrupt),bad,receipts,error),"wrong research item ID admitted");
+    }
+    check(checks>500,"scope matrix did not execute");std::cout<<"PASS "<<checks<<" native roster/delivery checks; engine effects stubbed; no game\n";return 0;
+}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}

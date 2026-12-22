@@ -200,7 +200,7 @@ public:
 
 	void exitGame();
 	void quit(Bool toDesktop);
-	void clearGameData(Bool showScoreScreen = TRUE);														///< Clear the game data
+	void clearGameData(Bool showScoreScreen = TRUE, Bool quitInitialFile = TRUE); ///< False for save-load transitions, not actual mission exit.
 	void closeWindows();
 
 	void sendObjectCreated( Object *obj );

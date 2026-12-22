@@ -53,6 +53,9 @@
 #include "Common/RandomValue.h"
 #include "Common/Science.h"
 #include "Common/ThingTemplate.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#endif
 #include "Common/ThingFactory.h"
 #include "Common/ThingSort.h"
 #include "Common/BitFlagsIO.h"
@@ -1571,6 +1574,16 @@ Int ThingTemplate::calcCostToBuild( const Player* player) const
 	return getBuildCost() * factionModifier * player->getHandicap()->getHandicap(Handicap::BUILDCOST, this);
 }
 
+Int ThingTemplate::calcPurchaseCostToBuild( const Player* player ) const
+{
+	const Int nativeCost=calcCostToBuild(player);
+#if defined(RTS_ZEROHOUR)
+	return TheArchipelagoState?APUnitSupport::discountCost(nativeCost,TheArchipelagoState->getUnitDiscountPercent(player,this)):nativeCost;
+#else
+	return nativeCost;
+#endif
+}
+
 //-------------------------------------------------------------------------------------------------
 /** NOTE that we're not paying attention to m_override here, instead the portions
 	* that retrieve template data values use the get() wrappers, which *DO* pay
@@ -1583,6 +1596,18 @@ Int ThingTemplate::calcTimeToBuild( const Player* player) const
 
 	Real factionModifier = 1 + player->getProductionTimeChangePercent( getName() );
 	buildTime *= factionModifier;
+
+#if defined(RTS_ZEROHOUR)
+	if (TheArchipelagoState != NULL && ThePlayerList != NULL && player == ThePlayerList->getLocalPlayer())
+	{
+		Real productionMultiplier = TheArchipelagoState->getProductionMultiplier();
+		if (productionMultiplier > 0.0f && productionMultiplier != 1.0f)
+		{
+			buildTime = static_cast<Int>(buildTime / productionMultiplier);
+			buildTime = max(buildTime, 1);
+		}
+	}
+#endif
 
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 	if( player->buildsInstantly() )

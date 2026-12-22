@@ -1,0 +1,144 @@
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+#include <map>
+#include <stdexcept>
+using Bool=bool;using Int=int;using UnsignedInt=unsigned;using UnsignedShort=uint16_t;
+using TeamID=unsigned;using XferVersion=uint8_t;
+constexpr bool TRUE=true,FALSE=false;enum {XFER_SAVE,XFER_LOAD};
+enum SaveCode {SC_INVALID_DATA=3,ERROR_BAD_ARG=4};
+#define DEBUG_LOG(x) ((void)0)
+#define DEBUG_CRASH(x) ((void)0)
+#define USE_PERF_TIMER(x)
+#define DEBUG_ASSERTCRASH(test,msg) do{if(!(test))throw SC_INVALID_DATA;}while(0)
+#define NAMEKEY(x) (x)
+#define newInstance(type) new type
+struct AsciiString:std::string{using std::string::string;const char* str()const{return c_str();}};
+struct Dict{};struct Team;struct TeamPrototype;struct TeamFactory;
+struct Player{int index=0;int getPlayerIndex(){return index;}};
+struct Players{Player players[16];Players(){for(int i=0;i<16;++i)players[i].index=i;}
+    Player* findPlayerWithNameKey(const AsciiString&){return &players[3];}
+    Player* getNeutralPlayer(){return &players[0];}
+    Player* getNthPlayer(int i){if(i<0||i>=16)throw SC_INVALID_DATA;return &players[i];}} players;
+Players* ThePlayerList=&players;
+template<class T>struct DLINK_ITERATOR{std::vector<T*>* list;size_t at=0;
+    bool done()const{return at>=list->size();}void advance(){++at;}T* cur(){return list->at(at);}};
+struct TeamTemplate{};
+struct Xfer{
+    std::vector<unsigned char> bytes;size_t at=0;int mode=XFER_LOAD;int calls=0,failAt=-1;
+    int getXferMode(){return mode;}
+    void take(void* out,size_t n){if(at+n>bytes.size())throw SC_INVALID_DATA;std::memcpy(out,bytes.data()+at,n);at+=n;}
+    template<class T>T number(){T v;take(&v,sizeof(v));return v;}
+    void xferVersion(XferVersion* v,XferVersion max){*v=number<XferVersion>();if(!*v||*v>max)throw SC_INVALID_DATA;}
+    void xferUnsignedInt(unsigned* v){if(calls++==failAt)throw SC_INVALID_DATA;*v=number<unsigned>();}
+    void xferInt(int* v){*v=number<int>();}
+    void xferUnsignedShort(uint16_t* v){*v=number<uint16_t>();}
+    void xferBool(bool* v){*v=number<uint8_t>()!=0;}
+    void xferAsciiString(AsciiString* s){auto n=number<uint8_t>();s->resize(n);take(s->data(),n);}
+    void xferUser(void* p,size_t n){take(p,n);}
+    void xferSnapshot(Team*);
+    void xferSnapshot(TeamTemplate*){if(number<uint8_t>()!=1)throw SC_INVALID_DATA;number<int>();}
+};
+struct Team{TeamPrototype* proto;unsigned id;std::vector<unsigned> members;
+    Team(TeamPrototype*,unsigned);unsigned getID(){return id;}void setID(unsigned n){id=n;}
+    TeamPrototype* getPrototype(){return proto;}void setActive(){}};
+struct TeamPrototype{TeamFactory* factory;AsciiString name;Player* m_owningPlayer;bool singleton;
+    AsciiString m_attackPriorityName;bool m_productionConditionAlwaysFalse=false;TeamTemplate m_teamTemplate;
+    std::vector<Team*> instances;
+    TeamPrototype(TeamFactory*,const AsciiString&,Player*,bool,Dict*,unsigned);
+    bool getIsSingleton(){return singleton;}
+    Team* getFirstItemIn_TeamInstanceList(){return instances.empty()?nullptr:instances.front();}
+    DLINK_ITERATOR<Team> iterate_TeamInstanceList(){return {&instances};}
+    void xfer(Xfer*);
+};
+struct TeamFactory{std::map<unsigned,TeamPrototype*> prototypes;unsigned m_uniqueTeamPrototypeID=152,m_uniqueTeamID=7;
+    TeamPrototype* findTeamPrototype(const AsciiString& s){for(auto p:prototypes)if(p.second->name==s)return p.second;return nullptr;}
+    Team* findTeamByID(unsigned id){for(auto p:prototypes)for(auto t:p.second->instances)if(t->id==id)return t;return nullptr;}
+    Team* createInactiveTeam(const AsciiString& s){return createTeamOnPrototype(findTeamPrototype(s));}
+    void initTeam(const AsciiString&,const AsciiString&,bool,Dict*,bool createSingleton=true);
+    Team* createTeamOnPrototype(TeamPrototype*);
+    ~TeamFactory(){for(auto p:prototypes){for(auto t:p.second->instances)delete t;delete p.second;}}
+};
+TeamFactory* TheTeamFactory=nullptr;
+TeamPrototype::TeamPrototype(TeamFactory* f,const AsciiString& n,Player* p,bool s,Dict*,unsigned id):factory(f),name(n),m_owningPlayer(p),singleton(s){f->prototypes[id]=this;}
+Team::Team(TeamPrototype* p,unsigned n):proto(p),id(n){p->instances.push_back(this);}
+void Xfer::xferSnapshot(Team* t){
+    if(number<uint8_t>()!=1||number<unsigned>()!=t->id)throw SC_INVALID_DATA;
+    unsigned n=number<uint16_t>();t->members.clear();while(n--)t->members.push_back(number<unsigned>());
+    AsciiString state;xferAsciiString(&state);unsigned char flags[7];take(flags,7);
+    int ints[3];take(ints,sizeof(ints));n=number<uint16_t>();if(n>128)throw SC_INVALID_DATA;
+    std::vector<unsigned char> generic(n);take(generic.data(),n);take(flags,2);number<unsigned>();
+    for(int i=0;i<2;++i){if(number<uint8_t>()!=1)throw SC_INVALID_DATA;n=number<uint16_t>();while(n--){number<unsigned>();number<int>();}}
+}
+/* INIT */
+/* CREATE */
+/* PROTOTYPE */
+struct BehaviorModule{void xfer(Xfer* x){for(int i=0;i<3;++i)if(x->number<uint8_t>()!=1)throw SC_INVALID_DATA;}};
+struct UpdateModule:BehaviorModule{unsigned m_nextCallFrameAndPhase=0;int m_indexInLogic=0;
+    int getUpdatePhase(){return 2;}void friend_setIndexInLogic(int i){m_indexInLogic=i;}
+    int friend_getIndexInLogic(){return m_indexInLogic;}void xfer(Xfer*);};
+/* UPDATE */
+using UpdateModulePtr=UpdateModule*;
+struct GameLogic{std::vector<UpdateModulePtr> m_sleepyUpdates;
+    void eraseSleepyUpdate(int);void rebalanceSleepyUpdate(int){}};
+/* ERASE */
+int main(int argc,char** argv){
+    if(argc!=2)return 2;
+    std::ifstream f(argv[1],std::ios::binary);Xfer saved;saved.bytes.assign(std::istreambuf_iterator<char>(f),{});
+    size_t offset=0,end=0;
+    while(saved.at<saved.bytes.size()){
+        AsciiString name;saved.xferAsciiString(&name);if(name=="SG_EOF")break;
+        int n=saved.number<int>();if(n<0||saved.at+n>saved.bytes.size())return 3;
+        if(name=="CHUNK_TeamFactory"){offset=saved.at;end=offset+n;break;}saved.at+=n;
+    }
+    if(!offset)return 4;int checks=0;
+    auto need=[&](bool ok,const char* s){++checks;if(!ok)std::printf("FAIL %s\n",s);return ok;};
+    for(bool eager:{true,false}){
+        TeamFactory factory;TheTeamFactory=&factory;Dict d;
+        for(unsigned i=1;i<=152;++i){
+            auto p=new TeamPrototype(&factory,AsciiString(std::to_string(i).c_str()),&players.players[3],false,&d,i);
+            // Actual seven pre-map singleton instances from the preserved save.
+            std::map<unsigned,unsigned> base={{1,1},{2,2},{3,3},{4,4},{127,5},{151,6},{152,7}};
+            if(base.count(i)){p->singleton=true;new Team(p,base[i]);}
+        }
+        for(const char* name:{"c00","c01","c02"})factory.initTeam(name,"Tank",true,&d,eager);
+        Xfer x=saved;x.at=offset;auto version=x.number<uint8_t>();factory.m_uniqueTeamID=x.number<unsigned>();auto count=x.number<uint16_t>();
+        if(!need(version==1&&count==155,"actual preserved 155-prototype snapshot"))return 1;
+        bool rejected=false;
+        try{for(unsigned i=0;i<count;++i){auto pid=x.number<unsigned>();factory.prototypes.at(pid)->xfer(&x);}}
+        catch(SaveCode){rejected=true;}
+        if(eager){
+            if(!rejected){
+                bool lost=factory.findTeamByID(10)==nullptr;
+                std::printf("OLD IDENTITY REPLAY: saved garrison team 10 missing=%d\n",lost?1:0);
+                return lost?10:11;
+            }
+            if(!need(rejected,"eager camp instances collide with saved garrison identities"))return 1;
+            continue;
+        }
+        if(!need(!rejected&&x.at==end,"all actual saved team snapshots restored to exact boundary"))return 1;
+        for(auto pair:std::map<unsigned,unsigned>{{8,120},{9,119},{10,118},{11,117},{12,116},{13,115},{14,114},{15,153},{16,154},{17,155}}){
+            auto t=factory.findTeamByID(pair.first);
+            if(!need(t&&t->proto==factory.prototypes.at(pair.second),"saved team retains correct prototype"))return 1;
+        }
+        auto garrison=factory.findTeamByID(10);
+        if(!need(garrison->members.front()==171&&garrison->members.size()==5,"Tank Hunter 171 restores to its saved garrison"))return 1;
+        unsigned roots=0;for(unsigned id:{15u,16u,17u})roots+=factory.findTeamByID(id)->members.size();
+        if(!need(roots==22,"exactly 22 saved camp roots, no replacement spawns"))return 1;
+    }
+    // Restore only the actual UpdateModule prefix from a valid native AI module.
+    for(int failAt:{-1,0}){
+        UpdateModule module;module.m_indexInLogic=0;GameLogic logic;logic.m_sleepyUpdates={&module};
+        Xfer x;x.bytes={1,1,1,1,0xfc,0x0f,0,0};x.failAt=failAt;
+        bool failed=false;try{module.xfer(&x);}catch(SaveCode){failed=true;}
+        if(!need(failed==(failAt==0),"transfer interruption recorded"))return 1;
+        if(!need(module.m_indexInLogic==0,"live cleanup index survives partial or completed transfer"))return 1;
+        logic.eraseSleepyUpdate(module.m_indexInLogic);
+        if(!need(logic.m_sleepyUpdates.empty()&&module.m_indexInLogic==-1,"actual cleanup erase succeeds without stale index"))return 1;
+    }
+    std::printf("PASS %d native actual-save identity and interrupted-cleanup assertions; no game/audio\n",checks);
+}

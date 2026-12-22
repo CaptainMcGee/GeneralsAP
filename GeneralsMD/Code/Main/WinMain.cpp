@@ -56,6 +56,9 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/GameClient.h"
 #include "GameLogic/GameLogic.h"  ///< @todo for demo, remove
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameLogic/APTestFixture.h"
+#endif
 #include "GameClient/Mouse.h"
 #include "GameClient/IMEManager.h"
 #include "Win32Device/GameClient/Win32Mouse.h"
@@ -818,10 +821,21 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		TheDmaCriticalSection = &critSec3;
 		TheMemoryPoolCriticalSection = &critSec4;
 
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		{
+			Char initialCwd[_MAX_PATH * 2] = { 0 };
+			if (::GetCurrentDirectoryA(sizeof(initialCwd), initialCwd) > 0)
+				APTestFixture::setInitialWorkingDirectory(initialCwd);
+		}
+#endif
+
 		// initialize the memory manager early
 		initMemoryManager();
 
 		CommandLine::parseCommandLineForStartup();
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		APTestFixture::validateStartupOrExit();
+#endif
 
 
 		#ifdef RTS_DEBUG
@@ -840,6 +854,8 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 
 // Force "splash image" to be loaded from a file, not a resource so same exe can be used in different localizations.
+		if (!TheGlobalData->m_headless)
+		{
 #if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
 
 			// check both localized directory and root dir
@@ -861,6 +877,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		// in release, the file only ever lives in the root dir
 		gLoadScreenBitmap = (HBITMAP)LoadImage(hInstance, "Install_Final.bmp", IMAGE_BITMAP, 0, 0, LR_SHARED|LR_LOADFROMFILE);
 #endif
+		}
 
 #ifdef RTS_ENABLE_CRASHDUMP
 		// Initialize minidump facilities - requires TheGlobalData so performed after parseCommandLineForStartup
@@ -897,11 +914,14 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 		if (!rts::ClientInstance::initialize())
 		{
-			HWND ccwindow = FindWindow(rts::ClientInstance::getFirstInstanceName(), nullptr);
-			if (ccwindow)
+			if (!TheGlobalData->m_headless)
 			{
-				SetForegroundWindow(ccwindow);
-				ShowWindow(ccwindow, SW_RESTORE);
+				HWND ccwindow = FindWindow(rts::ClientInstance::getFirstInstanceName(), nullptr);
+				if (ccwindow)
+				{
+					SetForegroundWindow(ccwindow);
+					ShowWindow(ccwindow, SW_RESTORE);
+				}
 			}
 
 			DEBUG_LOG(("Generals is already running...Bail!"));

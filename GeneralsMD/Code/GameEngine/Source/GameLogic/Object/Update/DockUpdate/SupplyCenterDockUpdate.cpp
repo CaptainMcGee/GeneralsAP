@@ -33,6 +33,7 @@
 #include "Common/Xfer.h"
 #include "GameLogic/Module/SupplyCenterDockUpdate.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameClient/Color.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/InGameUI.h"
@@ -113,11 +114,15 @@ Bool SupplyCenterDockUpdate::action( Object* docker, Object *drone )
 
 	UnsignedInt value = 0;
 
-	value += getUpgradedSupplyBoostValue( supplyTruckAI );
-
 	Player *ownerPlayer = getObject()->getControllingPlayer();
 	while( supplyTruckAI->loseOneBox() )
 		value += ownerPlayer->getSupplyBoxValue();
+
+	// AP scales base cargo only; native faction/upgrade boosts remain independent.
+	if(TheArchipelagoState)value+=TheArchipelagoState->supplyIncomeBonus(ownerPlayer,value);
+
+	// Add money boost from upgrades that give extra money
+	value += getUpgradedSupplyBoostValue( supplyTruckAI );
 
 	if( value > 0)
 	{

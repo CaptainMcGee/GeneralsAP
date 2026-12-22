@@ -1,0 +1,222 @@
+# Archipelago Options Schema for C&C Generals: Zero Hour
+# The AP world's Python Options classes are authoritative. Older entries below
+# include deferred design options. Full Foundry worlds with permanent rewards
+# use two distinct starting unlocks: a playable general and a compatible opponent.
+# General roster options determine who can become playable later. Unmarked old
+# rooms and the historical authored playtest retain their recorded starter semantics.
+#
+# YAML structure mirrors what users would put in their seed YAML:
+#   c_and_c_generals_zero_hour:
+#     unlock_preset: default
+#     starting_generals_usa: random
+#     starting_generals_china: random
+#     starting_generals_gla: random
+
+options:
+  starting_money_step:
+    type: Range
+    display_name: "Money Per Starting Money Item"
+    range_start: 250
+    range_end: 1000
+    default: 500
+  starting_money_cap:
+    type: NamedRange
+    display_name: "Maximum Extra Starting Money"
+    description: "For new permanent worlds the base plus bonus is capped at $15,000 total. world_default gives $10,000 of rewards on a $5,000 opening. Larger custom bases leave less room for rewards."
+    range_start: 2000
+    range_end: 14000
+    default: world_default
+  supply_yield_step:
+    type: Choice
+    display_name: "Supply Income Percent Per Item"
+    options: {5: "5%", 10: "10%", 15: "15%"}
+    default: 5
+  supply_yield_cap:
+    type: Choice
+    display_name: "Maximum Extra Supply Income Percent"
+    options: {0: "Off", 5: "5%", 10: "10%", 15: "15%", 20: "20%", 25: "25%", 30: "30%"}
+    default: 30
+  supply_reserve_step:
+    type: Range
+    display_name: "Home Supply Boxes Per Reserve Item"
+    range_start: 20
+    range_end: 80
+    default: 40
+  supply_reserve_cap:
+    type: Range
+    display_name: "Maximum Extra Home Supply Boxes"
+    description: "Zero disables Supply Reserve. The final copy adds only the boxes needed to reach this cap."
+    range_start: 0
+    range_end: 160
+    default: 80
+  mission_entry_mode:
+    type: Choice
+    display_name: "Mission Entry Unlocks"
+    description: "A new full Foundry world with permanent rewards starts with one playable general and one compatible ordinary opponent entry. Seven distinct medals open Boss."
+    options:
+      shared: "An opponent entry works for every owned general with that native matchup."
+      pair_specific: "Each entry works for one player-general and opponent pair. The player-general unlock is also required."
+      legacy: "Use the older roster-based entry behavior."
+    default: shared
+
+  content_mode:
+    type: Choice
+    display_name: "Content Source"
+    options:
+      foundry: "Qualified Foundry content."
+      development_fixture: "Development fixture."
+      authored_playtest: "Historical authored playtest."
+      entry_aware_estimate: "Unqualified estimates for a full authored world. Requires real camps on all eight maps, a valid pool and reachable progression."
+      combat_lab_v2: "Combat-Lab-grounded capability Hold/Win logic with tiered cash floors and zero Supply Cache filler. Requires reward_mode: permanent."
+    default: foundry
+
+  logic_comfort:
+    type: Choice
+    display_name: "Logic Comfort"
+    description: "Comfort margin for combat_lab_v2 tiered Hold/Win cash floors and defensive requirements."
+    options:
+      standard: "Balanced ordinary-player thresholds ($5,000 Tank Hold to $8,500 Boss Win)."
+      tight: "Veteran/speedrun margin (-$1,000 cash floors; relaxes Superweapons Hold secondary income)."
+      comfortable: "Relaxed margin (+$1,500 cash floors; adds Base Defenses comfort on Nuke/Superweapons/Boss)."
+    default: standard
+
+  general_promotions:
+    type: Choice
+    display_name: "General's Promotions"
+    description: "Earn promotions normally, shuffle required unit promotions, or shuffle optional unit promotions and General's Powers. A unit unlock never grants its promotion. Optional promotions are useful bonuses, never required by AP logic."
+    options:
+      earned: "Normal General's Points"
+      shuffled: "Separate Archipelago promotion items"
+      shuffled_optional: "Optional promotions and General's Powers; useful bonuses only"
+    default: earned
+
+  unlock_preset:
+    type: Choice
+    display_name: "Unlock Group Preset"
+    description: "Which preset of unlock groups to use. Affects group granularity and order."
+    options:
+      default: "Standard groups (extracted from game balance)"
+      minimal: "Fewer, larger groups for faster unlocks"
+      chaos: "Maximum granularity - smallest possible groups"
+    default: default
+    # Supports "random" per Archipelago API
+
+  starting_generals_usa:
+    type: Choice
+    display_name: "Starting General (USA)"
+    description: "Which USA general the player starts with."
+    options:
+      random: "Random general"
+      AirF_: "Air Force General"
+      Lazr_: "Laser General"
+      SupW_: "Superweapon General"
+    default: random
+
+  starting_generals_china:
+    type: Choice
+    display_name: "Starting General (China)"
+    options:
+      random: "Random general"
+      Tank_: "Tank General"
+      Infa_: "Infantry General"
+      Nuke_: "Nuclear General"
+    default: random
+
+  starting_generals_gla:
+    type: Choice
+    display_name: "Starting General (GLA)"
+    options:
+      random: "Random general"
+      Demo_: "Demolition General"
+      Slth_: "Stealth General"
+      Chem_: "Toxin General (runtime ID 6; verified retail prefix)"
+    # Toxin_ was a duplicate unsupported prefix, not a fourth GLA general.
+    # Canonical AP names: toxin, demolition, stealth. Verified prefixes are aliases.
+    default: random
+
+  game_difficulty:
+    type: Choice
+    display_name: "Game Difficulty"
+    description: "Affects enemy general defense/objective strength values for logic."
+    options:
+      easy: "Easy"
+      medium: "Medium"
+      hard: "Hard"
+    default: medium
+
+  clusters_per_map:
+    type: Range
+    display_name: "Clusters per Map"
+    description: "Number of clusters (locations) selected per mission map."
+    range_start: 1
+    range_end: 12
+    default: 3
+
+  slots_per_cluster:
+    type: Range
+    display_name: "Slots per Cluster"
+    description: "Number of spawn slots (locations) per cluster."
+    range_start: 1
+    range_end: 8
+    default: 2
+
+  include_superweapons_in_logic:
+    type: Toggle
+    display_name: "Include Super Weapons in Logic"
+    description: "If true, super weapons count toward 'can beat mission' logic."
+    default: false
+
+  unit_granularity:
+    type: Choice
+    display_name: "Unit Unlock Granularity"
+    description: "How units are grouped into Archipelago items."
+    options:
+      categorized: "Large groups (e.g., all tanks in one item)"
+      individual: "One item per unit family (e.g., Crusader, Overlord, Scorpion separately)"
+      per_general: "One item per general-specific unit (e.g., Air Force Crusader separate from Laser Crusader)"
+    default: categorized
+
+  building_granularity:
+    type: Choice
+    display_name: "Building Unlock Granularity"
+    description: "How buildings are grouped into Archipelago items."
+    options:
+      categorized: "Large groups (e.g., all base defenses in one item)"
+      individual: "One item per building family"
+      per_general: "One item per general-specific building"
+    default: categorized
+
+  upgrade_granularity:
+    type: Choice
+    display_name: "Upgrade Unlock Granularity"
+    description: "How upgrades are grouped into Archipelago items."
+    options:
+      categorized: "Large groups (e.g., all vehicle upgrades in one item)"
+      individual: "One item per upgrade family"
+      per_general: "One item per general-specific upgrade"
+    default: categorized
+
+  # Future options (for when world is implemented):
+  # include_upgrades:
+  #   type: Toggle
+  #   display_name: "Include Upgrades in Unlocks"
+  #   default: true
+  #
+  # shuffle_group_order:
+  #   type: Toggle
+  #   display_name: "Shuffle Unlock Group Order"
+  #   default: false
+  #
+  # starting_cash:
+  #   type: Range
+  #   display_name: "Starting Cash"
+  #   range_start: 0
+  #   range_end: 10000
+  #   default: 2500
+
+# Mapping from schema option names to Archipelago.ini keys
+ini_mapping:
+  starting_generals_usa: StartingGeneralUSA
+  starting_generals_china: StartingGeneralChina
+  starting_generals_gla: StartingGeneralGLA
+  # RANDOM in INI = random in YAML

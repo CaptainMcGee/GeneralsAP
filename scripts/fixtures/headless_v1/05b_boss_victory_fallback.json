@@ -1,0 +1,41 @@
+{
+  "scenarioId": "05b_boss_victory_fallback",
+  "description": "Boss General victory (Challenge_Gold / GC_ChinaBoss) in unbound fallback mode recording AP location 270000007 even though Menus/ScoreScreen.wnd is skipped under -headless.",
+  "map": "Challenge_Gold",
+  "playerGeneral": "superweapon",
+  "difficulty": "normal",
+  "allowTriggerVictory": true,
+  "telemetryIntervalFrames": 10,
+  "maxFrames": 1800,
+  "maxWallClockSeconds": 60,
+  "runnerSetup": {
+    "mode": "fallback"
+  },
+  "actions": [
+    {
+      "type": "fast_forward",
+      "frames": 15
+    },
+    {
+      "type": "assert",
+      "label": "boss_location_not_complete_before_victory",
+      "locationNotComplete": 270000007
+    },
+    {
+      "type": "trigger_victory",
+      "quick": true
+    },
+    {
+      "type": "fast_forward",
+      "untilVictory": true,
+      "maxFrames": 180
+    },
+    {
+      "type": "assert",
+      "label": "fallback_boss_victory_recorded_location_270000007",
+      "isVictorious": true,
+      "locationComplete": 270000007,
+      "outboundHasLocation": 270000007
+    }
+  ]
+}

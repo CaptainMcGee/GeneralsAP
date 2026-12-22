@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "_comment": "Enemy general threat profiles for defense/objective logic. 8 challenge generals (7 main + BossGeneral; excludes Demolition, Infantry). threat_units = runtime-verified unit templates observed in Phase C enemyWavePressureNearBase.templates histograms (excluding incidental pilots/cargo/workers/transports/scripted actors). defense_strength / objective_strength = static values per difficulty; player_strength must >= defense for medium clusters, >= objective for hard.",
+  "generals": {
+    "TankGeneral": {
+      "map_name": "GC_TankGeneral",
+      "threat_units": [
+        "Tank_ChinaInfantryRedguard",
+        "Tank_ChinaTankGattling",
+        "Tank_ChinaTankBattleMaster",
+        "Tank_ChinaInfantryTankHunter",
+        "Tank_ChinaJetMIG",
+        "Tank_ChinaTankDragon",
+        "Tank_ChinaTankEmperor",
+        "Tank_ChinaVehicleHelix"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 30, "objective_strength": 50 },
+        "medium": { "defense_strength": 50, "objective_strength": 80 },
+        "hard": { "defense_strength": 70, "objective_strength": 100 }
+      }
+    },
+    "AirForceGeneral": {
+      "map_name": "GC_AirGeneral",
+      "threat_units": [
+        "AirF_AmericaJetRaptor",
+        "AirF_AmericaInfantryRanger",
+        "AirF_AmericaInfantryMissileDefender",
+        "AirF_AmericaVehicleComanche",
+        "AirF_AmericaJetAurora",
+        "AirF_AmericaJetStealthFighter",
+        "AirF_AmericaJetSpectreGunship1"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 30, "objective_strength": 50 },
+        "medium": { "defense_strength": 50, "objective_strength": 80 },
+        "hard": { "defense_strength": 70, "objective_strength": 100 }
+      }
+    },
+    "LaserGeneral": {
+      "map_name": "GC_LaserGeneral",
+      "threat_units": [
+        "Lazr_AmericaInfantryRanger",
+        "Lazr_AmericaVehicleSentryDrone",
+        "Lazr_AmericaTankCrusader",
+        "Lazr_AmericaVehicleComanche",
+        "Lazr_AmericaInfantryColonelBurton",
+        "Lazr_AmericaTankAvenger"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 30, "objective_strength": 50 },
+        "medium": { "defense_strength": 50, "objective_strength": 80 },
+        "hard": { "defense_strength": 70, "objective_strength": 100 }
+      }
+    },
+    "SuperweaponGeneral": {
+      "map_name": "GC_SuperWeaponsGeneral",
+      "threat_units": [
+        "SupW_AmericaInfantryMissileDefender",
+        "SupW_AmericaInfantryRanger",
+        "SupW_AmericaVehicleComanche",
+        "SupW_AmericaInfantryPathfinder",
+        "SupW_AmericaJetAurora"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 35, "objective_strength": 55 },
+        "medium": { "defense_strength": 55, "objective_strength": 85 },
+        "hard": { "defense_strength": 75, "objective_strength": 110 }
+      }
+    },
+    "NukeGeneral": {
+      "map_name": "GC_NukeGeneral",
+      "threat_units": [
+        "Nuke_ChinaInfantryRedguard",
+        "ChinaArtilleryCannon",
+        "Nuke_ChinaInfantryTankHunter",
+        "Nuke_ChinaVehicleNukeLauncher",
+        "Nuke_ChinaTankBattleMaster",
+        "Nuke_ChinaVehicleHelix",
+        "Nuke_ChinaTankOverlord"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 35, "objective_strength": 55 },
+        "medium": { "defense_strength": 55, "objective_strength": 85 },
+        "hard": { "defense_strength": 75, "objective_strength": 110 }
+      }
+    },
+    "StealthGeneral": {
+      "map_name": "GC_Stealth",
+      "threat_units": [
+        "Slth_GLAInfantryRebel",
+        "Slth_GLAInfantryTerrorist",
+        "Slth_GLAVehicleRocketBuggy",
+        "Slth_GLAInfantryTunnelDefender",
+        "Slth_GLAVehicleQuadCannon",
+        "GLAVehicleTechnicalChassisOne",
+        "GLAVehicleTechnicalChassisTwo",
+        "GLAVehicleTechnicalChassisThree",
+        "GLAVehicleCombatBikeTerrorist",
+        "GLAInfantryTerrorist"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 30, "objective_strength": 52 },
+        "medium": { "defense_strength": 52, "objective_strength": 82 },
+        "hard": { "defense_strength": 72, "objective_strength": 105 }
+      }
+    },
+    "ToxinGeneral": {
+      "map_name": "GC_ChemGeneral",
+      "threat_units": [
+        "Chem_GLAVehicleToxinTruck",
+        "Chem_GLAInfantryRebel",
+        "Chem_GLAVehicleQuadCannon",
+        "Chem_GLAInfantryTerrorist",
+        "Chem_GLAVehicleScudLauncher",
+        "Chem_GLAVehicleBombTruck"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 30, "objective_strength": 50 },
+        "medium": { "defense_strength": 50, "objective_strength": 80 },
+        "hard": { "defense_strength": 70, "objective_strength": 100 }
+      }
+    },
+    "BossGeneral": {
+      "map_name": "GC_ChinaBoss",
+      "threat_units": [
+        "Boss_InfantryRanger",
+        "Boss_InfantryTankHunter",
+        "Boss_TankGattling",
+        "Boss_JetMIG",
+        "Boss_TankDragon",
+        "Boss_TankPaladin",
+        "Boss_VehicleRocketBuggy",
+        "Boss_VehicleSentryDrone"
+      ],
+      "difficulty": {
+        "easy": { "defense_strength": 40, "objective_strength": 60 },
+        "medium": { "defense_strength": 60, "objective_strength": 90 },
+        "hard": { "defense_strength": 80, "objective_strength": 115 }
+      }
+    }
+  },
+  "_provisions": "DemolitionGeneral and InfantryGeneral have no challenge missions; add entries here when/if added by mod."
+}

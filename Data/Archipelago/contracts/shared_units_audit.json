@@ -1,0 +1,1269 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    [
+      "shared.da95e4f2d13bbff37867f227",
+      270120000,
+      "Shared Unit: Colonel Burton",
+      [
+        "unit.AirF_AmericaInfantryColonelBurton",
+        "unit.Lazr_AmericaInfantryColonelBurton",
+        "unit.SupW_AmericaInfantryColonelBurton"
+      ]
+    ],
+    [
+      "shared.39f03ecffdae03127c4e7648",
+      270120001,
+      "Shared Unit: Missile Defender (Air Force)",
+      [
+        "unit.AirF_AmericaInfantryMissileDefender"
+      ]
+    ],
+    [
+      "shared.e94f39f192e13c5102b412b0",
+      270120002,
+      "Shared Unit: Pathfinder (Air Force)",
+      [
+        "unit.AirF_AmericaInfantryPathfinder"
+      ]
+    ],
+    [
+      "shared.e621dd866a1ea0e49e467a01",
+      270120003,
+      "Shared Unit: Aurora Bomber (Air Force)",
+      [
+        "unit.AirF_AmericaJetAurora"
+      ]
+    ],
+    [
+      "shared.966367fe039d45271e30be27",
+      270120004,
+      "Shared Unit: Raptor (Air Force)",
+      [
+        "unit.AirF_AmericaJetRaptor"
+      ]
+    ],
+    [
+      "shared.79f339f259d7d86ad49cb49d",
+      270120005,
+      "Shared Unit: Stealth Fighter (Air Force)",
+      [
+        "unit.AirF_AmericaJetStealthFighter"
+      ]
+    ],
+    [
+      "shared.71cc44ed7470e340611e42a4",
+      270120006,
+      "Shared Unit: Tank Avenger (Air Force)",
+      [
+        "unit.AirF_AmericaTankAvenger"
+      ]
+    ],
+    [
+      "shared.3497fb6d46b47a99e826ce72",
+      270120007,
+      "Shared Unit: Tank Microwave",
+      [
+        "unit.AirF_AmericaTankMicrowave",
+        "unit.SupW_AmericaTankMicrowave"
+      ]
+    ],
+    [
+      "shared.2dc14226d282cb71989ad52c",
+      270120008,
+      "Shared Unit: Comanche (Air Force)",
+      [
+        "unit.AirF_AmericaVehicleComanche"
+      ]
+    ],
+    [
+      "shared.0d4b3ff7d92d91ac288ef0a8",
+      270120009,
+      "Shared Unit: Humvee",
+      [
+        "unit.AirF_AmericaVehicleHumvee",
+        "unit.SupW_AmericaVehicleHumvee"
+      ]
+    ],
+    [
+      "shared.c4974e715bef6a2436f4730d",
+      270120010,
+      "Shared Unit: Ambulance",
+      [
+        "unit.AirF_AmericaVehicleMedic",
+        "unit.SupW_AmericaVehicleMedic"
+      ]
+    ],
+    [
+      "shared.0c731db0e0d4c020e557e674",
+      270120011,
+      "Shared Unit: Tomahawk (Air Force)",
+      [
+        "unit.AirF_AmericaVehicleTomahawk"
+      ]
+    ],
+    [
+      "shared.9ba316dd71a0addb93c0e7ea",
+      270120012,
+      "Shared Unit: <<ANGRY M0B>>",
+      [
+        "unit.Chem_GLAInfantryAngryMobNexus",
+        "unit.Demo_GLAInfantryAngryMobNexus"
+      ]
+    ],
+    [
+      "shared.794765bebac749f978d860a0",
+      270120013,
+      "Shared Unit: Jarmen Kell (Toxin)",
+      [
+        "unit.Chem_GLAInfantryJarmenKell"
+      ]
+    ],
+    [
+      "shared.8e19c0c1b457ac5217b47638",
+      270120014,
+      "Shared Unit: Terrorist (Toxin)",
+      [
+        "unit.Chem_GLAInfantryTerrorist"
+      ]
+    ],
+    [
+      "shared.40d80bc3abb4af4b511a8cc1",
+      270120015,
+      "Shared Unit: RPG Trooper (Toxin)",
+      [
+        "unit.Chem_GLAInfantryTunnelDefender"
+      ]
+    ],
+    [
+      "shared.7efeced482549374a4583b9e",
+      270120016,
+      "Shared Unit: Marauder Tank (Toxin)",
+      [
+        "unit.Chem_GLATankMarauder"
+      ]
+    ],
+    [
+      "shared.f0dab99ae02cfa2589ab21ef",
+      270120017,
+      "Shared Unit: Scorpion (Toxin)",
+      [
+        "unit.Chem_GLATankScorpion"
+      ]
+    ],
+    [
+      "shared.c2ef1dfe83cd0b8d4ef93dcd",
+      270120018,
+      "Shared Unit: Vehicle Battle Bus (Toxin)",
+      [
+        "unit.Chem_GLAVehicleBattleBus"
+      ]
+    ],
+    [
+      "shared.4bc131b9d35eeb760bdf77bc",
+      270120019,
+      "Shared Unit: Bomb Truck (Toxin)",
+      [
+        "unit.Chem_GLAVehicleBombTruck"
+      ]
+    ],
+    [
+      "shared.7c2e5784823884d918b1dae7",
+      270120020,
+      "Shared Unit: Vehicle Combat Bike (Toxin)",
+      [
+        "unit.Chem_GLAVehicleCombatBike"
+      ]
+    ],
+    [
+      "shared.2c6343c0f5ee77f6dc6cc321",
+      270120021,
+      "Shared Unit: Quad Cannon",
+      [
+        "unit.Chem_GLAVehicleQuadCannon",
+        "unit.Slth_GLAVehicleQuadCannon"
+      ]
+    ],
+    [
+      "shared.d2af999e15a97becc5e4bd2f",
+      270120022,
+      "Shared Unit: Radar Van",
+      [
+        "unit.Chem_GLAVehicleRadarVan",
+        "unit.Slth_GLAVehicleRadarVan"
+      ]
+    ],
+    [
+      "shared.4eedb81cd7062314d2f172de",
+      270120023,
+      "Shared Unit: Rocket Buggy",
+      [
+        "unit.Chem_GLAVehicleRocketBuggy",
+        "unit.Slth_GLAVehicleRocketBuggy"
+      ]
+    ],
+    [
+      "shared.2924248d356eea223617f985",
+      270120024,
+      "Shared Unit: SCUD Launcher (Toxin)",
+      [
+        "unit.Chem_GLAVehicleScudLauncher"
+      ]
+    ],
+    [
+      "shared.82e31d4dceddab5713598fa2",
+      270120025,
+      "Shared Unit: Technical",
+      [
+        "unit.Chem_GLAVehicleTechnical",
+        "unit.Slth_GLAVehicleTechnical"
+      ]
+    ],
+    [
+      "shared.c3a1f4ce3cd2def772860e4e",
+      270120026,
+      "Shared Unit: Toxin Tractor (Toxin)",
+      [
+        "unit.Chem_GLAVehicleToxinTruck"
+      ]
+    ],
+    [
+      "shared.1571919ee8dd3275ff094e7a",
+      270120027,
+      "Shared Unit: Jarmen Kell (Demolition)",
+      [
+        "unit.Demo_GLAInfantryJarmenKell"
+      ]
+    ],
+    [
+      "shared.784f477299eeb27b1937835e",
+      270120028,
+      "Shared Unit: Terrorist (Demolition)",
+      [
+        "unit.Demo_GLAInfantryTerrorist"
+      ]
+    ],
+    [
+      "shared.4ee51e048bff72178814ccde",
+      270120029,
+      "Shared Unit: RPG Trooper (Demolition)",
+      [
+        "unit.Demo_GLAInfantryTunnelDefender"
+      ]
+    ],
+    [
+      "shared.36448709fd150d87b6402b4c",
+      270120030,
+      "Shared Unit: Marauder Tank (Demolition)",
+      [
+        "unit.Demo_GLATankMarauder"
+      ]
+    ],
+    [
+      "shared.2e2ae524116115355615f311",
+      270120031,
+      "Shared Unit: Scorpion (Demolition)",
+      [
+        "unit.Demo_GLATankScorpion"
+      ]
+    ],
+    [
+      "shared.40a00bd0cc1590ac90f4b01f",
+      270120032,
+      "Shared Unit: Vehicle Battle Bus (Demolition)",
+      [
+        "unit.Demo_GLAVehicleBattleBus"
+      ]
+    ],
+    [
+      "shared.dc3837b79adb5081cb9d3147",
+      270120033,
+      "Shared Unit: Bomb Truck (Demolition)",
+      [
+        "unit.Demo_GLAVehicleBombTruck"
+      ]
+    ],
+    [
+      "shared.de9d06a906dfa0463cb14f07",
+      270120034,
+      "Shared Unit: Vehicle Combat Bike (Demolition)",
+      [
+        "unit.Demo_GLAVehicleCombatBike"
+      ]
+    ],
+    [
+      "shared.ed639b3d50970e3c8a58dbcb",
+      270120035,
+      "Shared Unit: Quad Cannon (Demolition)",
+      [
+        "unit.Demo_GLAVehicleQuadCannon"
+      ]
+    ],
+    [
+      "shared.22dc939752884b046d8d478e",
+      270120036,
+      "Shared Unit: Radar Van (Demolition)",
+      [
+        "unit.Demo_GLAVehicleRadarVan"
+      ]
+    ],
+    [
+      "shared.3176f957299bc0ef360b3bd8",
+      270120037,
+      "Shared Unit: Rocket Buggy (Demolition)",
+      [
+        "unit.Demo_GLAVehicleRocketBuggy"
+      ]
+    ],
+    [
+      "shared.dc297480f701f5f88104b010",
+      270120038,
+      "Shared Unit: SCUD Launcher (Demolition)",
+      [
+        "unit.Demo_GLAVehicleScudLauncher"
+      ]
+    ],
+    [
+      "shared.0ccee724f3cc69db7f25c96c",
+      270120039,
+      "Shared Unit: Technical (Demolition)",
+      [
+        "unit.Demo_GLAVehicleTechnical"
+      ]
+    ],
+    [
+      "shared.4967506bb2bb9510bb7b6262",
+      270120040,
+      "Shared Unit: Toxin Tractor (Demolition)",
+      [
+        "unit.Demo_GLAVehicleToxinTruck"
+      ]
+    ],
+    [
+      "shared.791436bc0521591faa215be6",
+      270120041,
+      "Shared Unit: Black Lotus (Infantry)",
+      [
+        "unit.Infa_ChinaInfantryBlackLotus"
+      ]
+    ],
+    [
+      "shared.471512c48d1bfe7d78ac07d2",
+      270120042,
+      "Shared Unit: Hacker (Infantry)",
+      [
+        "unit.Infa_ChinaInfantryHacker"
+      ]
+    ],
+    [
+      "shared.c92f792db6ed1cd38db9c9ae",
+      270120043,
+      "Shared Unit: Tank Hunter (Infantry)",
+      [
+        "unit.Infa_ChinaInfantryTankHunter"
+      ]
+    ],
+    [
+      "shared.c418051e0194c230d5fbeb64",
+      270120044,
+      "Shared Unit: MiG",
+      [
+        "unit.Infa_ChinaJetMIG",
+        "unit.Tank_ChinaJetMIG"
+      ]
+    ],
+    [
+      "shared.1d2015b3b8bc52bb61dca283",
+      270120045,
+      "Shared Unit: Dragon Tank",
+      [
+        "unit.Infa_ChinaTankDragon",
+        "unit.Nuke_ChinaTankDragon"
+      ]
+    ],
+    [
+      "shared.5625434bf82bc755ce01da69",
+      270120046,
+      "Shared Unit: Tank ECM",
+      [
+        "unit.Infa_ChinaTankECM",
+        "unit.Nuke_ChinaTankECM"
+      ]
+    ],
+    [
+      "shared.a89da5be39fa304591f44ec9",
+      270120047,
+      "Shared Unit: Vehicle Helix (Infantry)",
+      [
+        "unit.Infa_ChinaVehicleHelix"
+      ]
+    ],
+    [
+      "shared.4dc5eb4763795f1085ba35e7",
+      270120048,
+      "Shared Unit: Inferno Cannon",
+      [
+        "unit.Infa_ChinaVehicleInfernoCannon",
+        "unit.Nuke_ChinaVehicleInfernoCannon"
+      ]
+    ],
+    [
+      "shared.4466ca0df2a87e80b813039e",
+      270120049,
+      "Shared Unit: Vehicle Listening Outpost (Infantry)",
+      [
+        "unit.Infa_ChinaVehicleListeningOutpost"
+      ]
+    ],
+    [
+      "shared.19419494a2d9500557a3ac33",
+      270120050,
+      "Shared Unit: Nuke Cannon (Infantry)",
+      [
+        "unit.Infa_ChinaVehicleNukeLauncher"
+      ]
+    ],
+    [
+      "shared.a8067ab4c7543fdbc833bdb5",
+      270120051,
+      "Shared Unit: Troop Crawler (Infantry)",
+      [
+        "unit.Infa_ChinaVehicleTroopCrawler"
+      ]
+    ],
+    [
+      "shared.1686bdbcdc3244eaff628f56",
+      270120052,
+      "Shared Unit: Missile Defender (Laser)",
+      [
+        "unit.Lazr_AmericaInfantryMissileDefender"
+      ]
+    ],
+    [
+      "shared.e3e44e5a980decfab4a07aab",
+      270120053,
+      "Shared Unit: Pathfinder",
+      [
+        "unit.Lazr_AmericaInfantryPathfinder",
+        "unit.SupW_AmericaInfantryPathfinder"
+      ]
+    ],
+    [
+      "shared.862b9f8548409d82e630f779",
+      270120054,
+      "Shared Unit: Aurora Bomber (Laser)",
+      [
+        "unit.Lazr_AmericaJetAurora"
+      ]
+    ],
+    [
+      "shared.614414efecd91145a9d31b1a",
+      270120055,
+      "Shared Unit: Raptor",
+      [
+        "unit.Lazr_AmericaJetRaptor",
+        "unit.SupW_AmericaJetRaptor"
+      ]
+    ],
+    [
+      "shared.a7a4699eec0f676c61ddb4c4",
+      270120056,
+      "Shared Unit: Stealth Fighter",
+      [
+        "unit.Lazr_AmericaJetStealthFighter",
+        "unit.SupW_AmericaJetStealthFighter"
+      ]
+    ],
+    [
+      "shared.2f01c3bc5a6aa541720134bd",
+      270120057,
+      "Shared Unit: Tank Avenger (Laser)",
+      [
+        "unit.Lazr_AmericaTankAvenger"
+      ]
+    ],
+    [
+      "shared.97eafe3d85018fdc9bff2011",
+      270120058,
+      "Shared Unit: Crusader (Laser)",
+      [
+        "unit.Lazr_AmericaTankCrusader"
+      ]
+    ],
+    [
+      "shared.47887d13e9898f00ad497173",
+      270120059,
+      "Shared Unit: Tank Microwave (Laser)",
+      [
+        "unit.Lazr_AmericaTankMicrowave"
+      ]
+    ],
+    [
+      "shared.ef06bbf3dd2ff2a0b8ae537a",
+      270120060,
+      "Shared Unit: Comanche",
+      [
+        "unit.Lazr_AmericaVehicleComanche",
+        "unit.SupW_AmericaVehicleComanche"
+      ]
+    ],
+    [
+      "shared.c0af79f15b8e61573aeb1ab7",
+      270120061,
+      "Shared Unit: Humvee (Laser)",
+      [
+        "unit.Lazr_AmericaVehicleHumvee"
+      ]
+    ],
+    [
+      "shared.c3d3ba90e0c9b8b7e26284cf",
+      270120062,
+      "Shared Unit: Ambulance (Laser)",
+      [
+        "unit.Lazr_AmericaVehicleMedic"
+      ]
+    ],
+    [
+      "shared.043c56f02a3e68181e021fcd",
+      270120063,
+      "Shared Unit: Black Lotus",
+      [
+        "unit.Nuke_ChinaInfantryBlackLotus",
+        "unit.Tank_ChinaInfantryBlackLotus"
+      ]
+    ],
+    [
+      "shared.14e88a349f91fb7eb5800d7f",
+      270120064,
+      "Shared Unit: Hacker",
+      [
+        "unit.Nuke_ChinaInfantryHacker",
+        "unit.Tank_ChinaInfantryHacker"
+      ]
+    ],
+    [
+      "shared.33ae4ece827224f41623d514",
+      270120065,
+      "Shared Unit: Tank Hunter",
+      [
+        "unit.Nuke_ChinaInfantryTankHunter",
+        "unit.Tank_ChinaInfantryTankHunter"
+      ]
+    ],
+    [
+      "shared.d9d1c3d9585067f7e4f6412b",
+      270120066,
+      "Shared Unit: MiG (Nuke)",
+      [
+        "unit.Nuke_ChinaJetMIG"
+      ]
+    ],
+    [
+      "shared.26cc1446f16054356660f79c",
+      270120067,
+      "Shared Unit: Battlemaster (Nuke)",
+      [
+        "unit.Nuke_ChinaTankBattleMaster"
+      ]
+    ],
+    [
+      "shared.3e9896be22c2036070a603a6",
+      270120068,
+      "Shared Unit: Gattling Tank (Nuke)",
+      [
+        "unit.Nuke_ChinaTankGattling"
+      ]
+    ],
+    [
+      "shared.84761f0760d499e561990d89",
+      270120069,
+      "Shared Unit: Overlord (Nuke)",
+      [
+        "unit.Nuke_ChinaTankOverlord"
+      ]
+    ],
+    [
+      "shared.95925b2e77e892b82aa98006",
+      270120070,
+      "Shared Unit: Vehicle Helix (Nuke)",
+      [
+        "unit.Nuke_ChinaVehicleHelix"
+      ]
+    ],
+    [
+      "shared.16d6ffa88ee774389304c21b",
+      270120071,
+      "Shared Unit: Vehicle Listening Outpost (Nuke)",
+      [
+        "unit.Nuke_ChinaVehicleListeningOutpost"
+      ]
+    ],
+    [
+      "shared.605fb3326e0bb497dc08a296",
+      270120072,
+      "Shared Unit: Nuke Cannon (Nuke)",
+      [
+        "unit.Nuke_ChinaVehicleNukeLauncher"
+      ]
+    ],
+    [
+      "shared.d8087407cf7bed9883f143c1",
+      270120073,
+      "Shared Unit: Troop Crawler (Nuke)",
+      [
+        "unit.Nuke_ChinaVehicleTroopCrawler"
+      ]
+    ],
+    [
+      "shared.73f930cfa7292f3803371f40",
+      270120074,
+      "Shared Unit: <<ANGRY M0B>> (Stealth)",
+      [
+        "unit.Slth_GLAInfantryAngryMobNexus"
+      ]
+    ],
+    [
+      "shared.497396a36b45ad00c919b8f3",
+      270120075,
+      "Shared Unit: Hijacker (Stealth)",
+      [
+        "unit.Slth_GLAInfantryHijacker"
+      ]
+    ],
+    [
+      "shared.84a4a2cfc34ad9d38e635071",
+      270120076,
+      "Shared Unit: Jarmen Kell (Stealth)",
+      [
+        "unit.Slth_GLAInfantryJarmenKell"
+      ]
+    ],
+    [
+      "shared.3671cf2d394fba1464be176a",
+      270120077,
+      "Shared Unit: Infantry Saboteur (Stealth)",
+      [
+        "unit.Slth_GLAInfantrySaboteur"
+      ]
+    ],
+    [
+      "shared.efd6479c6965e729fdde8d61",
+      270120078,
+      "Shared Unit: Terrorist (Stealth)",
+      [
+        "unit.Slth_GLAInfantryTerrorist"
+      ]
+    ],
+    [
+      "shared.94f22ac876af9b394e597938",
+      270120079,
+      "Shared Unit: RPG Trooper (Stealth)",
+      [
+        "unit.Slth_GLAInfantryTunnelDefender"
+      ]
+    ],
+    [
+      "shared.1045ab745329d2d2ffd78c4b",
+      270120080,
+      "Shared Unit: Vehicle Battle Bus (Stealth)",
+      [
+        "unit.Slth_GLAVehicleBattleBus"
+      ]
+    ],
+    [
+      "shared.a793b3509f42b415919a12cf",
+      270120081,
+      "Shared Unit: Bomb Truck (Stealth)",
+      [
+        "unit.Slth_GLAVehicleBombTruck"
+      ]
+    ],
+    [
+      "shared.fd87f167cafd7913785f723d",
+      270120082,
+      "Shared Unit: Vehicle Combat Bike (Stealth)",
+      [
+        "unit.Slth_GLAVehicleCombatBike"
+      ]
+    ],
+    [
+      "shared.a4a0970cdb28ed404924186b",
+      270120083,
+      "Shared Unit: Toxin Tractor (Stealth)",
+      [
+        "unit.Slth_GLAVehicleToxinTruck"
+      ]
+    ],
+    [
+      "shared.9294291f4c54cfc09f8e2845",
+      270120084,
+      "Shared Unit: Missile Defender (Superweapon)",
+      [
+        "unit.SupW_AmericaInfantryMissileDefender"
+      ]
+    ],
+    [
+      "shared.b4e877c9c7f24c04cb7a3396",
+      270120085,
+      "Shared Unit: Aurora Bomber (Superweapon)",
+      [
+        "unit.SupW_AmericaJetAurora"
+      ]
+    ],
+    [
+      "shared.38033d94c428d643c3581ee9",
+      270120086,
+      "Shared Unit: Tank Avenger (Superweapon)",
+      [
+        "unit.SupW_AmericaTankAvenger"
+      ]
+    ],
+    [
+      "shared.3f5eebc9dab09b2427f88279",
+      270120087,
+      "Shared Unit: Tomahawk (Superweapon)",
+      [
+        "unit.SupW_AmericaVehicleTomahawk"
+      ]
+    ],
+    [
+      "shared.b861110d460e134f6148dec8",
+      270120088,
+      "Shared Unit: Battlemaster (Tank)",
+      [
+        "unit.Tank_ChinaTankBattleMaster"
+      ]
+    ],
+    [
+      "shared.ce1d67b5ebe64f99b5e25654",
+      270120089,
+      "Shared Unit: Dragon Tank (Tank)",
+      [
+        "unit.Tank_ChinaTankDragon"
+      ]
+    ],
+    [
+      "shared.ebc903ece9c0800c4872df9b",
+      270120090,
+      "Shared Unit: Tank ECM (Tank)",
+      [
+        "unit.Tank_ChinaTankECM"
+      ]
+    ],
+    [
+      "shared.e5e3ede5fdc892fc1eb93e7f",
+      270120091,
+      "Shared Unit: Emperor Overlord (Tank)",
+      [
+        "unit.Tank_ChinaTankEmperor"
+      ]
+    ],
+    [
+      "shared.6735e78286a655c5c1a66136",
+      270120092,
+      "Shared Unit: Gattling Tank (Tank)",
+      [
+        "unit.Tank_ChinaTankGattling"
+      ]
+    ],
+    [
+      "shared.6be8ae1e696b5b41ebb9df15",
+      270120093,
+      "Shared Unit: Vehicle Helix (Tank)",
+      [
+        "unit.Tank_ChinaVehicleHelix"
+      ]
+    ],
+    [
+      "shared.14ac46601a7c0846bf23e0cd",
+      270120094,
+      "Shared Unit: Vehicle Listening Outpost (Tank)",
+      [
+        "unit.Tank_ChinaVehicleListeningOutpost"
+      ]
+    ],
+    [
+      "shared.75a8619830e5cf2b721b9b5f",
+      270120095,
+      "Shared Unit: Troop Crawler (Tank)",
+      [
+        "unit.Tank_ChinaVehicleTroopCrawler"
+      ]
+    ]
+  ],
+  "retailHashes": {
+    "INIZH.big": "1a6d41a7a2cb31e67ad2f868aca9264ad069c275e0074f8a0d970a336071e9a0",
+    "PatchINI.big": "16028d315c8c4d279beed15f1836a8998ff5c9a4d0d621d4a3d37213a0d9fe62"
+  },
+  "exactRowsHash": "056506e600db9e71d641523e41c35356f091b2b4e47593c2ed9a07466e94f71b",
+  "audit": {
+    "AirF_AmericaInfantryColonelBurton": {
+      "signature": "3b69b5285314c0d6725e85a0738d566c82f3c1e95bc36626e85b1911ad0e11fa",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaInfantryMissileDefender": {
+      "signature": "1cf72d6129320009f6c71c4b57ef6c534a504ed030919402fb290d2345a763c1",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaInfantryPathfinder": {
+      "signature": "900868740588cb325c923018054581073172abbfbc1eb2d716fc699f91d1309d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaJetAurora": {
+      "signature": "f7d7809f7617165bf391ec697b02bcc885809c0d79504614337f489ba8cdc65f",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaJetRaptor": {
+      "signature": "777a98c752f443b094d412f5225883281e626724458746b36cf38ae81465de13",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaJetStealthFighter": {
+      "signature": "7bab1c07ef1efe8ecb94cb9d04b4c42e442bdbe727a8249b2bdf65944a5627c1",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaTankAvenger": {
+      "signature": "7747afbedd67c2e4b7a29e9abc62a89e45597a059b7379c9c16276a026f2ec2c",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaTankMicrowave": {
+      "signature": "a357eb220ca57d77ca46ec92a52a5fcf4b2a3d927d1bb899337c36ac0c5f0bd4",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaVehicleComanche": {
+      "signature": "094db7dc159003d8cbac28c80b51187604b18f87d51dfce7e3392761b00dcd3d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaVehicleHumvee": {
+      "signature": "660b763f7564c32f67ce9b847ed012abb648c8aa7fa1ed365b46d1ecd24a8e32",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaVehicleMedic": {
+      "signature": "63e0c9852f2e20448a16ae3fbc054a133a8621aa796cadc9fd780bc1aefbc48d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "AirF_AmericaVehicleTomahawk": {
+      "signature": "288d7d5ce3d65601ba41c6a65b3e07d85171c3f8ea5b2d17c0a2d585fa899644",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAInfantryAngryMobNexus": {
+      "signature": "696aec27499a45cb339dc6c9915fa02007538243aef830ee8fc7c58bf6580a2e",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAInfantryJarmenKell": {
+      "signature": "1286ab1a9946cfab48d52d87e58967d7fc77e4177fb29124828c03039d49d3f1",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAInfantryTerrorist": {
+      "signature": "942f4d2940c7c56b8c550df3befca0102b7c30c2fa4efe190cbfbbeb0edb617e",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAInfantryTunnelDefender": {
+      "signature": "a04f04bcc3a79212ae587c17b1defbfaa1ae12ba0f8848ff4757a5a27858a6cb",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLATankMarauder": {
+      "signature": "9ac3ce957fba8d1657a1e4eec31b710744f61daa920c4708c679d35e3b2b6b23",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLATankScorpion": {
+      "signature": "3061829f4927535af8786880e9c8164b6d21d817e62a3d8c8c337a3ee45a67ec",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleBattleBus": {
+      "signature": "743eaef353204b4aa8b3734d34d7fcea57e096fc1c3b1085d87178ea1f49e27c",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleBombTruck": {
+      "signature": "ef0216787a480012c14a2d85f5764500ba527b9053777c0067e257c6b5ce1a25",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleCombatBike": {
+      "signature": "69b30cd81a45039b697b0fc073a2c3c53604f856e01d478a2ddb5ba3ffec0698",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleQuadCannon": {
+      "signature": "f299ec43759b46469edb639702e1e5a07e331bf8aee33adc976aff69f9e80d40",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleRadarVan": {
+      "signature": "f18c05291b1abc556e41a1fb005ce429389f906801f52b02b1022cb27a0885da",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleRocketBuggy": {
+      "signature": "9b14efe8683173b7cda86721b52eaeb8a8e3fbbd87bcc8c2b7063478c6306060",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleScudLauncher": {
+      "signature": "a852d709647f4ba7fbaf0a7a5b48603e1a320c993eb0eb6345184d4fd4b177bc",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleTechnical": {
+      "signature": "88f6ab11e01c5338ff25c40693925abee6d069613d7d5eb6c6ab7ab1f0d65da7",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Chem_GLAVehicleToxinTruck": {
+      "signature": "3ddc53f8c0ad51aa7bc0ca2e536b4ccbd7db6eb737241fa71ca19650544729f7",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAInfantryAngryMobNexus": {
+      "signature": "696aec27499a45cb339dc6c9915fa02007538243aef830ee8fc7c58bf6580a2e",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAInfantryJarmenKell": {
+      "signature": "871506e74c46c91d008f3a01a0a4d9b18f6f6ceb0dc04c56f55d3585005a1c4b",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAInfantryTerrorist": {
+      "signature": "f92c4ddbc67537b94cc51f78bc0430d861d8fb46517a4196b9966196665932e8",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAInfantryTunnelDefender": {
+      "signature": "7f689f638df3d80821f7fb5abfc1ac3807d0d542a95f812f4e5ba4a225c1e1f8",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLATankMarauder": {
+      "signature": "c44ce40cd35fb39b950699eaefee09540b5e0e16482ba00b3dc0f3d20d97b603",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLATankScorpion": {
+      "signature": "22938049f2e6aa9a94434cefeceb8d0a53ee7576955aec51d389c00cab78d6e5",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleBattleBus": {
+      "signature": "53e4b5c6c3df31358be10a73818109122937c450ecf41ca70f5700aac26d2f9d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleBombTruck": {
+      "signature": "8f30db321a090924e42711b791fbadfd5d3b438e5f895c82ce67da70e0628ea4",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleCombatBike": {
+      "signature": "1a79d09f1961cfb04b07fafb0e59fe54b9b40cd71ee7ff3f0e48e64474b9cff2",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleQuadCannon": {
+      "signature": "5d90f59f697da98360e66d478c7077f89e6b5f85089e198602db2d5e388274f1",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleRadarVan": {
+      "signature": "17d3d294f13ee92da8a9c52a38cb1b59bd0eb4b3a2f6925d14fc4986b6c8e4d7",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleRocketBuggy": {
+      "signature": "83064d00297e7c80c50e9def30926203997a5cb8358dd4c0106fdf6baf44f8a9",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleScudLauncher": {
+      "signature": "3f153e4c311e1419f830a1744f42544b8db00c023e2002812109c1fcdc32feff",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleTechnical": {
+      "signature": "a96ff33f85900736e14229b712db43120542ceea4264a9f57b68cbe7428b2983",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Demo_GLAVehicleToxinTruck": {
+      "signature": "625992c462c11e037f6011d61833df12c4674e9bd7e3f8a3f84c6687333678b0",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaInfantryBlackLotus": {
+      "signature": "59919d63f8c5497f179f94942bb0e175f88999e42c396124ec747213e81c6cc9",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaInfantryHacker": {
+      "signature": "fb5a2897dc0ed3080dbd2984b059a911e782896ff41ffdf928bb0f491f139508",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaInfantryTankHunter": {
+      "signature": "f36b95e0db094ef18836c86716632137d002d0de3f66d10e8a703fce807585b7",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaJetMIG": {
+      "signature": "130dc1158ed083288693c7549215c498768b4a69acba0abd9d06b0f67b7fae49",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaTankDragon": {
+      "signature": "e564915227bf01a526ee61afbbfb2d14df703430685448de00822cf20ebc4407",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaTankECM": {
+      "signature": "542bafc948b6730f373e2b0abab305abdf4a6a8db9a2c0c8922f2a08c4b8a679",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaVehicleHelix": {
+      "signature": "e5e1b9dae5393d50c8879ac8cdcdaebe3c97b806466b63f989aabf41178277ce",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaVehicleInfernoCannon": {
+      "signature": "b70e96a25102478528b20382aaefcc2e509b9c2b096df442c8eee51e29c1d95d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaVehicleListeningOutpost": {
+      "signature": "4be8ecb1762555d5c06df0937b1876d025f78b5b66d1e7897d322d8fbd480c70",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaVehicleNukeLauncher": {
+      "signature": "ca15c447a60c5ff09c67f5490719e6669c6f30a3329c4456f59551bf186db20e",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Infa_ChinaVehicleTroopCrawler": {
+      "signature": "7b68e68f6adcf5a701a54deb5f0763aa72cf4c6ec3179cd559319515fc4b6641",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaInfantryColonelBurton": {
+      "signature": "3b69b5285314c0d6725e85a0738d566c82f3c1e95bc36626e85b1911ad0e11fa",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaInfantryMissileDefender": {
+      "signature": "717b1b597187ee29b08e6a958f990a7ab5ec403affe3245f4f587e4906a17668",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaInfantryPathfinder": {
+      "signature": "da9b3e49a19dbe0b6464d7a02c1e6ccc66cf26f0ff17d4abf8240190d55e60b1",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaJetAurora": {
+      "signature": "8c80bfd91f84f539ceaa6a1bc6e3bbdffca735bbc2983db719f565028829cda0",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaJetRaptor": {
+      "signature": "aa372d7e100be454e00a9d023591bc6ab1402dfbf03c69eb53c3c3c5cdc231de",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaJetStealthFighter": {
+      "signature": "a4d6df852096da8f94e3bc58b26138c5bd2d4e10d8f1abcb6753538c33c322ca",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaTankAvenger": {
+      "signature": "f190980360ab791b24d946326435a4888ace896ee0ea493de8ef8fb8df7f56ad",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaTankCrusader": {
+      "signature": "e370d59d0be71ae433771c5f359a1d9775cd0c94b298fed1c2690571c487ca6d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaTankMicrowave": {
+      "signature": "3ccc8bc92a310aac9151def275fdecac62b4521d3783aaa87e6893d2e9fa68bd",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaVehicleComanche": {
+      "signature": "da7dcd9482e39e6ae017165e48ad0d37d57657c824bfdc866b5b3809e9a82e43",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaVehicleHumvee": {
+      "signature": "300d9a2ae4d37db064f9eac1621536e65fa6f5d12a1dc36d7dbffea245c40351",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Lazr_AmericaVehicleMedic": {
+      "signature": "203a316e49882f1d9fab9b3c2ac25e4ae949c30c386611458cc8cda56bfec727",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaInfantryBlackLotus": {
+      "signature": "70c4b8d24e6dcefec106651cc7080ba05cd5487eecbd9c44eb7bf0f619eb71df",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaInfantryHacker": {
+      "signature": "a5f203796391459e0d2914a52d64babb91a0fcd97911135d3f82db95cd3c2a6c",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaInfantryTankHunter": {
+      "signature": "897b4f0810a193aa2bdd71f7bf9585283e3d1345e8d1d18452c7f6099f667af8",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaJetMIG": {
+      "signature": "01406a8811038caa15889fa722a73c5e2d200d0029d8bf4b527f56dacb389ec7",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaTankBattleMaster": {
+      "signature": "92aee5c8abebdf6550b7a83af78b0493427b230df7a66a1b5ccfff7ff35eb09b",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaTankDragon": {
+      "signature": "e564915227bf01a526ee61afbbfb2d14df703430685448de00822cf20ebc4407",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaTankECM": {
+      "signature": "542bafc948b6730f373e2b0abab305abdf4a6a8db9a2c0c8922f2a08c4b8a679",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaTankGattling": {
+      "signature": "c6baf8482a7bb5bb9fc35fe6f416c66ede695c5568b53b3346bd39c1b97e9e10",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaTankOverlord": {
+      "signature": "db8a87a2e15a5cfd9650cc8a85a87bf4df6f2389c4fc385a54e749e59634c0c3",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaVehicleHelix": {
+      "signature": "0b02ff9c504cecd2c8a9c0281509e130cc1fe92a35d45dde09d889d350a98250",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaVehicleInfernoCannon": {
+      "signature": "b70e96a25102478528b20382aaefcc2e509b9c2b096df442c8eee51e29c1d95d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaVehicleListeningOutpost": {
+      "signature": "547b9c6b2459e0cebce40e6d2ec3bd29ca9ca005e083fc26604027f8ac9c357a",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaVehicleNukeLauncher": {
+      "signature": "2ea41d00484d9b94a0cfad35e6e424bb5db6bc03dff2af64ec68751d177d8f95",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Nuke_ChinaVehicleTroopCrawler": {
+      "signature": "1a78ac45d0822a1b199c9cd9a83231f936791c21a1988aee9815fc7763a66b40",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAInfantryAngryMobNexus": {
+      "signature": "6384d5410e8dcefe134744c6a3a1cec3cb31e411a84284c377a6d1cf4f78033d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAInfantryHijacker": {
+      "signature": "4c6b2f6d82652f23c07071d6e7d0c07fc30f3a4c97f6ec11282154cda8a066ad",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAInfantryJarmenKell": {
+      "signature": "236c4485dfe3f7d8ea25b53c1f5e63ca12fd00ce3412748bf74c032ce79bb9ae",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAInfantrySaboteur": {
+      "signature": "bd5b508be1d0d1bf3b014a825519844e5fcd3e0a766069184af0e016f1b1ca9a",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAInfantryTerrorist": {
+      "signature": "7cc0442e023a1c10216cc36e170c9e2bd5445796db5cda11fbf9dead67674abf",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAInfantryTunnelDefender": {
+      "signature": "26d97cb3ca05e9035bbc688878417f12574a7244d66df518f28a147f5bcafb46",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleBattleBus": {
+      "signature": "a0beab1b634ed607ca0d0cf96f7921fb15b8e78c8203a3217244326a5ffae577",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleBombTruck": {
+      "signature": "7809aee2d92b03ca12fb9ab05c9dc49bbe06fd24964402bbff5e872e7a07a11c",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleCombatBike": {
+      "signature": "2c15fc01ff1b8ab21144f78b6d3325a69b8bb8dd6cc998a5e80cf38cbb2aa48d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleQuadCannon": {
+      "signature": "f299ec43759b46469edb639702e1e5a07e331bf8aee33adc976aff69f9e80d40",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleRadarVan": {
+      "signature": "f18c05291b1abc556e41a1fb005ce429389f906801f52b02b1022cb27a0885da",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleRocketBuggy": {
+      "signature": "9b14efe8683173b7cda86721b52eaeb8a8e3fbbd87bcc8c2b7063478c6306060",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleTechnical": {
+      "signature": "88f6ab11e01c5338ff25c40693925abee6d069613d7d5eb6c6ab7ab1f0d65da7",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Slth_GLAVehicleToxinTruck": {
+      "signature": "2a765d5a96efc9389f9a88c9b63e97a90b1f3f44e89d7828c06576b1197080d1",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaInfantryColonelBurton": {
+      "signature": "3b69b5285314c0d6725e85a0738d566c82f3c1e95bc36626e85b1911ad0e11fa",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaInfantryMissileDefender": {
+      "signature": "f4d9bcdf1d9735c2f1be9930104141e92d9ff1a0d0e00e7de01e94e4054cef37",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaInfantryPathfinder": {
+      "signature": "da9b3e49a19dbe0b6464d7a02c1e6ccc66cf26f0ff17d4abf8240190d55e60b1",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaJetAurora": {
+      "signature": "57f3151254ddf7131c35146abe9b25e0cb291cbdf2cd5641c3dd7ae024cc90b6",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaJetRaptor": {
+      "signature": "aa372d7e100be454e00a9d023591bc6ab1402dfbf03c69eb53c3c3c5cdc231de",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaJetStealthFighter": {
+      "signature": "a4d6df852096da8f94e3bc58b26138c5bd2d4e10d8f1abcb6753538c33c322ca",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaTankAvenger": {
+      "signature": "7521a583ab53aab39e443e413f6bdd720e4dd20142b37e515fa9d1f5f4238838",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaTankMicrowave": {
+      "signature": "a357eb220ca57d77ca46ec92a52a5fcf4b2a3d927d1bb899337c36ac0c5f0bd4",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaVehicleComanche": {
+      "signature": "da7dcd9482e39e6ae017165e48ad0d37d57657c824bfdc866b5b3809e9a82e43",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaVehicleHumvee": {
+      "signature": "660b763f7564c32f67ce9b847ed012abb648c8aa7fa1ed365b46d1ecd24a8e32",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaVehicleMedic": {
+      "signature": "63e0c9852f2e20448a16ae3fbc054a133a8621aa796cadc9fd780bc1aefbc48d",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "SupW_AmericaVehicleTomahawk": {
+      "signature": "3e05aef52b8b67728f77bf4bc63ebaa5937d607a89bf318a996fe27fc6e14f40",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaInfantryBlackLotus": {
+      "signature": "70c4b8d24e6dcefec106651cc7080ba05cd5487eecbd9c44eb7bf0f619eb71df",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaInfantryHacker": {
+      "signature": "a5f203796391459e0d2914a52d64babb91a0fcd97911135d3f82db95cd3c2a6c",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaInfantryTankHunter": {
+      "signature": "897b4f0810a193aa2bdd71f7bf9585283e3d1345e8d1d18452c7f6099f667af8",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaJetMIG": {
+      "signature": "130dc1158ed083288693c7549215c498768b4a69acba0abd9d06b0f67b7fae49",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaTankBattleMaster": {
+      "signature": "2031ae26f2219bfec169bdac224fa8eba48714c491a9594f5e2f35057dc12168",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaTankDragon": {
+      "signature": "b674b861bbe8f9dd2cbe26b8a90421af5b4409429d56ad665fcd4499a279c91b",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaTankECM": {
+      "signature": "9417460c3d5dd6c092e6bec2288124d4c394b6ea38d125a232a4edd4f944e1bf",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaTankEmperor": {
+      "signature": "f71ffba772ff137c31996192699c698bba8ebc29e97c42c71eca0300789492ea",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaTankGattling": {
+      "signature": "37622e1a5157ea5cade64f0363ddec0b4586bcb31f74f62758ae5b70170f0ff5",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaVehicleHelix": {
+      "signature": "54acb4883295ec1108ad225f32e919f38fe9a3c49a6aa64651b2da91e2800f89",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaVehicleListeningOutpost": {
+      "signature": "685c228c88470a52de6959d75f3696e583a503abb99f4e969113543d16560cb3",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    },
+    "Tank_ChinaVehicleTroopCrawler": {
+      "signature": "d3f56508ff93bba1af5e97ab2d7676ad0f77dce648a5430e8c8263940200ad42",
+      "reason": "All native fields and command-button definitions match except route, purchase price/time"
+    }
+  }
+}

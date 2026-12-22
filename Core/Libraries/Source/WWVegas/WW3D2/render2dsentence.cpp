@@ -269,6 +269,9 @@ Render2DSentenceClass::Get_Text_Extents (const WCHAR *text)
 Vector2
 Render2DSentenceClass::Get_Formatted_Text_Extents (const WCHAR *text)
 {
+	if (DX8Wrapper::_Get_D3D_Device8() == nullptr) {
+		return Vector2(0, 0);
+	}
 	return Build_Sentence_Not_Centered(text, nullptr, nullptr, true);
 }
 
@@ -1197,7 +1200,7 @@ Render2DSentenceClass::Build_Sentence (const WCHAR *text, int *hkX, int *hkY)
 		return ;
 	}
 
-	if (Font == nullptr)
+	if (Font == nullptr || DX8Wrapper::_Get_D3D_Device8() == nullptr)
 		return;
 
 	if(Centered && (WrapWidth > 0 || wcschr(text,L'\n')))

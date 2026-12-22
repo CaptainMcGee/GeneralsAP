@@ -70,6 +70,7 @@ SupplyWarehouseDockUpdateModuleData::SupplyWarehouseDockUpdateModuleData()
 SupplyWarehouseDockUpdate::SupplyWarehouseDockUpdate( Thing *thing, const ModuleData* moduleData ) : DockUpdate( thing, moduleData )
 {
 	m_boxesStored = getSupplyWarehouseDockUpdateModuleData()->m_startingBoxesData;
+    m_apScriptedCashValue=FALSE;
 }
 
 SupplyWarehouseDockUpdate::~SupplyWarehouseDockUpdate()
@@ -167,10 +168,20 @@ void SupplyWarehouseDockUpdate::setDockCrippled( Bool setting )
 	DockUpdate::setDockCrippled( setting );
 }
 
+Bool SupplyWarehouseDockUpdate::addAPReserveBoxes(Int boxes)
+{
+    if(boxes<=0||boxes>160||m_boxesStored<0||m_boxesStored>2147483647-boxes)return FALSE;
+    m_boxesStored+=boxes;
+    Drawable* draw=getObject()->getDrawable();
+    if(draw)draw->updateDrawableSupplyStatus(getSupplyWarehouseDockUpdateModuleData()->m_startingBoxesData,m_boxesStored);
+    return TRUE;
+}
+
 void SupplyWarehouseDockUpdate::setCashValue( Int cashValue )
 {
 	// A script can tell us our set value, and we need to figure out the boxes needed to provide that.
 	m_boxesStored = WWMath::Ceil(cashValue / (float)TheGlobalData->m_baseValuePerSupplyBox);
+	m_apScriptedCashValue = TRUE;
 	Drawable *draw = getObject()->getDrawable();
 	if( draw )
 	{
@@ -198,7 +209,7 @@ void SupplyWarehouseDockUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -207,6 +218,8 @@ void SupplyWarehouseDockUpdate::xfer( Xfer *xfer )
 
 	// boxes stored
 	xfer->xferInt( &m_boxesStored );
+    if(version>=2)xfer->xferBool(&m_apScriptedCashValue);
+    else if(xfer->getXferMode()==XFER_LOAD)m_apScriptedCashValue=FALSE;
 
 }
 

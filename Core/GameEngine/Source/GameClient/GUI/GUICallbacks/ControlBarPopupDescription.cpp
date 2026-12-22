@@ -80,6 +80,9 @@
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GadgetPushButton.h"
+#if defined(RTS_ZEROHOUR)
+#include "GameLogic/ArchipelagoState.h"
+#endif
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/GameText.h"
@@ -409,7 +412,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 			//prerequisites.
 
 			//Format the cost only when we have to pay for it.
-			costToBuild = thingTemplate->calcCostToBuild( player );
+			costToBuild = thingTemplate->calcPurchaseCostToBuild( player );
 			if( costToBuild > 0 )
 			{
 				cost.format( TheGameText->fetch("TOOLTIP:Cost"), costToBuild );
@@ -440,6 +443,21 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 				descrip.concat(requiresFormat);
 
 			}
+#if defined(RTS_ZEROHOUR)
+			if( TheArchipelagoState != NULL
+				&& TheArchipelagoState->isTemplateBuildBlockedForPlayer( player, thingTemplate ) )
+			{
+				AsciiString lockGroup = TheArchipelagoState->getLockGroupDisplayNameForTemplate( thingTemplate->getName() );
+				UnicodeString lockNote;
+				if( lockGroup.isNotEmpty() )
+					lockNote.format( L"Locked by Archipelago (%hs)", lockGroup.str() );
+				else
+					lockNote = L"Locked by Archipelago";
+				if( !descrip.isEmpty() )
+					descrip.concat( L"\n" );
+				descrip.concat( lockNote );
+			}
+#endif
 		}
 		else if( upgradeTemplate )
 		{
@@ -519,6 +537,21 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 					requiresFormat.format( TheGameText->fetch( "CONTROLBAR:Requirements" ).str(), TheGameText->fetch( "CONTROLBAR:GeneralsPromotion" ).str() );
 					descrip.concat( requiresFormat );
 				}
+#if defined(RTS_ZEROHOUR)
+				if( TheArchipelagoState != NULL
+					&& TheArchipelagoState->isUpgradeBuildBlockedForPlayer( player, upgradeTemplate ) )
+				{
+					AsciiString lockGroup = TheArchipelagoState->getLockGroupDisplayNameForTemplate( upgradeTemplate->getUpgradeName() );
+					UnicodeString lockNote;
+					if( lockGroup.isNotEmpty() )
+						lockNote.format( L"Locked by Archipelago (%hs)", lockGroup.str() );
+					else
+						lockNote = L"Locked by Archipelago";
+					if( !descrip.isEmpty() )
+						descrip.concat( L"\n" );
+					descrip.concat( lockNote );
+				}
+#endif
 			}
 		}
 		else if( st != SCIENCE_INVALID && !fireScienceButton )
@@ -526,6 +559,13 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 			TheScienceStore->getNameAndDescription(st, name, descrip);
 
 			costToBuild = TheScienceStore->getSciencePurchaseCost( st );
+#if defined(RTS_ZEROHOUR)
+			if (commandButton->getCommandType() == GUI_COMMAND_PURCHASE_SCIENCE && TheArchipelagoState && !TheArchipelagoState->mayPurchaseScience(player, st))
+			{
+				cost = L"Received through Archipelago, not purchased with General's Points.";
+			}
+			else
+#endif
 			if( costToBuild > 0 )
 			{
 				cost.format( TheGameText->fetch("TOOLTIP:ScienceCost"), costToBuild );

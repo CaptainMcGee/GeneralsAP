@@ -1,0 +1,95 @@
+#include <cstdio>
+#include <string>
+#include <vector>
+#include "Common/LatchRestore.h"
+using Bool = bool;
+constexpr Bool TRUE=true, FALSE=false;
+#define DEBUG_LOG(x) ((void)0)
+struct AsciiString {
+    std::string value;
+    AsciiString(const char* text=""):value(text){}
+    const char* str()const{return value.c_str();}
+    bool isEmpty()const{return value.empty();}
+    void clear(){value.clear();}
+};
+struct UnicodeString {
+    void translate(const AsciiString&){}
+    void format(const wchar_t*,const wchar_t*){}
+    const wchar_t* str()const{return L"fixture";}
+};
+enum SaveCode { SC_OK,SC_FILE_NOT_FOUND,SC_INVALID_DATA };
+enum { SAVE_FILE_TYPE_NORMAL, SAVE_FILE_TYPE_MISSION, SNAPSHOT_SAVELOAD, GAME_SINGLE_PLAYER };
+struct SaveGameInfo {int saveFileType=SAVE_FILE_TYPE_NORMAL;AsciiString missionMapName;};
+struct AvailableGameInfo {AsciiString filename;SaveGameInfo saveGameInfo;};
+struct Globals {AsciiString m_initialFile,m_pendingFile;} globals;
+Globals* TheGlobalData=&globals;
+Globals* TheWritableGlobalData=&globals;
+struct Engine {bool quitting=false;int resets=0;void reset(){++resets;}void setQuitting(bool value){quitting=value;}} engine;
+Engine* TheGameEngine=&engine;
+struct GameLogic {
+    bool inGame=true;int clears=0;
+    bool isInGame()const{return inGame;}
+    void clearGameData(Bool, Bool quitInitialFile=TRUE){++clears;inGame=false;/* QUIT_GUARD */}
+} logic;
+GameLogic* TheGameLogic=&logic;
+struct MapState {int clears=0;void clearScratchPadMaps(){++clears;}} mapState;
+MapState* TheGameStateMap=&mapState;
+struct Ghost {bool locked=false;void saveLockGhostObjects(bool value){locked=value;}} ghost;
+Ghost* TheGhostObjectManager=&ghost;
+int fault=0;
+struct XferLoad {void open(const AsciiString&){if(fault==3)throw 3;}void close(){}};
+struct Campaign {int getGameDifficulty(){return 2;}int getRankPoints(){return 1;}} campaign;
+Campaign* TheCampaignManager=&campaign;
+struct GameMessage {
+    enum {MSG_NEW_GAME};std::vector<int> args;
+    void appendIntegerArgument(int arg){args.push_back(arg);}
+} message;
+struct Stream {int count=0;GameMessage* appendMessage(int){++count;return &message;}} stream;
+Stream* TheMessageStream=&stream;
+struct Text {const wchar_t* fetch(const char*){return L"test";}} text;
+Text* TheGameText=&text;
+int boxes=0;
+void MessageBoxOk(const wchar_t*,const UnicodeString&,void*){++boxes;}
+void InitRandom(int){}
+struct GameState {
+    bool exists=true,m_isInLoadGame=false;SaveGameInfo info;
+    bool doesSaveGameExist(const AsciiString&){return exists;}
+    AsciiString getFilePathInSaveDirectory(const AsciiString& name){return AsciiString(("Save/"+name.value).c_str());}
+    void xferSaveData(XferLoad*,int){logic.inGame=true;if(fault==1)throw 1;}
+    void gameStatePostProcessLoad(){if(fault==2)throw 2;}
+    SaveGameInfo* getSaveGameInfo(){return &info;}
+    SaveCode loadGame(AvailableGameInfo);
+};
+/* LOAD_FUNCTION */
+int main(){
+    int checks=0;
+    auto need=[&](bool ok,const char* label){++checks;if(!ok)std::printf("FAIL %s\n",label);return ok;};
+    auto reset=[&](){globals=Globals{};globals.m_initialFile="Maps/GC_TankGeneral.map";
+        engine=Engine{};logic=GameLogic{};ghost=Ghost{};mapState=MapState{};
+        stream=Stream{};message=GameMessage{};boxes=0;fault=0;};
+    for(int type:{SAVE_FILE_TYPE_NORMAL,SAVE_FILE_TYPE_MISSION}) {
+        reset();GameState state;state.info.saveFileType=type;state.info.missionMapName="Maps/Next.map";
+        AvailableGameInfo game;game.filename="00000000.sav";game.saveGameInfo.saveFileType=type;
+        if(!need(state.loadGame(game)==SC_OK,"supported save succeeds"))return 1;
+        if(!need(!engine.quitting,"save transition never requests direct-map exit"))return 1;
+        if(!need(!state.m_isInLoadGame&&!ghost.locked,"load and ghost locks restored"))return 1;
+        if(!need(globals.m_initialFile.value=="Maps/GC_TankGeneral.map","launch setting unchanged"))return 1;
+        if(!need(stream.count==(type==SAVE_FILE_TYPE_MISSION?1:0),"mission transition only when required"))return 1;
+    }
+    for(int failure:{1,2})for(bool direct:{false,true}) {
+        reset();if(!direct)globals.m_initialFile.clear();fault=failure;
+        GameState state;AvailableGameInfo game;game.filename="bad.sav";
+        if(!need(state.loadGame(game)==SC_INVALID_DATA,"invalid snapshot rejected"))return 1;
+        if(!need(!engine.quitting&&boxes==1,"load error remains recoverable, no app exit"))return 1;
+        if(!need(!state.m_isInLoadGame&&!ghost.locked,"failed load unlocks native state"))return 1;
+    }
+    reset();GameState missing;missing.exists=false;AvailableGameInfo game;
+    if(!need(missing.loadGame(game)==SC_FILE_NOT_FOUND&&engine.resets==0,"missing file has no transition"))return 1;
+    reset();engine.quitting=true;GameState exiting;
+    if(!need(exiting.loadGame(game)==SC_OK&&engine.quitting,"genuine pending quit never cleared"))return 1;
+    reset();logic.clearGameData(FALSE);
+    if(!need(engine.quitting,"ordinary direct-map exit keeps legacy behavior"))return 1;
+    reset();globals.m_initialFile.clear();logic.clearGameData(FALSE);
+    if(!need(!engine.quitting,"ordinary menu mission cleanup stays open"))return 1;
+    std::printf("PASS %d native save transition assertions; inert services only\n",checks);
+}

@@ -512,7 +512,6 @@ public:
 	Bool m_wireframe;
 	Bool m_stateMachineDebug;
 	Bool m_useCameraConstraints;
-	Bool m_fogOfWarOn;
 	Bool m_jabberOn;
 	Bool m_munkeeOn;
 	Bool m_allowUnselectableSelection;			///< Are we allowed to select things that are unselectable?
@@ -555,6 +554,12 @@ public:
 	Bool m_extraLogging;					///< More expensive debug logging to catch crashes.
 #endif
 
+	Bool m_fogOfWarOn;
+
+#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
+	Bool m_skipCutscenesForDebug;					///< if true, skip mission intro cutscenes
+#endif
+
 #ifdef DEBUG_CRASHING
 	Bool m_debugIgnoreAsserts;						///< Ignore all asserts.
 #endif
@@ -571,6 +576,7 @@ public:
 
 	// the trailing '\' is included!
 	AsciiString getPath_UserData() const;
+	void setPath_UserData( const AsciiString &path );
 
 private:
 

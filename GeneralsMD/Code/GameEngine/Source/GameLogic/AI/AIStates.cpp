@@ -51,6 +51,8 @@
 #include "GameLogic/AIDock.h"
 #include "GameLogic/AIGuard.h"
 #include "GameLogic/AIGuardRetaliate.h"
+#include "GameLogic/APCombatBehavior.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/AITNGuard.h"
 #include "GameLogic/AIStateMachine.h"
 #include "GameLogic/AIPathfind.h"
@@ -69,6 +71,10 @@
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/StealthUpdate.h"
 
+
+// A few retail templates opt out of the normal auto-crush path or do not expose
+// its turret check. Combat Lab admits only those templates after they fire once.
+static const Bool kUseCombatLabNarrowCrushExceptionPursuit = TRUE;
 
 static Bool cannotPossiblyAttackObject( State *thisState, void* userData );
 
@@ -926,7 +932,7 @@ StateReturnType AIStateMachine::setTemporaryState( StateID newStateID, Int frame
 
 {
 	// extract the state associated with the given ID
-	State *newState = internalGetState( newStateID );
+	State *newState = newStateID == INVALID_STATE_ID ? nullptr : internalGetState( newStateID );
 #ifdef STATE_MACHINE_DEBUG
 	if (getWantsDebugOutput())
 	{
@@ -1166,6 +1172,27 @@ static Bool inWeaponRangeObject(State *thisState, void* userData)
 	return !outOfWeaponRangeObject(thisState, userData);
 }
 
+static Bool canAttemptInfantryCrushNow( Object* source, Object* victim )
+{
+	if ( source == nullptr || victim == nullptr || !source->canCrushOrSquish( victim ) )
+		return false;
+
+	// Pursue rejects blocked movement. Do not bounce aim -> chase -> approach
+	// back to aim until the transition limit aborts a guard's entire attack.
+	if ( victim->isKindOf( KINDOF_INFANTRY ) && TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldDeferBlockedDefenderCrush( source ) )
+		return false;
+
+	if ( victim->isKindOf( KINDOF_INFANTRY )
+		&& TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldSuppressInfantryCrushForObject( source ) )
+	{
+		return TheAPCombatBehavior->shouldAllowInfantryCrushForObject( source, victim );
+	}
+
+	return true;
+}
+
 Bool wantToSquishTarget( State *thisState, void* userData )
 {
 	Object *obj = thisState->getMachineOwner();
@@ -1176,20 +1203,34 @@ Bool wantToSquishTarget( State *thisState, void* userData )
 		if (victim->getContainedBy()) {
 			return false; // can't crush guys in buildings or vehicles.
 		}
+		const Bool combatLabCrushOverride = kUseCombatLabNarrowCrushExceptionPursuit
+			&& TheAPCombatBehavior
+			&& TheAPCombatBehavior->shouldBeginInfantryCrushPursuitForObject(obj, victim);
 		if( obj->getAI() && (obj->getAI()->getWhichTurretForCurWeapon() != TURRET_INVALID) )
 		{
 			// I can only decide to crush-attack if I am attacking with a turreted weapon.
+			if ( combatLabCrushOverride && canAttemptInfantryCrushNow(obj, victim) )
+			{
+				// Limited Combat Lab crushing is an explicit test policy. Do not leave
+				// an in-range tank in its fire loop merely because retail AI happens
+				// not to reconsider auto-crush after the cooldown becomes ready.
+				return true;
+			}
 			if (TheAI->getAiData()->m_aiCrushesInfantry) {
 				if (obj && obj->getControllingPlayer() &&
 					obj->getControllingPlayer()->getPlayerType()==PLAYER_COMPUTER) {
-					if (obj->canCrushOrSquish(victim)) {
-						if (!obj->isKindOf(KINDOF_DONT_AUTO_CRUSH_INFANTRY)) {
+					if (canAttemptInfantryCrushNow(obj, victim)) {
+						if (!obj->isKindOf(KINDOF_DONT_AUTO_CRUSH_INFANTRY) || combatLabCrushOverride) {
 							return true;
 						}
 					}
 				}
 			}
 		}
+		// Retail only enters crush pursuit with a turret. A few approved Combat
+		// Lab vehicles omit that AI turret despite having a crush-capable chassis.
+		if (combatLabCrushOverride && canAttemptInfantryCrushNow(obj, victim))
+			return true;
 	}
 
 	return false;
@@ -2184,6 +2225,8 @@ StateReturnType AIMoveOutOfTheWayState::update()
 	if (getMachineOwner()->isEffectivelyDead()) {
 		return STATE_SUCCESS;
 	}
+	if (TheAPCombatBehavior && TheAPCombatBehavior->shouldFinishStalledPassengerAvoidance(getMachineOwner()))
+		return STATE_SUCCESS;
 	return AIInternalMoveToState::update();
 }
 
@@ -2369,17 +2412,24 @@ static Bool canPursue(Object *source, Weapon *weapon, Object *victim)
 	if (!ai) {
 		return false;
 	}
-
+	const Bool combatLabCrushPursuit = kUseCombatLabNarrowCrushExceptionPursuit
+		&& TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldBeginInfantryCrushPursuitForObject(source, victim)
+		&& canAttemptInfantryCrushNow(source, victim);
 	// Have to have a turret to pursue.
 	WhichTurretType tur = ai->getWhichTurretForCurWeapon();
-	if (tur == TURRET_INVALID) {
+	if (tur == TURRET_INVALID && !combatLabCrushPursuit) {
 		return false;
 	}
 
+	if ( combatLabCrushPursuit )
+	{
+		return true;
+	}
 	if (TheAI->getAiData()->m_aiCrushesInfantry) {
 		if ( source->getControllingPlayer() &&
-			(source->getControllingPlayer()->getPlayerType() == PLAYER_COMPUTER) &&
-			source->canCrushOrSquish(victim) ) {
+			source->getControllingPlayer()->getPlayerType() == PLAYER_COMPUTER &&
+			canAttemptInfantryCrushNow(source, victim) ) {
 			return true;	// Always pursue if we can squish.
 		}
 	}
@@ -2669,6 +2719,7 @@ StateReturnType AIAttackApproachTargetState::onEnter()
 StateReturnType AIAttackApproachTargetState::updateInternal()
 {
 	AIUpdateInterface* ai = getMachineOwner()->getAI();
+	Object* source = getMachineOwner();
 	//CRCDEBUG_LOG(("AIAttackApproachTargetState::updateInternal() - object %d", getMachineOwner()->getID()));
 	if (getMachine()->isGoalObjectDestroyed())
 	{
@@ -2676,10 +2727,22 @@ StateReturnType AIAttackApproachTargetState::updateInternal()
 		ai->setCurrentVictim(nullptr);
 		return STATE_FAILURE;
 	}
-	m_stopIfInRange = !ai->isAttackPath();
+	// Helicopters have no ground obstacles to route around. Their attack path can remain
+	// active after reaching weapon range, which otherwise prevents the aim/fire handoff.
+	Object* producer = TheGameLogic->findObjectByID( source->getProducerID() );
+	const Bool labMobMember = producer && producer->isKindOf( KINDOF_MOB_NEXUS )
+		&& TheAPCombatBehavior && TheAPCombatBehavior->shouldUseMobCombatTargeting( producer );
+	const Bool labReleasedPassenger = TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldStopReleasedPassengerApproachInRange( source );
+	// Mob members can keep an old attack-path destination after their target moves
+	// into range. Finish approach through the native aim/fire transition, with LOS
+	// still checked below, instead of walking to that obsolete destination.
+	// A released passenger can get a clear shot before its old attack-path
+	// request completes. Let the native range/LOS checks below finish approach.
+	m_stopIfInRange = !ai->isAttackPath() || (TheAPCombatBehavior->isParticipant(source) && source->isKindOf(KINDOF_PRODUCED_AT_HELIPAD))
+		|| labMobMember || labReleasedPassenger;
 
 	StateReturnType code = STATE_FAILURE;
- 	Object* source = getMachineOwner();
 	Weapon* weapon = source->getCurrentWeapon();
 	Object *victim = getMachineGoalObject();
 	if (victim)
@@ -2771,7 +2834,7 @@ StateReturnType AIAttackApproachTargetState::update()
 	Object* source = getMachineOwner();
 	AIUpdateInterface *ai = source->getAI();
 
-	if (m_follow && m_isAttackingObject)
+	if (m_follow && m_isAttackingObject && !(TheAPCombatBehavior->isParticipant(source) && source->isKindOf(KINDOF_PRODUCED_AT_HELIPAD)))
 	{
 		// Basically, if the object is alive, we continue, in case the target moves.
 		Object* victim = getMachineGoalObject();
@@ -3024,7 +3087,9 @@ StateReturnType AIAttackPursueTargetState::onEnter()
 	if (tur != TURRET_INVALID)
 	{
 		ai->setTurretTargetObject(tur, victim, m_isForceAttacking);
-	} else {
+	} else if (!(kUseCombatLabNarrowCrushExceptionPursuit
+		&& TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldForceInfantryCrushForObject(source, victim))) {
 		//CRCDEBUG_LOG(("AIAttackPursueTargetState::onEnter() - no turret for object %d (%s)", getMachineOwner()->getID(), getMachineOwner()->getTemplate()->getName().str()));
 		return STATE_SUCCESS; // we only pursue with turrets, as non-turreted weapons can't fire on the run.
 	}
@@ -3074,7 +3139,18 @@ StateReturnType AIAttackPursueTargetState::updateInternal()
 			return STATE_FAILURE;
 		// If we have a turret, start aiming.
 		WhichTurretType tur = ai->getWhichTurretForCurWeapon();
-		if (tur == TURRET_INVALID)
+		const Bool combatLabCrushPursuit = kUseCombatLabNarrowCrushExceptionPursuit
+			&& TheAPCombatBehavior
+			&& TheAPCombatBehavior->shouldForceInfantryCrushForObject(source, victim);
+		const Bool readyTurretWeaponEndsCrushPursuit = tur != TURRET_INVALID
+			&& source->isKindOf(KINDOF_DONT_AUTO_CRUSH_INFANTRY)
+			&& weapon->getStatus() == READY_TO_FIRE
+			&& weapon->isWithinAttackRange(source, victim)
+			&& TheAPCombatBehavior
+			&& TheAPCombatBehavior->shouldAllowInfantryCrushForObject(source, victim);
+		if (readyTurretWeaponEndsCrushPursuit)
+			return STATE_SUCCESS;
+		if (tur == TURRET_INVALID && !combatLabCrushPursuit)
 		{
 			//CRCDEBUG_LOG(("AIAttackPursueTargetState::updateInternal() - no turret for object %d (%s)", getMachineOwner()->getID(), getMachineOwner()->getTemplate()->getName().str()));
 			return STATE_SUCCESS; // We currently only pursue with a turret weapon.
@@ -3087,14 +3163,23 @@ StateReturnType AIAttackPursueTargetState::updateInternal()
 		}
 		if (!viewBlocked && victim->getPhysics() && weapon->isWithinAttackRange(source, victim)) {
 			// If we have a turret, start aiming.
-			ai->setTurretTargetObject(tur, victim, m_isForceAttacking);
+			if (tur != TURRET_INVALID)
+				ai->setTurretTargetObject(tur, victim, m_isForceAttacking);
+			if (tur != TURRET_INVALID
+				&& TheAPCombatBehavior->isParticipant(source)
+				&& source->isKindOf(KINDOF_AIRCRAFT)
+				&& ai->getTurretTurnRate(tur) == 0.0f)
+			{
+				// Fake zero-turn turrets rely on the normal aim state to rotate the aircraft hull.
+				return STATE_SUCCESS;
+			}
 			//  match speeds;
 			m_isInitialApproach = false;
 			Real victimSpeed = victim->getPhysics()->getForwardSpeed2D();
 			if (weapon->isGoalPosWithinAttackRange(source, source->getPosition(), victim, victim->getPosition())){
 				victimSpeed *= 0.95f;
 			}
-			if (source->canCrushOrSquish(victim)) {
+			if (canAttemptInfantryCrushNow(source, victim)) {
 				victimSpeed = FAST_AS_POSSIBLE;
 			}
 			ai->setDesiredSpeed(victimSpeed);
@@ -3613,9 +3698,23 @@ StateReturnType AIAttackMoveToState::update()
 
 	Object *owner = getMachineOwner();
 	AIUpdateInterface *ai = owner->getAI();
+	if ( TheAPCombatBehavior && TheAPCombatBehavior->shouldUseImmediateAttackMoveTargeting( owner ) )
+		TheAPCombatBehavior->recordAttackMoveScan( owner, m_attackMoveMachine->getCurrentStateID(), -1 );
 
 	Bool forceRetargetThisFrame = false;
 	Bool shouldRepathThisFrame = false;
+	Object* reachableTarget = TheAPCombatBehavior
+		? TheAPCombatBehavior->findStalledPassengerAttackMoveTarget( owner, !m_attackMoveMachine->isInIdleState() )
+		: nullptr;
+	if ( reachableTarget != nullptr )
+	{
+		m_attackMoveMachine->setState( AI_IDLE );
+		ai->friend_endingMove();
+		m_attackMoveMachine->setGoalObject( reachableTarget );
+		m_attackMoveMachine->setState( AI_ATTACK_OBJECT );
+		ai->friend_setLastCommandSource( CMD_FROM_AI );
+		return STATE_CONTINUE;
+	}
 
 	JetAIUpdate *jetAI = ai->getJetAIUpdate();
 	if( jetAI && jetAI->isOutOfSpecialReloadAmmo() )
@@ -3653,7 +3752,18 @@ StateReturnType AIAttackMoveToState::update()
 		}
 
 		Object* nextObjectToAttack;
-		nextObjectToAttack = ai->getNextMoodTarget( !forceRetargetThisFrame, false );
+		const Bool immediateCombatLabTargeting = TheAPCombatBehavior
+			&& TheAPCombatBehavior->shouldUseImmediateAttackMoveTargeting( owner );
+		// Turret acquisition shares the mood-scan timer with attack-move. In the
+		// lab, let the movement order acquire independently instead of continuing
+		// past a target its turret has already found. Retail attack states still
+		// own approach, aim and fire; no movement commands are repeated.
+		nextObjectToAttack = ai->getNextMoodTarget(
+			immediateCombatLabTargeting ? false : !forceRetargetThisFrame,
+			false );
+		if ( immediateCombatLabTargeting )
+			TheAPCombatBehavior->recordAttackMoveScan( owner, m_attackMoveMachine->getCurrentStateID(),
+				nextObjectToAttack ? static_cast<Int>( nextObjectToAttack->getID() ) : 0 );
 		if (nextObjectToAttack != nullptr)
 		{
 			ai->friend_endingMove();
@@ -5212,6 +5322,11 @@ StateReturnType AIAttackFireWeaponState::onEnter()
 	UnsignedInt adjust = ai->getMoodMatrixActionAdjustment(MM_Action_Attack);
 	if ((adjust & MAA_Action_Ok) == 0)
 	{
+		if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(obj))
+		{
+			DEBUG_LOG( ( "[Archipelago][BLOCKED] AttackFireWeaponState unit %d: mood matrix rejected fire (adjustment=0x%x)",
+				(Int)obj->getID(), adjust ) );
+		}
 		return STATE_FAILURE;
 	}
 	Object *victim = getMachineGoalObject();
@@ -5543,7 +5658,14 @@ StateReturnType AIAttackState::onEnter()
 	AIUpdateInterface *ai = source->getAI();
 	// if we are in sleep mode, we will not attack
 	if ((ai->getMoodMatrixActionAdjustment(MM_Action_Attack) & MAA_Action_Ok) == 0)
+	{
+		if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(source))
+		{
+			DEBUG_LOG( ( "[Archipelago][BLOCKED] AIAttackState::onEnter unit %d: mood matrix rejected attack (adjustment=0x%x)",
+				(Int)source->getID(), ai->getMoodMatrixActionAdjustment(MM_Action_Attack) ) );
+		}
 		return STATE_SUCCESS;
+	}
 
 	// if we've met the conditions specified by m_attackParameters, we consider ourselves "successful."
 	if (m_attackParameters && m_attackParameters->shouldExit(getMachine()))
@@ -5700,6 +5822,28 @@ StateReturnType AIAttackState::update()
 		{
 			// Our parent machine has changed the goal.  We need to reset to the new goal.  jba.
 			m_attackMachine->setGoalObject( victim );
+		}
+
+		if ( TheAPCombatBehavior )
+		{
+			Bool handoffAttempted = FALSE;
+			Int handoffResult = -1;
+			StateID attackSubState = m_attackMachine->getCurrentStateID();
+			if ( TheAPCombatBehavior->shouldBeginInfantryCrushPursuitForObject( source, victim )
+				&& canAttemptInfantryCrushNow( source, victim )
+				&& attackSubState != AttackStateMachine::CHASE_TARGET )
+			{
+				// APPROACH_TARGET normally stops once a weapon is in range. When the
+				// crush cooldown expires there, it must hand back to active pursuit.
+				handoffAttempted = TRUE;
+				handoffResult = static_cast<Int>( m_attackMachine->setState( AttackStateMachine::CHASE_TARGET ) );
+				attackSubState = m_attackMachine->getCurrentStateID();
+			}
+			TheAPCombatBehavior->recordInfantryCrushAttackState(
+				source,
+				static_cast<Int>( attackSubState ),
+				handoffAttempted,
+				handoffResult );
 		}
 	}
 

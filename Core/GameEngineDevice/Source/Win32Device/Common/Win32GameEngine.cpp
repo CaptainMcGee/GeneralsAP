@@ -32,6 +32,8 @@
 #include <windows.h>
 
 #include "Win32Device/Common/Win32GameEngine.h"
+#include "Common/Debug.h"
+#include "Common/GlobalData.h"
 #include "Common/PerfTimer.h"
 #include "GameClient/GameText.h"
 
@@ -226,6 +228,10 @@ static void RTSFlagsToOSFlags(UnsignedInt buttonFlags, UnsignedInt otherFlags, U
 //-------------------------------------------------------------------------------------------------
 OSDisplayButtonType Win32GameEngine::displayWarningBox(AsciiString p, AsciiString m, UnsignedInt buttonFlags, UnsignedInt otherFlags)
 {
+	if (TheGlobalData && TheGlobalData->m_headless) {
+		DEBUG_LOG(("[Headless] Suppressed OSDisplayWarningBox(%s, %s)", p.str(), m.str()));
+		return BitIsSet(buttonFlags, OSDBT_CANCEL) ? OSDBT_CANCEL : OSDBT_OK;
+	}
 	if (!TheGameText) {
 		return OSDBT_ERROR;
 	}

@@ -172,11 +172,9 @@ void UpdateModule::xfer( Xfer *xfer )
 	}
 #endif
 
-	// m_indexInLogic is not saved -- it's restored in gamelogic::postprocess.
-	if( xfer->getXferMode() == XFER_LOAD )
-	{
-		m_indexInLogic = -1;
-	}
+	// This index is not saved. Keep the constructor's live registration valid
+	// during transfer so an interrupted load can safely remove the module.
+	// GameLogic::loadPostProcess clears and rebuilds all registrations on success.
 
 }
 

@@ -60,8 +60,12 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/APCampSetup.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/FiringTracker.h"
 #include "GameLogic/GameLogic.h"
@@ -182,6 +186,10 @@ AsciiString DebugDescribeObject(const Object *obj)
 Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatusMask, Team *team ) :
 	Thing(tt),
 	m_indicatorColor(0),
+	m_apCampOwner(-1),
+	m_apCampSetupApplied(FALSE),
+	m_archipelagoSpecialPowerContextExpireFrame(0),
+	m_archipelagoDamageTraceActive(FALSE),
 	m_ai(nullptr),
 	m_physics(nullptr),
 	m_geometryInfo(tt->getTemplateGeometryInfo()),
@@ -220,7 +228,9 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	m_scriptStatus(0),
 	m_enteredOrExitedFrame(0),
 	m_visionSpiedMask (PLAYERMASK_NONE),
-	m_numTriggerAreasActive(0)
+	m_numTriggerAreasActive(0),
+	m_apFreeAddonOwner(-1),
+	m_apFreeAddonChoice(0)
 {
 #if defined(RTS_DEBUG)
 	m_hasDiedAlready = false;
@@ -287,6 +297,7 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	m_constructionPercent = CONSTRUCTION_COMPLETE;  // complete by default
 
 	m_visionRange = tt->friend_calcVisionRange();
+	m_weaponRangeMultiplier = 1.0f;
 	m_shroudClearingRange = tt->friend_calcShroudClearingRange();
 	if( m_shroudClearingRange == -1.0f )
 		m_shroudClearingRange = m_visionRange;// Backwards compatible, and perfectly logical default to assign
@@ -314,6 +325,7 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	// If no team is specified in the constructor, then assign the object
 	// to the neutral team.
 	setTeam(team ? team : ThePlayerList->getNeutralPlayer()->getDefaultTeam());
+	TheAPCampSetup->claimPreparedRoot(this);
 
 	// the helpers are done first -- even before Behaviors! -- in case a module needs
 	// to call something that uses them.
@@ -916,6 +928,12 @@ void Object::setOrRestoreTeam( Team* team, Bool restoring )
 		return;
 
 	Team* oldTeam = m_team;
+	if (oldTeam && (!team || oldTeam->getControllingPlayer() != team->getControllingPlayer()))
+	{
+		setAPFreeAddonChoice(-1, 0); // Never carry another owner's pending replacement choice.
+		TheAPCombatBehavior->forgetObject(this);
+		TheAPCampSetup->ownershipChanging(this);
+	}
 
 	// Before Switch //////////////////////////
 	if (m_team)
@@ -1177,6 +1195,8 @@ Bool Object::canCrushOrSquish(Object *otherObj, CrushSquishTestType testType ) c
 	}
 
 	UnsignedByte crusherLevel = getCrusherLevel();
+	if (!crusherLevel && TheAPCombatBehavior->shouldProvideInfantryCrushCapabilityForObject(this, otherObj))
+		crusherLevel = 1;
 
 	// order matters: we want to know if I consider it to be an ally, not vice versa
 	if( getRelationship( otherObj ) == ALLIES )
@@ -1667,9 +1687,53 @@ Player * Object::getControllingPlayer() const
 }
 
 //=============================================================================
+AsciiString Object::getArchipelagoSpecialPowerContext() const
+{
+	if( m_archipelagoSpecialPowerContext.isEmpty() )
+		return AsciiString::TheEmptyString;
+
+	if( m_archipelagoSpecialPowerContextExpireFrame == 0 )
+		return m_archipelagoSpecialPowerContext;
+
+	if( TheGameLogic == nullptr || TheGameLogic->getFrame() <= m_archipelagoSpecialPowerContextExpireFrame )
+		return m_archipelagoSpecialPowerContext;
+
+	return AsciiString::TheEmptyString;
+}
+
+//=============================================================================
+void Object::setArchipelagoSpecialPowerContext( const AsciiString& name, UnsignedInt durationFrames )
+{
+	m_archipelagoSpecialPowerContext = name;
+	if( name.isEmpty() || durationFrames == 0 )
+	{
+		m_archipelagoSpecialPowerContextExpireFrame = 0;
+		return;
+	}
+
+	if( TheGameLogic == nullptr )
+		m_archipelagoSpecialPowerContextExpireFrame = durationFrames;
+	else
+		m_archipelagoSpecialPowerContextExpireFrame = TheGameLogic->getFrame() + durationFrames;
+}
+
+//=============================================================================
+void Object::clearArchipelagoSpecialPowerContext()
+{
+	m_archipelagoSpecialPowerContext.clear();
+	m_archipelagoSpecialPowerContextExpireFrame = 0;
+}
+
+//=============================================================================
 void Object::setProducer(const Object* obj)
 {
+	TheAPCampSetup->inherit(obj, this);
 	m_producerID = obj ? obj->getID() : INVALID_ID;
+	if( obj )
+		m_archipelagoSpecialPowerContext = obj->getArchipelagoSpecialPowerContext();
+	else
+		m_archipelagoSpecialPowerContext.clear();
+	m_archipelagoSpecialPowerContextExpireFrame = obj ? obj->m_archipelagoSpecialPowerContextExpireFrame : 0;
 // seems like a good idea, but is not. (srj)
 //	if (obj)
 //		m_indicatorColor = obj->m_indicatorColor;
@@ -1911,9 +1975,60 @@ ObjectShroudStatus Object::getShroudedStatus(Int playerIndex) const
 //-------------------------------------------------------------------------------------------------
 void Object::attemptDamage( DamageInfo *damageInfo )
 {
+	Object* apSource = TheGameLogic ? TheGameLogic->findObjectByID(damageInfo->in.m_sourceID) : NULL;
+	if (damageInfo->in.m_damageType != DAMAGE_HEALING && apSource && apSource != this
+		&& apSource->getControllingPlayer() == getControllingPlayer()
+		&& (TheAPCombatBehavior->isCampUnit(this)
+			|| (TheAPCombatBehavior->isPlayerUnit(this) && TheAPCombatBehavior->isPlayerUnit(apSource))))
+	{
+		damageInfo->out.m_noEffect = TRUE; return;
+	}
+	const Bool isSpawnedTarget = TheUnlockableCheckSpawner != nullptr
+		&& TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( this );
+
+	// --- Spawned damage trace: begin ---
+	if ( isSpawnedTarget )
+	{
+		m_archipelagoDamageTraceActive = TRUE;
+		Object* source = damageInfo->in.m_sourceID != INVALID_ID && TheGameLogic != nullptr
+			? TheGameLogic->findObjectByID( damageInfo->in.m_sourceID ) : nullptr;
+		TheUnlockableCheckSpawner->beginSpawnedDamageTrace( this, source, damageInfo );
+	}
+
+	if ( TheUnlockableCheckSpawner != nullptr
+		&& TheUnlockableCheckSpawner->applyProtectionToDamage( this, damageInfo ) )
+	{
+		// --- Spawned damage trace: record blocked hit ---
+		if ( isSpawnedTarget )
+		{
+			BodyModuleInterface* bodyForHP = getBodyModule();
+			Real currentHP = bodyForHP ? bodyForHP->getHealth() : 0.0f;
+			Real currentMax = bodyForHP ? bodyForHP->getMaxHealth() : 0.0f;
+			TheUnlockableCheckSpawner->finalizeSpawnedDamageTrace( 0.0f, currentHP, currentHP, currentMax );
+			m_archipelagoDamageTraceActive = FALSE;
+		}
+		return;
+	}
+
 	BodyModuleInterface* body = getBodyModule();
 	if (body)
 		body->attemptDamage( damageInfo );
+
+	// --- Spawned damage trace: finalize after body processing ---
+	if ( isSpawnedTarget )
+		m_archipelagoDamageTraceActive = FALSE;
+
+	if ( TheUnlockableCheckSpawner != nullptr
+		&& damageInfo->out.m_actualDamageDealt > 0.0f
+		&& damageInfo->in.m_damageType != DAMAGE_HEALING )
+	{
+		Bool isHostileDamage = TRUE;
+		Player* owner = getControllingPlayer();
+		if ( owner != nullptr && BitIsSet( damageInfo->in.m_sourcePlayerMask, owner->getPlayerMask() ) )
+			isHostileDamage = FALSE;
+		if ( isHostileDamage )
+			TheUnlockableCheckSpawner->markSpawnedUnitProvoked( this );
+	}
 
 	// Process any shockwave forces that might affect this object due to the incurred damage
 	if (damageInfo->in.m_shockWaveAmount > 0.0f && damageInfo->in.m_shockWaveRadius > 0.0f)
@@ -1989,7 +2104,7 @@ void Object::attemptHealing(Real amount, const Object* source)
 	}
 }
 
-ObjectID Object::getSoleHealingBenefactor() const
+ObjectID Object::getSoleHealingBenefactor( void ) const
 {
 	UnsignedInt now = TheGameLogic->getFrame();
 	if( now > m_soleHealingBenefactorExpirationFrame )
@@ -2104,26 +2219,26 @@ void Object::setCaptured(Bool isCaptured)
 
 
 //-------------------------------------------------------------------------------------------------
-Bool Object::isStructure() const
+Bool Object::isStructure(void) const
 {
 	return isKindOf(KINDOF_STRUCTURE);
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool Object::isFactionStructure() const
+Bool Object::isFactionStructure(void) const
 {
 	return isAnyKindOf( KINDOFMASK_FS );
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool Object::isNonFactionStructure() const
+Bool Object::isNonFactionStructure(void) const
 {
 	return isStructure() && !isFactionStructure();
 }
 
 //-------------------------------------------------------------------------------------------------
 // TheSuperHackers @performance bobtista 13/11/2025 Use cached hero count for O(1) lookup instead of O(n) iteration.
-Bool Object::isHero() const
+Bool Object::isHero(void) const
 {
 	ContainModuleInterface *contain = getContain();
 	if( contain )
@@ -2166,8 +2281,35 @@ void Object::setDisabledUntil( DisabledType type, UnsignedInt frame )
 		return;
 	}
 
+	// Spawned cluster units and all APCampSetup-owned children/drones/aircraft/passengers
+	// are immune to combat disable effects (EMP, subdual, hacker, unmanned, paralysis).
+	// Preserve lifecycle/death states like DISABLED_HELD, DISABLED_FREEFALL, and orphaned
+	// KINDOF_DRONE crash-out via DISABLED_UNMANNED (SlavedUpdate.cpp) once master is dead.
+	if ( TheUnlockableCheckSpawner != nullptr
+		&& TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( this ) )
+	{
+		Bool allowOrphanedDroneCrash = FALSE;
+		if ( type == DISABLED_UNMANNED && isKindOf( KINDOF_DRONE ) )
+		{
+			const Object* producer = TheGameLogic ? TheGameLogic->findObjectByID( getProducerID() ) : nullptr;
+			allowOrphanedDroneCrash = ( producer == nullptr
+				|| producer->isEffectivelyDead()
+				|| producer->isDisabledByType( DISABLED_UNMANNED ) );
+		}
+		const Bool isCombatDisable =
+			type == DISABLED_EMP
+			|| type == DISABLED_SUBDUED
+			|| type == DISABLED_HACKED
+			|| type == DISABLED_PARALYZED
+			|| ( type == DISABLED_UNMANNED && !allowOrphanedDroneCrash );
+		if ( isCombatDisable )
+		{
+			return;
+		}
+	}
+
 	//Handle audio events!
- 	AudioEventRTS sound;
+	AudioEventRTS sound;
 	if( type == DISABLED_UNMANNED && !isKindOf( KINDOF_DRONE ) )
 	{
 		//We've been sniped! Play a splatter sound for the pilot losing his face.
@@ -2530,6 +2672,7 @@ void Object::updateUpgradeModules()
 	const UpgradeMaskType& playerMask = getControllingPlayer()->getCompletedUpgradeMask();
 	const UpgradeMaskType& objectMask = getObjectCompletedUpgradeMask();
 	UpgradeMaskType maskToCheck = playerMask;
+	if (TheAPCampSetup->owns(this) || TheAPCampSetup->isCampTeam(getTeam())) maskToCheck.clear();
 	maskToCheck.set( objectMask );
 	// We need to add in all of the already owned upgrades to handle "AND" requiring upgrades.
 	// We combine all the masks in case someone has a Object AND Player combination
@@ -2857,7 +3000,7 @@ void Object::setID( ObjectID id )
 }
 
 // ------------------------------------------------------------------------------------------------
-Real Object::calculateHeightAboveTerrain() const
+Real Object::calculateHeightAboveTerrain(void) const
 {
 	const Coord3D* pos = getPosition();
 	Real terrainZ = TheTerrainLogic->getLayerHeight( pos->x, pos->y, m_layer );
@@ -2883,7 +3026,7 @@ void Object::removeFromList(Object **pListHead)
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-void Object::friend_prepareForMapBoundaryAdjust()
+void Object::friend_prepareForMapBoundaryAdjust(void)
 {
 	// NOTE - DO NOT remove from pathfind map. jba.
 	// NO NO. jba. TheAI->pathfinder()->removeObjectFromPathfindMap( this );
@@ -2905,7 +3048,7 @@ void Object::friend_prepareForMapBoundaryAdjust()
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-void Object::friend_notifyOfNewMapBoundary()
+void Object::friend_notifyOfNewMapBoundary(void)
 {
 	ThePartitionManager->registerObject(this);
 	TheRadar->addObject(this);
@@ -3002,9 +3145,24 @@ void Object::scoreTheKill( const Object *victim )
 	/// @todo Multiplayer score hook location?
 
 	Player* victimController = victim->getControllingPlayer();
+	Player* controller = getControllingPlayer();
+	Bool isSpawnedArchipelagoUnit = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit( victim );
+	// UnlockableCheckSpawner: process spawned unit kills before playable check (spawned units are on AI team)
+	if ( isSpawnedArchipelagoUnit )
+	{
+		if ( controller && controller == ThePlayerList->getLocalPlayer() )
+		{
+			Bool isNewCheck = FALSE;
+			if ( TheArchipelagoState && victim->getArchipelagoCheckId().isNotEmpty() )
+				isNewCheck = TheArchipelagoState->grantCheckForKill( victim->getArchipelagoCheckId(), victim->getTemplate()->getName(), TRUE );
+			if (isNewCheck)
+				TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, this, victim);
+			TheUnlockableCheckSpawner->onArchipelagoCheckKilled( victim, isNewCheck );
+		}
+	}
 	// if the other player is not a playable side (i.e. they are civilian, observer, whatever)
 	// we shouldn't count the kill.
-	if (victimController->isPlayableSide() == FALSE)
+	if (victimController && victimController->isPlayableSide() == FALSE)
 	{
 		return;
 	}
@@ -3013,8 +3171,6 @@ void Object::scoreTheKill( const Object *victim )
 	if ( victim->isKindOf( KINDOF_IGNORED_IN_GUI ) )
 		return;
 
-
-	Player* controller = getControllingPlayer();
 
 	if (victimController)
 	{
@@ -3034,9 +3190,24 @@ void Object::scoreTheKill( const Object *victim )
 	if (controller)
 	{
 		controller->getScoreKeeper()->addObjectDestroyed(victim);
+		if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(controller, 3, -1, -1, this, victim, isSpawnedArchipelagoUnit);
 		controller->addSkillPointsForKill(this, victim);
+		if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinder(controller, 4, -1, -1, this, victim, isSpawnedArchipelagoUnit);
 		controller->doBountyForKill(this, victim);
 	}
+
+	// Archipelago kill check: when local player destroys a unit with ArchipelagoCheckId, grant the check
+	// (spawned units handled above with isSpawnedUnitKill=TRUE; other units use FALSE)
+	if ( controller && controller == ThePlayerList->getLocalPlayer()
+		&& !isSpawnedArchipelagoUnit
+		&& TheArchipelagoState && victim->getArchipelagoCheckId().isNotEmpty() )
+	{
+		Bool isNewCheck = TheArchipelagoState->grantCheckForKill( victim->getArchipelagoCheckId(), victim->getTemplate()->getName(), FALSE );
+		if ( TheUnlockableCheckSpawner )
+			TheUnlockableCheckSpawner->onArchipelagoCheckKilled( victim, isNewCheck );
+	}
+
+	// UnlockableCheckSpawner: already handled above (before playable check) for spawned units on AI team
 
 	// Now handle experience, if we can gain any
 	if (m_experienceTracker && m_experienceTracker->isAcceptingExperiencePoints())
@@ -3451,7 +3622,7 @@ void Object::maskObject( Bool mask )
 /*
  * returns true if the current locomotor is an airborne one
  */
-Bool Object::isUsingAirborneLocomotor() const
+Bool Object::isUsingAirborneLocomotor( void ) const
 {
 	return ( m_ai && m_ai->getCurLocomotor() && ((m_ai->getCurLocomotor()->getLegalSurfaces() & LOCOMOTORSURFACE_AIR) != 0) );
 }
@@ -3761,7 +3932,7 @@ void Object::updateObjValuesFromMapProperties(Dict* properties)
       {
         if ( audioToModify == nullptr )
         {
-          const AudioEventInfo * baseInfo = drawable->getBaseSoundAmbientInfo();
+          const AudioEventInfo * baseInfo = drawable->getBaseSoundAmbientInfo( );
           DEBUG_ASSERTCRASH( baseInfo != nullptr, ("getBaseSoundAmbientInfo() return null" ) );
           if ( baseInfo != nullptr )
           {
@@ -3837,7 +4008,7 @@ void Object::updateObjValuesFromMapProperties(Dict* properties)
       else
       {
         // Use default audio
-        const AudioEventInfo * baseInfo = drawable->getBaseSoundAmbientInfo();
+        const AudioEventInfo * baseInfo = drawable->getBaseSoundAmbientInfo( );
         if ( baseInfo != nullptr )
         {
           soundEnabled = baseInfo->isPermanentSound();
@@ -4032,7 +4203,7 @@ void Object::crc( Xfer *xfer )
 #if RETAIL_COMPATIBLE_CRC
 		tmp.format("m_objectUpgradesCompleted: %I64X, ", m_objectUpgradesCompleted);
 #else
-		tmp.format("m_objectUpgradesCompleted: %s, ", m_objectUpgradesCompleted.toHexString().str());
+		tmp.format("m_objectUpgradesCompleted: %s, ", m_objectUpgradesCompleted.toHexString().c_str());
 #endif
 		logString.concat(tmp);
 	}
@@ -4120,7 +4291,7 @@ void Object::xfer( Xfer *xfer )
 #endif
 
 #else
-	const XferVersion currentVersion = 9;
+	const XferVersion currentVersion = 12;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -4176,6 +4347,23 @@ void Object::xfer( Xfer *xfer )
 
 	// internal name
 	xfer->xferAsciiString( &m_name );
+
+	// Archipelago check identity for spawned/tagged objects.
+	if ( version >= 10 )
+	{
+		xfer->xferAsciiString( &m_archipelagoCheckId );
+	}
+	else if ( xfer->getXferMode() == XFER_LOAD )
+	{
+		m_archipelagoCheckId.clear();
+	}
+	if (version >= 11)
+	{
+		xfer->xferAsciiString(&m_apCampRoot);
+		xfer->xferInt(&m_apCampOwner);
+		xfer->xferBool(&m_apCampSetupApplied);
+	}
+	else if (xfer->getXferMode() == XFER_LOAD) clearAPCampRoot();
 
 	// status
 	if( version >= 8 )
@@ -4570,6 +4758,16 @@ void Object::xfer( Xfer *xfer )
 	else
 		m_isReceivingDifficultyBonus = FALSE;
 
+	if (version >= 12)
+	{
+		xfer->xferInt(&m_apFreeAddonOwner);
+		xfer->xferInt(&m_apFreeAddonChoice);
+		if (m_apFreeAddonOwner < 0 || m_apFreeAddonOwner >= MAX_PLAYER_COUNT || m_apFreeAddonChoice < 0 || m_apFreeAddonChoice > 9)
+			setAPFreeAddonChoice(-1, 0);
+	}
+	else if (xfer->getXferMode() == XFER_LOAD)
+		setAPFreeAddonChoice(-1, 0);
+
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4680,7 +4878,10 @@ void Object::onCapture( Player *oldOwner, Player *newOwner )
 			DozerAIInterface* dozerAI = getAIUpdateInterface()->getDozerAIInterface();
 			if (dozerAI)
 			{
-				dozerAI->cancelAllTasks();
+				for (UnsignedInt task = DOZER_TASK_FIRST; task < DOZER_NUM_TASKS; ++task)
+				{
+					dozerAI->cancelTask((DozerTask)task);
+				}
 			}
 		}
 #endif
@@ -4730,6 +4931,32 @@ void Object::onDie( DamageInfo *damageInfo )
 #endif
 
 	Bool selfInflicted = (damageInfo->in.m_sourceID == getID());
+
+	// Fallback check credit when a tracked Archipelago unit dies to local-player damage
+	// whose source object no longer exists (dead launcher, in-flight missile, radiation/toxin
+	// field, suicide unit, etc.) OR dies to collateral/enemy splash shortly after taking direct
+	// combat damage from the local player (HIGH-04). Never credits unengaged enemy friendly fire
+	// or environmental/bridge deaths.
+	if (damageInfo && TheGameLogic && ThePlayerList && TheArchipelagoState
+		&& getArchipelagoCheckId().isNotEmpty())
+	{
+		Player *localPlayer = ThePlayerList->getLocalPlayer();
+		const Bool deadLocalSource = localPlayer != nullptr
+			&& TheGameLogic->findObjectByID(damageInfo->in.m_sourceID) == nullptr
+			&& BitIsSet(damageInfo->in.m_sourcePlayerMask, localPlayer->getPlayerMask());
+		const Bool recentlyEngagedByLocal = TheUnlockableCheckSpawner != nullptr
+			&& TheUnlockableCheckSpawner->wasRecentlyDamagedByLocalPlayer(this);
+		if (deadLocalSource || recentlyEngagedByLocal)
+		{
+			Bool isSpawnedArchipelagoUnit = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(this);
+			Bool isNewCheck = TheArchipelagoState->grantCheckForKill(
+				getArchipelagoCheckId(), getTemplate()->getName(), isSpawnedArchipelagoUnit);
+			if (isSpawnedArchipelagoUnit && isNewCheck)
+				TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, nullptr, this);
+			if (TheUnlockableCheckSpawner)
+				TheUnlockableCheckSpawner->onArchipelagoCheckKilled(this, isNewCheck);
+		}
+	}
 
 	// FIRST, call our die modules.
 	for (BehaviorModule** d = m_behaviors; *d; ++d)
@@ -5521,6 +5748,7 @@ SpecialPowerModuleInterface *Object::getSpecialPowerModule( const SpecialPowerTe
 //-------------------------------------------------------------------------------------------------
 void Object::doSpecialPower( const SpecialPowerTemplate *specialPowerTemplate, UnsignedInt commandOptions, Bool forced )
 {
+	static const UnsignedInt kArchipelagoSpecialPowerContextFrames = 1800u;
 
 	if (isDisabled())
 		return;
@@ -5532,7 +5760,10 @@ void Object::doSpecialPower( const SpecialPowerTemplate *specialPowerTemplate, U
 	// get the module and execute
 	SpecialPowerModuleInterface *mod = getSpecialPowerModule( specialPowerTemplate );
 	if( mod )
+	{
+		setArchipelagoSpecialPowerContext( specialPowerTemplate ? specialPowerTemplate->getName() : AsciiString::TheEmptyString, kArchipelagoSpecialPowerContextFrames );
 		mod->doSpecialPower( commandOptions );
+	}
 
 }
 
@@ -5541,6 +5772,7 @@ void Object::doSpecialPower( const SpecialPowerTemplate *specialPowerTemplate, U
 //-------------------------------------------------------------------------------------------------
 void Object::doSpecialPowerAtObject( const SpecialPowerTemplate *specialPowerTemplate, Object *obj, UnsignedInt commandOptions, Bool forced )
 {
+	static const UnsignedInt kArchipelagoSpecialPowerContextFrames = 1800u;
 
 	if (isDisabled())
 		return;
@@ -5552,7 +5784,10 @@ void Object::doSpecialPowerAtObject( const SpecialPowerTemplate *specialPowerTem
 	// get the module and execute
 	SpecialPowerModuleInterface *mod = getSpecialPowerModule( specialPowerTemplate );
 	if( mod )
+	{
+		setArchipelagoSpecialPowerContext( specialPowerTemplate ? specialPowerTemplate->getName() : AsciiString::TheEmptyString, kArchipelagoSpecialPowerContextFrames );
 		mod->doSpecialPowerAtObject( obj, commandOptions );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5561,6 +5796,7 @@ void Object::doSpecialPowerAtObject( const SpecialPowerTemplate *specialPowerTem
 void Object::doSpecialPowerAtLocation( const SpecialPowerTemplate *specialPowerTemplate,
 																			 const Coord3D *loc, Real angle, UnsignedInt commandOptions, Bool forced )
 {
+	static const UnsignedInt kArchipelagoSpecialPowerContextFrames = 1800u;
 
 	if (isDisabled())
 		return;
@@ -5572,7 +5808,10 @@ void Object::doSpecialPowerAtLocation( const SpecialPowerTemplate *specialPowerT
 	// get the module and execute
 	SpecialPowerModuleInterface *mod = getSpecialPowerModule( specialPowerTemplate );
 	if( mod )
+	{
+		setArchipelagoSpecialPowerContext( specialPowerTemplate ? specialPowerTemplate->getName() : AsciiString::TheEmptyString, kArchipelagoSpecialPowerContextFrames );
 		mod->doSpecialPowerAtLocation( loc, angle, commandOptions );
+	}
 
 }
 
@@ -5581,6 +5820,7 @@ void Object::doSpecialPowerAtLocation( const SpecialPowerTemplate *specialPowerT
 //-------------------------------------------------------------------------------------------------
 void Object::doSpecialPowerUsingWaypoints( const SpecialPowerTemplate *specialPowerTemplate, const Waypoint *way, UnsignedInt commandOptions, Bool forced )
 {
+	static const UnsignedInt kArchipelagoSpecialPowerContextFrames = 1800u;
 
 	if (isDisabled())
 		return;
@@ -5592,7 +5832,10 @@ void Object::doSpecialPowerUsingWaypoints( const SpecialPowerTemplate *specialPo
 	// get the module and execute
 	SpecialPowerModuleInterface *mod = getSpecialPowerModule( specialPowerTemplate );
 	if( mod )
+	{
+		setArchipelagoSpecialPowerContext( specialPowerTemplate ? specialPowerTemplate->getName() : AsciiString::TheEmptyString, kArchipelagoSpecialPowerContextFrames );
 		mod->doSpecialPowerUsingWaypoints( way, commandOptions );
+	}
 
 }
 
@@ -6026,7 +6269,7 @@ void Object::clearLeechRangeModeForAllWeapons()
 // ------------------------------------------------------------------------------------------------
 /** Search our update modules for a production update interface and return it if one is found */
 // ------------------------------------------------------------------------------------------------
-ProductionUpdateInterface* Object::getProductionUpdateInterface()
+ProductionUpdateInterface* Object::getProductionUpdateInterface( void )
 {
 	ProductionUpdateInterface *pui;
 
@@ -6046,7 +6289,7 @@ ProductionUpdateInterface* Object::getProductionUpdateInterface()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-DockUpdateInterface *Object::getDockUpdateInterface()
+DockUpdateInterface *Object::getDockUpdateInterface( void )
 {
 	DockUpdateInterface *dock = nullptr;
 
@@ -6319,13 +6562,35 @@ Bool Object::canProduceUpgrade( const UpgradeTemplate *upgrade )
 	// TheControlBar belongs to the client, we shouldn't depend on that to check this.
 
 	// We need to have the button to make the upgrade.  CommandSets are a weird Logic/Client hybrid.
-	const CommandSet *set = TheControlBar->findCommandSet(getCommandSetString());
+	const CommandSet *set = TheControlBar ? TheControlBar->findCommandSet(getCommandSetString()) : nullptr;
+	if( set == nullptr )
+		return FALSE;
+
+	Player *player = getControllingPlayer();
+	const Bool enforceButtonSciences = (player != nullptr && player->getPlayerType() == PLAYER_HUMAN);
 
 	for( Int buttonIndex = 0; buttonIndex < MAX_COMMANDS_PER_SET; buttonIndex++ )
 	{
 		const CommandButton *button = set->getCommandButton(buttonIndex);
 		if( button  &&  button->getUpgradeTemplate()  &&  (button->getUpgradeTemplate() == upgrade) )
+		{
+			if( enforceButtonSciences )
+			{
+				Bool hasRequiredSciences = TRUE;
+				for( size_t i = 0; i < button->getScienceVec().size(); ++i )
+				{
+					const ScienceType st = button->getScienceVec()[ i ];
+					if( st != SCIENCE_INVALID && !player->hasScience( st ) )
+					{
+						hasRequiredSciences = FALSE;
+						break;
+					}
+				}
+				if( !hasRequiredSciences )
+					continue;
+			}
 			return TRUE; // getUpgradeTemplate only returns something if it is actually an upgrade
+		}
 	}
 
 	return FALSE;// Cheatin' punk.
@@ -6463,7 +6728,7 @@ void Object::goInvulnerable( UnsignedInt time )
 // ------------------------------------------------------------------------------------------------
 /** Return the radar priority for this object type */
 // ------------------------------------------------------------------------------------------------
-RadarPriorityType Object::getRadarPriority() const
+RadarPriorityType Object::getRadarPriority( void ) const
 {
 	// first, get the priority at the thing template level
 	RadarPriorityType priority = getTemplate()->getDefaultRadarPriority();
@@ -6501,7 +6766,7 @@ RadarPriorityType Object::getRadarPriority() const
 }
 
 // ------------------------------------------------------------------------------------------------
-AIGroup *Object::getGroup()
+AIGroup *Object::getGroup(void)
 {
 #if RETAIL_COMPATIBLE_AIGROUP
 	return m_group;
@@ -6521,7 +6786,7 @@ void Object::enterGroup( AIGroup *group )
 }
 
 //-------------------------------------------------------------------------------------------------
-void Object::leaveGroup()
+void Object::leaveGroup( void )
 {
 //	DEBUG_LOG(("***AIGROUP %x involved in leaveGroup on %x", m_group, this));
 	// if we are in a group, remove ourselves from it

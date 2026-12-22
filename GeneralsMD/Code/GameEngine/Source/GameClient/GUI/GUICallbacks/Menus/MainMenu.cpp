@@ -33,6 +33,7 @@
 #include "gamespy/ghttp/ghttp.h"
 
 #include "Common/GameEngine.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
@@ -46,6 +47,7 @@
 #include "GameClient/Display.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
+#include "GameClient/GadgetPushButton.h"
 #include "GameClient/GameText.h"
 #include "GameClient/HeaderTemplate.h"
 #include "GameClient/MapUtil.h"
@@ -73,6 +75,10 @@
 #include "GameNetwork/GameSpy/MainMenuUtils.h"
 
 #include "GameClient/InGameUI.h"
+
+#include <ctype.h>
+#include <fstream>
+#include <string>
 
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -135,6 +141,7 @@ static NameKeyType buttonEasyID = NAMEKEY_INVALID;
 static NameKeyType buttonMediumID = NAMEKEY_INVALID;
 static NameKeyType buttonHardID = NAMEKEY_INVALID;
 static NameKeyType buttonDiffBackID = NAMEKEY_INVALID;
+static NameKeyType buttonArchipelagoID = NAMEKEY_INVALID;
 
 
 // window pointers --------------------------------------------------------------------------------
@@ -169,6 +176,7 @@ static GameWindow *buttonEasy = nullptr;
 static GameWindow *buttonMedium = nullptr;
 static GameWindow *buttonHard = nullptr;
 static GameWindow *buttonDiffBack = nullptr;
+static GameWindow *buttonArchipelago = nullptr;
 static GameWindow *dropDownWindows[DROPDOWN_COUNT];
 
 static Bool buttonPushed = FALSE;
@@ -200,6 +208,8 @@ static Int  showSide = SHOW_NONE;
 static Bool logoIsShown = FALSE;
 static Bool justEntered = FALSE;
 static Bool launchChallengeMenu = FALSE;
+static Bool apShellReviewAutoOpenHandled = FALSE;
+static Bool apShellReviewCaptureHandled = FALSE;
 
 static Bool dontAllowTransitions = FALSE;
 
@@ -212,6 +222,76 @@ extern Bool dispChanged;
 //static time_t timeStarted = 0, currentTime = 0;
 
 void diffReverseSide();
+
+static AsciiString readAPShellReviewAutoOpenTarget()
+{
+	std::ifstream input("UserData\\Archipelago\\APShellReviewOpen.txt");
+	if (!input)
+		return AsciiString::TheEmptyString;
+
+	std::string line;
+	std::getline(input, line);
+
+	size_t begin = 0;
+	while (begin < line.size() && isspace(static_cast<unsigned char>(line[begin])))
+		++begin;
+
+	size_t end = line.size();
+	while (end > begin && isspace(static_cast<unsigned char>(line[end - 1])))
+		--end;
+
+	if (begin >= end)
+		return AsciiString::TheEmptyString;
+
+	return AsciiString(line.substr(begin, end - begin).c_str());
+}
+
+static const char *resolveAPShellReviewMenu(const AsciiString &target)
+{
+	if (target.compareNoCase("hub") == 0)
+		return "Menus/ArchipelagoHub.wnd";
+	if (target.compareNoCase("connect") == 0)
+		return "Menus/APConnect.wnd";
+	if (target.compareNoCase("mission-intel") == 0)
+		return "Menus/APMissionIntel.wnd";
+	if (target.compareNoCase("check-tracker") == 0)
+		return "Menus/APCheckTracker.wnd";
+	return nullptr;
+}
+
+static void maybeAutoOpenAPShellReviewTarget()
+{
+	if (apShellReviewAutoOpenHandled || buttonPushed || isShuttingDown || startGame)
+		return;
+
+	const AsciiString target = readAPShellReviewAutoOpenTarget();
+	if (target.isEmpty())
+		return;
+
+	apShellReviewAutoOpenHandled = TRUE;
+	const char *wndName = resolveAPShellReviewMenu(target);
+	if (wndName == nullptr)
+		return;
+
+	DEBUG_LOG(("AP shell review auto-open: %s", target.str()));
+	buttonPushed = TRUE;
+	dontAllowTransitions = TRUE;
+	TheShell->push(wndName);
+}
+
+static void maybeCaptureAPShellReviewTarget()
+{
+	if (apShellReviewCaptureHandled || buttonPushed || isShuttingDown || startGame)
+		return;
+
+	const AsciiString target = readAPShellReviewAutoOpenTarget();
+	if (target.isEmpty() || target.compareNoCase("mainmenu") != 0)
+		return;
+
+	apShellReviewCaptureHandled = TRUE;
+	DEBUG_LOG(("AP shell review capture: %s", target.str()));
+	TheDisplay->takeScreenShot(SCREENSHOT_PNG);
+}
 void HandleCanceledDownload( Bool resetDropDown )
 {
 	buttonPushed = FALSE;
@@ -238,6 +318,7 @@ static void showSelectiveButtons( Int show )
 
 static void quitCallback()
 {
+	if (TheArchipelagoState) TheArchipelagoState->observeTankPathfinderBoundary(2);
 	buttonPushed = TRUE;
 	TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_SELECTED]);
 	TheShell->pop();
@@ -481,6 +562,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonMediumID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMedium" );
 	buttonHardID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonHard" );
 	buttonDiffBackID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonDiffBack" );
+	buttonArchipelagoID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonArchipelago" );
 
 	// get pointers to the window buttons
 	parentMainMenu = TheWindowManager->winGetWindowFromId( nullptr, mainMenuID );
@@ -503,6 +585,9 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonMedium = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMediumID );
 	buttonHard = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonHardID );
 	buttonDiffBack = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonDiffBackID );
+	buttonArchipelago = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonArchipelagoID );
+	if( buttonArchipelago )
+		GadgetButtonSetAltSound(buttonArchipelago, "GUIGenShortcutClick");
 
 	getUpdate = TheWindowManager->winGetWindowFromId( parentMainMenu, getUpdateID );
 //	buttonTRAINING = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonTRAININGID );
@@ -908,6 +993,12 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 	if (startGame && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 	{
 		doGameStart();
+	}
+
+	if (!justEntered && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
+	{
+		maybeAutoOpenAPShellReviewTarget();
+		maybeCaptureAPShellReviewTarget();
 	}
 
 	// We'll only be successful if we've requested to
@@ -1452,6 +1543,14 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				optLayout->runInit();
 				optLayout->hide(FALSE);
 				optLayout->bringForward();
+			}
+			else if( controlID == buttonArchipelagoID )
+			{
+				if(dontAllowTransitions)
+					break;
+				dontAllowTransitions = TRUE;
+				buttonPushed = TRUE;
+				TheShell->push( "Menus/ArchipelagoHub.wnd" );
 			}
 			else if( controlID == worldBuilderID )
 			{

@@ -53,6 +53,8 @@
 #include "GameClient/InGameUI.h"  // useful for printing quick debug strings when we need to
 
 #include "GameLogic/AI.h"
+#include "GameLogic/APCombatBehavior.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -68,6 +70,7 @@
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/TurretAI.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Weapon.h"
 #include "Common/Radar.h"									// For TheRadar
 
@@ -529,7 +532,9 @@ void AIUpdateInterface::requestAttackPath( ObjectID victimID, const Coord3D* vic
 	m_isApproachPath = FALSE;
 	m_isSafePath = FALSE;
 	m_waitingForPath = TRUE;
-	if (m_pathTimestamp > TheGameLogic->getFrame()-3) {
+	const Bool passengerHandoff = TheAPCombatBehavior
+		&& TheAPCombatBehavior->consumePassengerAttackPathHandoff( getObject() );
+	if (!passengerHandoff && m_pathTimestamp > TheGameLogic->getFrame()-3) {
 		/* Requesting path very quickly.  Can cause a spin. */
 		//DEBUG_LOG(("%d Pathfind - repathing in less than 3 frames.  Waiting 2 second",TheGameLogic->getFrame()));
 		setQueueForPathTime(2*LOGICFRAMES_PER_SECOND);
@@ -631,7 +636,7 @@ void AIUpdateInterface::onObjectCreated()
 }
 
 //-------------------------------------------------------------------------------------------------
-AIUpdateInterface::~AIUpdateInterface()
+AIUpdateInterface::~AIUpdateInterface( void )
 {
 	m_locomotorSet.clear();
 	m_curLocomotor = nullptr;
@@ -847,7 +852,7 @@ Bool AIUpdateInterface::chooseLocomotorSetExplicit(LocomotorSetType wst)
 }
 
 //-------------------------------------------------------------------------------------------------
-void AIUpdateInterface::chooseGoodLocomotorFromCurrentSet()
+void AIUpdateInterface::chooseGoodLocomotorFromCurrentSet( void )
 {
 	Locomotor* prevLoco = m_curLocomotor;
 
@@ -1003,13 +1008,15 @@ void AIUpdateInterface::friend_notifyStateMachineChanged()
  * The "main loop" of the AI subsystem
  */
 DECLARE_PERF_TIMER(AIUpdateInterface_update)
-UpdateSleepTime AIUpdateInterface::update()
+UpdateSleepTime AIUpdateInterface::update( void )
 {
 	//DEBUG_LOG(("AIUpdateInterface frame %d: %08lx",TheGameLogic->getFrame(),getObject()));
 
 	USE_PERF_TIMER(AIUpdateInterface_update)
 
 	m_isInUpdate = TRUE;
+	if ( TheAPCombatBehavior )
+		TheAPCombatBehavior->updateObject( getObject() );
 
 	m_completedWaypoint = nullptr; // Reset so state machine update can set it if we just completed the path.
 
@@ -1171,7 +1178,7 @@ Bool AIUpdateInterface::queueWaypoint( const Coord3D *pos )
 /**
  * Start moving along the waypoint path in the queue
  */
-void AIUpdateInterface::executeWaypointQueue()
+void AIUpdateInterface::executeWaypointQueue( void )
 {
 	// the dead don't listen very well
 	if (isAiInDeadState())
@@ -1187,7 +1194,7 @@ void AIUpdateInterface::executeWaypointQueue()
 }
 
 //-------------------------------------------------------------------------------------------------
-void AIUpdateInterface::clearWaypointQueue()
+void AIUpdateInterface::clearWaypointQueue( void )
 {
 	m_waypointCount = 0;
 	m_executingWaypointQueue = FALSE;
@@ -1398,7 +1405,7 @@ Bool AIUpdateInterface::blockedBy(Object *other)
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool AIUpdateInterface::needToRotate()
+Bool AIUpdateInterface::needToRotate(void)
 /* Returns TRUE if we need to rotate to point in our path's direction.*/
 {
 	if (isWaitingForPath())
@@ -1589,7 +1596,7 @@ Bool AIUpdateInterface::processCollision(PhysicsBehavior *physics, Object *other
 /**
  * See if we can do a quick path without pathfinding.
  */
-Bool AIUpdateInterface::canComputeQuickPath()
+Bool AIUpdateInterface::canComputeQuickPath( void )
 {
 	/* Basically, if a unit is moving through the air, we can quick path.  jba. */
 	Bool landBound = FALSE;
@@ -2019,7 +2026,7 @@ Bool AIUpdateInterface::computeAttackPath( PathfindServicesInterface *pathServic
 /**
  * Destroy the current path, and set it to null
  */
-void AIUpdateInterface::destroyPath()
+void AIUpdateInterface::destroyPath( void )
 {
 	// destroy previous path
 	deleteInstance(m_path);
@@ -2035,7 +2042,7 @@ void AIUpdateInterface::destroyPath()
 /**
  * This is used by the internal move to state to indicate that a move started.
  */
-void AIUpdateInterface::friend_startingMove()
+void AIUpdateInterface::friend_startingMove(void)
 {
 	m_movementComplete = FALSE; // we aren't finished moving.
 	m_isMoving = TRUE;
@@ -2128,7 +2135,7 @@ DECLARE_PERF_TIMER(doLocomotor)
 /**
  * Compute drive forces
  */
-UpdateSleepTime AIUpdateInterface::doLocomotor()
+UpdateSleepTime AIUpdateInterface::doLocomotor( void )
 {
 	USE_PERF_TIMER(doLocomotor)
 
@@ -2328,6 +2335,12 @@ void AIUpdateInterface::setLocomotorGoalPositionOnPath()
 }
 
 //-------------------------------------------------------------------------------------------------
+Int AIUpdateInterface::getLocomotorGoalTypeForDebug() const
+{
+	return static_cast<Int>( m_locomotorGoalType );
+}
+
+//-------------------------------------------------------------------------------------------------
 void AIUpdateInterface::setLocomotorGoalPositionExplicit(const Coord3D& newPos)
 {
 	m_locomotorGoalType = POSITION_EXPLICIT;
@@ -2360,7 +2373,7 @@ void AIUpdateInterface::setLocomotorGoalNone()
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool AIUpdateInterface::isDoingGroundMovement() const
+Bool AIUpdateInterface::isDoingGroundMovement(void) const
 {
 
   if (getObject()->isDisabledByType( DISABLED_UNMANNED ) &&
@@ -2409,7 +2422,7 @@ Bool AIUpdateInterface::isDoingGroundMovement() const
 Others, like missles, should stack destinations.  AdjustDestination in pathfinder unstacks
 destinations, and this routine identifies non-ground units that should unstack. */
 
-Bool AIUpdateInterface::isAircraftThatAdjustsDestination() const
+Bool AIUpdateInterface::isAircraftThatAdjustsDestination(void) const
 {
 	if (m_curLocomotor == nullptr)
 	{
@@ -2537,13 +2550,17 @@ Real AIUpdateInterface::getLocomotorDistanceToGoal()
 /**
  * Catch up with the rest of the team.
  */
-void AIUpdateInterface::joinTeam()
+void AIUpdateInterface::joinTeam( void )
 {
 	// the dead don't listen very well
 	if (isAiInDeadState())
 		return;
 
 	if (getObject()->isMobile() == FALSE)
+		return;
+
+	// UnlockableCheckSpawner: spawned units must not sync with team movement
+	if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(getObject()))
 		return;
 
 	chooseLocomotorSet(LOCOMOTORSET_NORMAL);
@@ -2564,7 +2581,10 @@ void AIUpdateInterface::joinTeam()
 			// it's us.
 			continue;
 		}
-		else if (anObj->getAI())
+		// UnlockableCheckSpawner: don't use spawned units as sync source
+		if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(anObj))
+			continue;
+		if (anObj->getAI())
 		{
 			if( !anObj->isDisabledByType( DISABLED_HELD ) )
 			{
@@ -2605,7 +2625,9 @@ Bool AIUpdateInterface::isAllowedToRespondToAiCommands(const AICommandParms* par
 	// (See the AI Mood matrix for more info)
 	UnsignedInt moodParms = getMoodMatrixValue();
 	if ((moodParms & MM_Controller_AI) && (moodParms & MM_Mood_Sleep) && (parms->m_cmd != AICMD_MOVE_TO_POSITION_EVEN_IF_SLEEPING))
+	{
 		return FALSE;
+	}
 
   const AIUpdateModuleData *data = getAIUpdateModuleData();
 
@@ -2618,6 +2640,14 @@ Bool AIUpdateInterface::isAllowedToRespondToAiCommands(const AICommandParms* par
   // ALLOWING ONLY THE SPECTREUPDATE TO COMMAND IT VIA CMD_FROM_AI
   // AUTHOR, LORENZEN... 5/15/03
 
+	// UnlockableCheckSpawner: spawned units only accept commands from the spawner itself.
+	// CMD_FROM_SCRIPT is used by both the spawner and map triggers, so we also check that the
+	// spawner is actively issuing a command (m_spawnerCommandInProgress) to block map scripts.
+	if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(getObject()))
+	{
+		if (parms->m_cmdSource != CMD_FROM_SCRIPT || !TheUnlockableCheckSpawner->isSpawnerCommandInProgress())
+			return FALSE;
+	}
 
 	return TRUE;
 }
@@ -3217,6 +3247,15 @@ void AIUpdateInterface::privateMoveAwayFromUnit( Object *unit, CommandSourceType
 {
 	// the dead don't listen very well
 	if (isAiInDeadState() || (getObject()->isMobile() == FALSE) || !isAllowedToMoveAwayFromUnit())
+	{
+		return;
+	}
+
+	// The archived ranged-guard controller kept every unit rigidly fixed. Normal
+	// cluster behavior leaves retail collision avoidance intact.
+	if (TheUnlockableCheckSpawner
+		&& TheUnlockableCheckSpawner->isSpawnedUnit(getObject())
+		&& TheUnlockableCheckSpawner->isArchivedRangedGuardBehaviorEnabled())
 	{
 		return;
 	}
@@ -4258,7 +4297,7 @@ void AIUpdateInterface::setCurrentVictim( const Object *victim )
 /**
  * Who is our current victim?
  */
-Object *AIUpdateInterface::getCurrentVictim() const
+Object *AIUpdateInterface::getCurrentVictim( void ) const
 {
 	if (m_currentVictimID != INVALID_ID)
 		return TheGameLogic->findObjectByID( m_currentVictimID );
@@ -4267,7 +4306,7 @@ Object *AIUpdateInterface::getCurrentVictim() const
 }
 
 // if we are attacking a position (and NOT an object), return it. otherwise return null.
-const Coord3D *AIUpdateInterface::getCurrentVictimPos() const
+const Coord3D *AIUpdateInterface::getCurrentVictimPos( void ) const
 {
 	if (getObject()->testStatus(OBJECT_STATUS_IS_ATTACKING))
 	{
@@ -4292,7 +4331,7 @@ void AIUpdateInterface::setAttitude( AttitudeType tude )
 /**
  * Get the current behavior modifier state
  */
-AttitudeType AIUpdateInterface::getAttitude() const
+AttitudeType AIUpdateInterface::getAttitude( void ) const
 {
 	return m_attitude;
 }
@@ -4303,6 +4342,16 @@ AttitudeType AIUpdateInterface::getAttitude() const
 AIStateType AIUpdateInterface::getAIStateType() const
 {
 	return (AIStateType)getStateMachine()->getCurrentStateID();
+}
+
+void AIUpdateInterface::finishTemporaryFormationMove()
+{
+	// Do not interrupt exit paths, collision avoidance, or other temporary states.
+	if ( getTemporaryStateID() == AI_MOVE_TO )
+	{
+		getStateMachine()->setTemporaryState( INVALID_STATE_ID, 0 );
+		wakeUpNow();
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4318,7 +4367,7 @@ void AIUpdateInterface::ignoreObstacleID( ObjectID id )
 }
 
 //-------------------------------------------------------------------------------------------------
-ObjectID AIUpdateInterface::getIgnoredObstacleID() const
+ObjectID AIUpdateInterface::getIgnoredObstacleID( void ) const
 {
 	return m_ignoreObstacleID;
 }
@@ -4343,7 +4392,7 @@ void AIUpdateInterface::setLastCommandSource( CommandSourceType source )
 }
 
 //-------------------------------------------------------------------------------------------------
-UnsignedInt AIUpdateInterface::getMoodMatrixValue() const
+UnsignedInt AIUpdateInterface::getMoodMatrixValue( void ) const
 {
 	UnsignedInt returnVal = 0;
 	// seems like a weird way to get my controlling object, but I don't see another
@@ -4484,7 +4533,7 @@ UnsignedInt AIUpdateInterface::getMoodMatrixActionAdjustment( MoodMatrixAction a
 }
 
 //----------------------------------------------------------------------------------------------
-void AIUpdateInterface::wakeUpAndAttemptToTarget()
+void AIUpdateInterface::wakeUpAndAttemptToTarget( void )
 {
 	if (!isIdle()) {
 		return;
@@ -4537,6 +4586,14 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 
 	if (obj->testStatus(OBJECT_STATUS_IS_USING_ABILITY)) {
 		return nullptr;  // we are doing a special ability.  Shouldn't auto-acquire a target at this time.  jba.
+	}
+
+	// UnlockableCheckSpawner: block target acquisition only during forced retreat (exceeded MaxChaseRadius).
+	// The engine's AIGuardMachine handles all radius-based targeting decisions during normal guard behavior.
+	if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(obj))
+	{
+		if (TheUnlockableCheckSpawner->isSpawnedUnitInForcedRetreat(obj))
+			return nullptr;
 	}
 
 	const AIUpdateModuleData* d = getAIUpdateModuleData();
@@ -4595,12 +4652,25 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 	}
 
 	UnsignedInt now = TheGameLogic->getFrame();
+	const Bool isSpawnedUnit = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(obj);
 
 	// Check if team auto targets same victim.
 	Object *teamVictim = nullptr;
 	if (calledByAI && obj->getTeam()->getPrototype()->getTemplateInfo()->m_attackCommonTarget)
 	{
 		teamVictim = obj->getTeam()->getTeamTargetObject();
+		if (teamVictim && isSpawnedUnit)
+		{
+			const Bool invalidSharedTarget =
+				teamVictim->isEffectivelyDead()
+				|| TheUnlockableCheckSpawner->isSpawnedUnit(teamVictim)
+				|| obj->getRelationship(teamVictim) != ENEMIES;
+			if (invalidSharedTarget)
+			{
+				obj->getTeam()->setTeamTargetObject(nullptr);
+				teamVictim = nullptr;
+			}
+		}
 		if (teamVictim) {
 			// Make sure we can attack the team victim.  Mixed teams can acquire aircraft, and units
 			// like toxin tractors shouldn't acquire aircraft. jba. [8/27/2003]
@@ -4658,7 +4728,18 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 		//Do not allow units that healed me to get acquired! They are our friends!!!
 		if( bmi->getLastDamageInfo()->in.m_damageType != DAMAGE_HEALING )
 		{
-			return TheGameLogic->findObjectByID(bmi->getLastDamageInfo()->in.m_sourceID);
+			Object* attacker = TheGameLogic->findObjectByID(bmi->getLastDamageInfo()->in.m_sourceID);
+			if (isSpawnedUnit)
+			{
+				if (attacker == nullptr
+					|| attacker == obj
+					|| TheUnlockableCheckSpawner->isSpawnedUnit(attacker)
+					|| obj->getRelationship(attacker) != ENEMIES)
+				{
+					return nullptr;
+				}
+			}
+			return attacker;
 		}
 	}
 	UnsignedInt flags = AI::CAN_ATTACK;
@@ -4696,6 +4777,19 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 	}
 
 	Object *newVictim = TheAI->findClosestEnemy(obj, rangeToFindWithin, flags, getAttackInfo());
+	// Released lab passengers may have anti-air weapons beyond their mood scan.
+	// Standalone Mini Gunners need the same firing-band scan as their passengers.
+	// Keep the normal target first; only fill an empty scan with an already-legal
+	// shot. This changes neither vision nor weapon range, nor native aim/fire.
+	if (newVictim == nullptr && TheAPCombatBehavior
+		&& TheAPCombatBehavior->shouldUseWeaponRangeAttackMoveScan(obj)
+		&& getAIStateType() == AI_ATTACK_MOVE_TO)
+	{
+		const Real weaponRange = obj->getLargestWeaponRange();
+		if (weaponRange > rangeToFindWithin)
+			newVictim = TheAI->findClosestEnemy(obj, weaponRange,
+				flags | AI::WITHIN_ATTACK_RANGE, getAttackInfo());
+	}
 
 /*
 DEBUG_LOG(("GNMT frame %d: %s %08lx (con %s %08lx) uses range %f, flags %08lx, %s finds %s %08lx",
@@ -4737,7 +4831,7 @@ Bool AIUpdateInterface::hasNationalism() const
 		static const UpgradeTemplate *nationalismTemplate = TheUpgradeCenter->findUpgrade( "Upgrade_Nationalism" );
 		if (nationalismTemplate != nullptr)
 		{
-			return player->hasUpgradeComplete( nationalismTemplate );
+			return TheAPCampSetup->owns(getObject()) ? getObject()->hasUpgrade(nationalismTemplate) : player->hasUpgradeComplete( nationalismTemplate );
 		}
 	}
 	return false;
@@ -4753,7 +4847,7 @@ Bool AIUpdateInterface::hasFanaticism() const
 		static const UpgradeTemplate *fanaticismTemplate = TheUpgradeCenter->findUpgrade( "Upgrade_Fanaticism" );
 		if (fanaticismTemplate != nullptr)
 		{
-			return player->hasUpgradeComplete( fanaticismTemplate );
+			return TheAPCampSetup->owns(getObject()) ? getObject()->hasUpgrade(fanaticismTemplate) : player->hasUpgradeComplete( fanaticismTemplate );
 		}
 	}
 	return false;
@@ -4946,12 +5040,12 @@ void AIUpdateInterface::privateCommandButton( const CommandButton *commandButton
 							default:
 								if( owner->getName().isNotEmpty() )
 								{
-									DEBUG_CRASH( ("AIUpdate::privateCommandButton() -- unit %s ('%s'), command %s not implemented.",
+									DEBUG_ASSERTCRASH( 0, ("AIUpdate::privateCommandButton() -- unit %s ('%s'), command %s not implemented.",
 										owner->getTemplate()->getName().str(), owner->getName().str(), commandButton->getTextLabel().str() ) );
 								}
 								else
 								{
-									DEBUG_CRASH( ("AIUpdate::privateCommandButton() -- unit %s, command %s not implemented.",
+									DEBUG_ASSERTCRASH( 0, ("AIUpdate::privateCommandButton() -- unit %s, command %s not implemented.",
 										owner->getTemplate()->getName().str(), commandButton->getTextLabel().str() ) );
 								}
 						}
@@ -4999,12 +5093,12 @@ void AIUpdateInterface::privateCommandButtonPosition( const CommandButton *comma
 							default:
 								if( owner->getName().isNotEmpty() )
 								{
-									DEBUG_CRASH( ("AIUpdate::privateCommandButtonPosition() -- unit %s ('%s'), command %s not implemented.",
+									DEBUG_ASSERTCRASH( 0, ("AIUpdate::privateCommandButtonPosition() -- unit %s ('%s'), command %s not implemented.",
 										owner->getTemplate()->getName().str(), owner->getName().str(), commandButton->getTextLabel().str() ) );
 								}
 								else
 								{
-									DEBUG_CRASH( ("AIUpdate::privateCommandButtonPosition() -- unit %s, command %s not implemented.",
+									DEBUG_ASSERTCRASH( 0, ("AIUpdate::privateCommandButtonPosition() -- unit %s, command %s not implemented.",
 										owner->getTemplate()->getName().str(), commandButton->getTextLabel().str() ) );
 								}
 								break;
@@ -5066,7 +5160,7 @@ void AIUpdateInterface::privateCommandButtonObject( const CommandButton *command
 								targetNickname.format( "('%s')", obj->getName().str() );
 							}
 
-							DEBUG_CRASH( ("AIUpdate::privateCommandButtonPosition() -- unit %s %s, command %s at unit %s %s not implemented.",
+							DEBUG_ASSERTCRASH( 0, ("AIUpdate::privateCommandButtonPosition() -- unit %s %s, command %s at unit %s %s not implemented.",
 								myName.str(), myNickname.str(), commandButton->getTextLabel().str(), targetName.str(), targetNickname.str() ) );
 						}
 					}
@@ -5077,7 +5171,7 @@ void AIUpdateInterface::privateCommandButtonObject( const CommandButton *command
 }
 
 // ------------------------------------------------------------------------------------------------
-AIGroup *AIUpdateInterface::getGroup()
+AIGroup *AIUpdateInterface::getGroup(void)
 {
 	return getObject()->getGroup();
 }
@@ -5352,7 +5446,7 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Load post process */
 // ------------------------------------------------------------------------------------------------
-void AIUpdateInterface::loadPostProcess()
+void AIUpdateInterface::loadPostProcess( void )
 {
 	UpdateModule::loadPostProcess();
 

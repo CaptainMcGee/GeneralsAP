@@ -272,7 +272,7 @@ public:
 
 	///< if pThisTeam is specified, then scripts in here can use <This Team> to mean the team this script is attached to.
 	virtual Bool evaluateConditions( Script *pScript, Team *pThisTeam = nullptr, Player *pPlayer=nullptr );
-	virtual void friend_executeAction( ScriptAction *pActionHead, Team *pThisTeam = nullptr);	///< Use this at yer peril.
+	virtual void friend_executeAction( ScriptAction *pActionHead, Team *pThisTeam = nullptr, const AsciiString &scriptName = AsciiString::TheEmptyString);	///< Use this at yer peril.
 
 	virtual Object *getUnitNamed(const AsciiString& unitName); ///< Gets the named unit. May be null.
 	virtual Bool didUnitExist(const AsciiString& unitName);
@@ -328,6 +328,9 @@ public:
 
 	AsciiString getCurrentTrackName() const { return m_currentTrackName; }
 	void setCurrentTrackName(AsciiString a) { m_currentTrackName = a; }
+
+	AsciiString getCurrentScriptName() const { return m_currentScriptName; }
+	void setCurrentScriptName(const AsciiString& s) { m_currentScriptName = s; }
 
 	GameDifficulty getGlobalDifficulty() const { return m_gameDifficulty; }
 	void setGlobalDifficulty( GameDifficulty difficulty );
@@ -440,6 +443,7 @@ protected:
 	Team							*m_callingTeam;					///< Team that is calling script, used for THIS_TEAM
 	Object						*m_callingObject;					///< Object that is calling script, used for THIS_OBJECT
 	Team							*m_conditionTeam;				///< Team that is being used to evaluate conditions, used for THIS_TEAM
+	AsciiString				m_currentScriptName;			///< Name of script currently executing actions (for debug)
 	Object						*m_conditionObject;				///< Unit that is being used to evaluate conditions, used for THIS_OBJECT
 	VecNamedRequests	m_namedObjects;
 	Bool							m_firstUpdate;

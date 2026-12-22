@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""Phase 2 — Isolated Windowed Visual Audit & Screenshot Capture Runner.
+
+Stages a clean Fixture-OFF Release runtime under `build/visual-audit/runtime/`
+(never touching Matthew's real Documents folder, Steam install, or worktrees),
+generates a genuine populated AP session via the real Release `GeneralsAPBridge.dll`
+against a loopback mock AP server, and captures:
+  - Shell / menu screens at 800x600 and 1280x720 via the engine's built-in
+    `APShellReviewOpen.txt` + `TheDisplay->takeScreenShot()` hook.
+  - In-game HUD (ControlBar padlock overlays) + F9 `APLogicMapOverlay` at 1280x720.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import ctypes
+import ctypes.wintypes as wt
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import ap_headless_fixture as fixture  # noqa: E402
+import wnd_workbench as wnd_wb  # noqa: E402
+from tests import test_live_bridge_multi_item_roundtrip as bridge_rt  # noqa: E402
+
+VISUAL_ROOT = REPO_ROOT / "build" / "visual-audit"
+VISUAL_RUNTIME_DIR = VISUAL_ROOT / "runtime"
+VISUAL_WND_WORK = VISUAL_ROOT / "wnd_work"
+VISUAL_SESSION_DIR = VISUAL_ROOT / "session_template"
+VISUAL_RUNS_DIR = VISUAL_ROOT / "runs"
+VISUAL_SHOTS_DIR = VISUAL_ROOT / "screenshots"
+
+OFF_BUILD_DIR = REPO_ROOT / "build" / "headless-fixture-off"
+SHELL_TARGETS: tuple[str, ...] = (
+    "mainmenu",
+    "hub",
+    "connect",
+    "check-tracker",
+    "mission-intel",
+)
+SHELL_RESOLUTIONS: tuple[tuple[int, int], ...] = (
+    (800, 600),
+    (1280, 720),
+)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _count_running_generals() -> list[dict[str, Any]]:
+    res = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-Command",
+            "Get-Process -Name generalszh,generals,game.dat -ErrorAction SilentlyContinue | Select-Object Id,ProcessName | ConvertTo-Json -Compress",
+        ],
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    txt = res.stdout.strip()
+    if not txt:
+        return []
+    parsed = json.loads(txt)
+    return parsed if isinstance(parsed, list) else [parsed]
+
+
+def _kill_proc_tree(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3.0)
+    except OSError:
+        pass
+
+
+def _copy_ui_assets(runtime_dir: Path) -> list[str]:
+    copied: list[str] = []
+    # MappedImages for lock overlay
+    mapped_pairs = [
+        (
+            REPO_ROOT / "Data" / "INI" / "MappedImages" / "HandCreated" / "zz_ArchipelagoLock.ini",
+            runtime_dir / "Data" / "INI" / "MappedImages" / "HandCreated" / "zz_ArchipelagoLock.ini",
+        ),
+        (
+            REPO_ROOT / "Data" / "INI" / "MappedImages" / "HandCreated" / "HandCreatedMappedImages.INI",
+            runtime_dir / "Data" / "INI" / "MappedImages" / "HandCreated" / "HandCreatedMappedImages.INI",
+        ),
+        (
+            REPO_ROOT / "Data" / "INI" / "MappedImages" / "TextureSize_512" / "HandCreatedMappedImages.INI",
+            runtime_dir / "Data" / "INI" / "MappedImages" / "TextureSize_512" / "HandCreatedMappedImages.INI",
+        ),
+    ]
+    for src, dst in mapped_pairs:
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            copied.append(str(dst.relative_to(runtime_dir)))
+
+    # APCampMarauder.ini if present from fixture runtime
+    marauder_src = fixture.DEFAULT_RUNTIME_DIR / "Data" / "APCampMarauder.ini"
+    if marauder_src.is_file():
+        marauder_dst = runtime_dir / "Data" / "APCampMarauder.ini"
+        marauder_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(marauder_src, marauder_dst)
+        copied.append(str(marauder_dst.relative_to(runtime_dir)))
+
+    ui_src = REPO_ROOT / "Data" / "Archipelago" / "UI"
+    theme_src = ui_src / "ap_logic_map_theme.json"
+    if theme_src.is_file():
+        theme_dst = runtime_dir / "Data" / "Archipelago" / "UI" / "ap_logic_map_theme.json"
+        theme_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(theme_src, theme_dst)
+        copied.append(str(theme_dst.relative_to(runtime_dir)))
+
+    maps_src = ui_src / "Maps"
+    maps_ini = maps_src / "zz_ArchipelagoMaps.ini"
+    if maps_ini.is_file():
+        dst = runtime_dir / "Data" / "INI" / "MappedImages" / "HandCreated" / "zz_ArchipelagoMaps.ini"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(maps_ini, dst)
+        copied.append(str(dst.relative_to(runtime_dir)))
+
+    art_dst = runtime_dir / "Art" / "Textures"
+    art_dst.mkdir(parents=True, exist_ok=True)
+    for tga in sorted(maps_src.glob("APMap_GC_*.tga")):
+        shutil.copy2(tga, art_dst / tga.name)
+        copied.append(f"Art/Textures/{tga.name}")
+
+    geom_src = maps_src / "map_geometry.json"
+    if geom_src.is_file():
+        geom_dst = runtime_dir / "Data" / "Archipelago" / "UI" / "Maps" / "map_geometry.json"
+        geom_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(geom_src, geom_dst)
+        copied.append(str(geom_dst.relative_to(runtime_dir)))
+
+    return copied
+
+
+def _deploy_wnd_workbench(runtime_dir: Path) -> list[str]:
+    window_big = runtime_dir / "WindowZH.big"
+    if not window_big.is_file():
+        raise FileNotFoundError(f"WindowZH.big missing in {runtime_dir}")
+
+    src_root = VISUAL_WND_WORK / "source"
+    ovr_root = VISUAL_WND_WORK / "override"
+    data_root = VISUAL_WND_WORK / "runtime-data"
+    if VISUAL_WND_WORK.exists():
+        shutil.rmtree(VISUAL_WND_WORK)
+    VISUAL_WND_WORK.mkdir(parents=True, exist_ok=True)
+
+    working_set = wnd_wb.load_working_set(wnd_wb.DEFAULT_WORKING_SET)
+    selected_paths = [entry["path"] for entry in working_set]
+    wnd_wb.extract_selected_from_big(window_big, selected_paths, src_root, force=True)
+
+    # Extract Zero Hour generals.csf from EnglishZH.big so ZH-only names (e.g. OBJECT:Avenger) resolve cleanly.
+    zh_csf_root = VISUAL_WND_WORK / "zh_csf"
+    zh_csf_path = wnd_wb.DEFAULT_CSF
+    english_big = runtime_dir / "EnglishZH.big"
+    if english_big.is_file():
+        wnd_wb.extract_selected_from_big(english_big, ["Data/English/generals.csf"], zh_csf_root, force=True)
+        extracted_csf = zh_csf_root / "Data" / "English" / "generals.csf"
+        if extracted_csf.is_file():
+            zh_csf_path = extracted_csf
+
+    wnd_wb.compose_override_tree(
+        source_root=src_root,
+        override_root=ovr_root,
+        runtime_data_root=data_root,
+        recipe_path=wnd_wb.DEFAULT_PATCH_RECIPE,
+        ap_wnd_root=wnd_wb.DEFAULT_AP_WND_ROOT,
+        strings_path=wnd_wb.DEFAULT_AP_STRINGS,
+        fixture_path=wnd_wb.DEFAULT_AP_FIXTURE,
+        csf_path=zh_csf_path,
+    )
+    deployed = wnd_wb.deploy_override_tree(ovr_root, runtime_dir, data_root, force=True)
+    return [str(p.relative_to(runtime_dir)) for p in deployed]
+
+
+def _generate_populated_session(session_dir: Path) -> dict[str, Any]:
+    if not bridge_rt.BRIDGE_DLL.is_file():
+        raise FileNotFoundError(f"Release Bridge DLL missing: {bridge_rt.BRIDGE_DLL}")
+    if not bridge_rt.SLOT_DATA_PATH.is_file():
+        raise FileNotFoundError(f"Sample slot data missing: {bridge_rt.SLOT_DATA_PATH}")
+
+    slot_data = copy.deepcopy(json.loads(bridge_rt.SLOT_DATA_PATH.read_text(encoding="utf-8")))
+    profile_hash, profile_obj = fixture._load_compiled_foundry_combat_profile()
+    slot_data["combatProfileHash"] = profile_hash
+    slot_data["combatProfile"] = profile_obj
+    slot_data["seedId"] = "phase2-visual-audit-seed"
+    slot_data["sessionNonce"] = "phase2-visual-audit-nonce-1"
+
+    slot_name = slot_data["slotName"]
+    tank_units = slot_data["maps"]["tank"]["clusters"][0]["units"]
+    checked_locs = [int(u["apLocationId"]) for u in tank_units[:2]]
+    checked_keys = [str(u["runtimeKey"]) for u in tank_units[:2]]
+
+    # Mixed unlock state: War Factories + Tanks unlocked, Airfields / Superweapons / Base Defenses locked!
+    received_batch = [
+        [270190006, -2, 0, 1],  # Playable General: toxin
+        [270190103, -2, 0, 1],  # Mission Entry: tank
+        [270100009, 1001, 1, 1],  # Shared War Factories and Arms Dealers
+        [270100002, 1002, 1, 1],  # Shared Tanks
+    ]
+    money_pol = slot_data.get("startingMoneyPolicy") or {}
+    if money_pol.get("rewardsEnabled", False) or money_pol.get("schemaVersion") == 1:
+        received_batch.append([270100006, 1003, 1, 1])  # Progressive Starting Money
+    supply_pol = slot_data.get("supplyEconomyPolicy") or {}
+    if supply_pol.get("yieldCapPercent", 0) > 0:
+        received_batch.append([270100407, 1004, 1, 1])  # Progressive Supply Income
+    if supply_pol.get("reserveCapBoxes", 0) > 0:
+        received_batch.append([270100408, 1005, 1, 1])  # Progressive Supply Reserve
+
+    server = bridge_rt._MultiItemMockAPServer(slot_data, received_batch)
+    server.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="ap_vis_session_") as td:
+            tdp = Path(td)
+            ap_dir = tdp / "Archipelago"
+            ap_dir.mkdir(parents=True, exist_ok=True)
+            stop_file = tdp / "stop.flag"
+            proc = bridge_rt._start_bridge(server.port, ap_dir, slot_name, stop_file)
+            try:
+                status_path = ap_dir / "Bridge-Status.json"
+                inbound_path = ap_dir / "Bridge-Inbound.json"
+                slot_path = ap_dir / "Seed-Slot-Data.json"
+                logic_path = ap_dir / "Logic-Map-State.json"
+                outbound_path = ap_dir / "Bridge-Outbound.json"
+
+                bridge_rt._wait_json(
+                    status_path,
+                    lambda d: d.get("state") == "connected"
+                    and d.get("authenticated") is True
+                    and d.get("itemHistorySynced") is True,
+                    timeout_s=12.0,
+                )
+                bridge_rt._wait_json(
+                    inbound_path,
+                    lambda d: len(d.get("receivedItems") or []) >= len(received_batch),
+                    timeout_s=10.0,
+                )
+                bridge_rt._wait_json(
+                    logic_path,
+                    lambda d: isinstance(d.get("maps"), dict) and len(d.get("maps") or {}) == 8,
+                    timeout_s=10.0,
+                )
+                # Send 2 real completed checks through Bridge-Outbound -> mock AP -> acknowledgedLocations
+                outbound_payload = {
+                    "bridgeVersion": 1,
+                    "stateVersion": 5,
+                    "seedId": slot_data["seedId"],
+                    "slotName": slot_name,
+                    "completedLocations": checked_locs,
+                    "completedChecks": checked_keys,
+                }
+                outbound_path.write_text(json.dumps(outbound_payload, indent=2), encoding="utf-8")
+                bridge_rt._wait_json(
+                    status_path,
+                    lambda d: all(loc in (d.get("acknowledgedLocations") or []) for loc in checked_locs),
+                    timeout_s=10.0,
+                )
+
+                if session_dir.exists():
+                    shutil.rmtree(session_dir)
+                session_dir.mkdir(parents=True, exist_ok=True)
+                for p in (slot_path, inbound_path, status_path, logic_path, outbound_path):
+                    if p.is_file():
+                        shutil.copy2(p, session_dir / p.name)
+                return {
+                    "seedId": slot_data["seedId"],
+                    "slotName": slot_name,
+                    "receivedItemCount": len(received_batch),
+                    "checkedLocations": checked_locs,
+                    "checkedRuntimeKeys": checked_keys,
+                    "files": sorted(p.name for p in session_dir.iterdir() if p.is_file()),
+                }
+            finally:
+                bridge_rt._stop_bridge(proc, stop_file)
+    finally:
+        server.stop()
+
+
+def cmd_stage(_args: argparse.Namespace) -> int:
+    print(f"[VISUAL-AUDIT] Staging Fixture-OFF runtime -> {VISUAL_RUNTIME_DIR}", flush=True)
+    if not (OFF_BUILD_DIR / "GeneralsMD" / "Release" / "generalszh.exe").is_file():
+        raise FileNotFoundError(f"Missing Fixture-OFF exe under {OFF_BUILD_DIR}")
+    stage_info = fixture.stage_runtime(build_dir=OFF_BUILD_DIR, runtime_dir=VISUAL_RUNTIME_DIR)
+    ui_copied = _copy_ui_assets(VISUAL_RUNTIME_DIR)
+    wnd_deployed = _deploy_wnd_workbench(VISUAL_RUNTIME_DIR)
+    # Remove any stray review flag
+    review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
+    review_flag.unlink(missing_ok=True)
+
+    print(f"[VISUAL-AUDIT] Generating populated AP session via real Release Bridge ...", flush=True)
+    session_info = _generate_populated_session(VISUAL_SESSION_DIR)
+
+    str_path = VISUAL_RUNTIME_DIR / "Data" / "Generals.str"
+    if not str_path.is_file():
+        raise FileNotFoundError(f"Expected Generals.str missing at {str_path}")
+
+    receipt = {
+        "runtimeDir": str(VISUAL_RUNTIME_DIR),
+        "exeSha256": _sha256_file(VISUAL_RUNTIME_DIR / "generalszh.exe"),
+        "stageInfo": stage_info,
+        "uiAssetsCopied": ui_copied,
+        "wndDeployed": wnd_deployed,
+        "generalsStrBytes": str_path.stat().st_size,
+        "session": session_info,
+    }
+    (VISUAL_ROOT / "stage-receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    print(
+        f"[VISUAL-AUDIT] STAGED OK | exeSha256={receipt['exeSha256'][:12]} | "
+        f"uiAssets={len(ui_copied)} | wndDeployed={len(wnd_deployed)} | "
+        f"Generals.str={receipt['generalsStrBytes']}B | sessionFiles={session_info['files']}",
+        flush=True,
+    )
+    return 0
+
+
+def _seed_user_data_dir(user_data_dir: Path) -> None:
+    if user_data_dir.exists():
+        shutil.rmtree(user_data_dir)
+    ap_dir = user_data_dir / "Archipelago"
+    save_dir = user_data_dir / "Save"
+    ap_dir.mkdir(parents=True, exist_ok=True)
+    save_dir.mkdir(parents=True, exist_ok=True)
+    for src in VISUAL_SESSION_DIR.iterdir():
+        if src.is_file():
+            dst = ap_dir / src.name
+            shutil.copy2(src, dst)
+            if src.name == "Bridge-Status.json":
+                try:
+                    status_doc = json.loads(dst.read_text(encoding="utf-8"))
+                    status_doc["updatedAtUnixSeconds"] = int(time.time())
+                    dst.write_text(json.dumps(status_doc, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+
+
+def _image_stats(png_path: Path) -> dict[str, Any]:
+    with Image.open(png_path) as im:
+        rgb = im.convert("RGB")
+        w, h = rgb.size
+        sample = rgb.resize((64, 36))
+        pixels = list(sample.getdata())
+        uniq = len(set(pixels))
+        avg_lum = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pixels) / max(1, len(pixels))
+    return {
+        "width": w,
+        "height": h,
+        "uniqueSampleColors": uniq,
+        "meanLuminance": round(avg_lum, 2),
+        "nonBlank": uniq >= 4 and avg_lum > 4.0,
+        "bytes": png_path.stat().st_size,
+        "sha256": _sha256_file(png_path),
+    }
+
+
+def _convert_to_png(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(src) as im:
+        im.convert("RGB").save(dst, format="PNG")
+
+
+def cmd_capture_shell(args: argparse.Namespace) -> int:
+    exe = VISUAL_RUNTIME_DIR / "generalszh.exe"
+    if not exe.is_file():
+        raise FileNotFoundError(f"Staged exe missing at {exe}; run 'stage' first")
+
+    resolutions = SHELL_RESOLUTIONS
+    targets = SHELL_TARGETS
+    if args.targets:
+        targets = tuple(t.strip() for t in args.targets.split(",") if t.strip())
+    if args.resolutions:
+        resolutions = tuple(
+            (int(p.split("x")[0]), int(p.split("x")[1]))
+            for p in args.resolutions.split(",")
+            if p.strip()
+        )
+
+    review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
+    review_flag.parent.mkdir(parents=True, exist_ok=True)
+
+    results: list[dict[str, Any]] = []
+    for w, h in resolutions:
+        for target in targets:
+            run_dir = VISUAL_RUNS_DIR / f"shell_{w}x{h}_{target}"
+            user_data_dir = run_dir / "UserData"
+            _seed_user_data_dir(user_data_dir)
+            stdout_path = run_dir / "stdout.log"
+            stderr_path = run_dir / "stderr.log"
+            out_png = VISUAL_SHOTS_DIR / f"{w}x{h}" / f"{target}.png"
+
+            review_flag.write_text(f"{target}\n", encoding="ascii")
+            cmd = [
+                str(exe),
+                "-win",
+                "-noaudio",
+                "-quickstart",
+                "-noshellmap",
+                "-xres",
+                str(w),
+                "-yres",
+                str(h),
+                "-userDataDir",
+                str(user_data_dir),
+            ]
+            print(f"[VISUAL-AUDIT] Capturing {w}x{h} {target} ...", flush=True)
+            t0 = time.monotonic()
+            shot_file: Path | None = None
+            proc: subprocess.Popen | None = None
+            try:
+                with stdout_path.open("wb") as out_f, stderr_path.open("wb") as err_f:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=str(VISUAL_RUNTIME_DIR),
+                        stdin=subprocess.DEVNULL,
+                        stdout=out_f,
+                        stderr=err_f,
+                    )
+                    deadline = t0 + float(args.timeout)
+                    while time.monotonic() < deadline:
+                        cands = sorted(
+                            list(user_data_dir.glob("sshot*.bmp"))
+                            + list(user_data_dir.glob("sshot*.tga"))
+                        )
+                        if cands:
+                            cand = cands[-1]
+                            s1 = cand.stat().st_size
+                            if s1 > 1000:
+                                time.sleep(0.5)
+                                s2 = cand.stat().st_size
+                                if s2 == s1:
+                                    shot_file = cand
+                                    break
+                        if proc.poll() is not None:
+                            break
+                        time.sleep(0.25)
+            finally:
+                _kill_proc_tree(proc)
+                review_flag.unlink(missing_ok=True)
+
+            elapsed = round(time.monotonic() - t0, 2)
+            if shot_file is None:
+                print(f"  -> FAIL (no screenshot in {elapsed}s)", flush=True)
+                results.append(
+                    {
+                        "resolution": f"{w}x{h}",
+                        "target": target,
+                        "passed": False,
+                        "elapsedSeconds": elapsed,
+                        "error": "No sshot*.bmp/tga written before timeout/exit",
+                        "exitCode": proc.returncode if proc else None,
+                    }
+                )
+                continue
+
+            _convert_to_png(shot_file, out_png)
+            stats = _image_stats(out_png)
+            ok = stats["nonBlank"] and stats["width"] == w and stats["height"] == h
+            print(
+                f"  -> {'PASS' if ok else 'FAIL'} | {stats['width']}x{stats['height']} | "
+                f"colors={stats['uniqueSampleColors']} | lum={stats['meanLuminance']} | {elapsed}s | {out_png}",
+                flush=True,
+            )
+            results.append(
+                {
+                    "resolution": f"{w}x{h}",
+                    "target": target,
+                    "passed": ok,
+                    "elapsedSeconds": elapsed,
+                    "rawScreenshot": str(shot_file),
+                    "pngPath": str(out_png),
+                    **stats,
+                }
+            )
+
+    leftover = _count_running_generals()
+    manifest = {
+        "capturedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "total": len(results),
+        "passed": sum(1 for r in results if r.get("passed")),
+        "leftoverProcesses": leftover,
+        "screenshots": results,
+    }
+    VISUAL_SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+    manifest_path = VISUAL_SHOTS_DIR / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(
+        f"[VISUAL-AUDIT] SHELL DONE | {manifest['passed']}/{manifest['total']} passed | "
+        f"leftoverProcs={len(leftover)} | manifest={manifest_path}",
+        flush=True,
+    )
+    return 0 if (manifest["passed"] == manifest["total"] and not leftover) else 1
+
+
+# --- Win32 helpers for capture-ingame (zero external deps beyond ctypes + PIL) ---
+user32 = ctypes.windll.user32
+try:
+    user32.SetProcessDPIAware()
+except Exception:
+    pass
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
+
+
+def _find_window_for_pid(pid: int) -> int | None:
+    hwnds: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd: int, _lp: int) -> bool:
+        win_pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+        if win_pid.value == pid and user32.IsWindowVisible(hwnd):
+            rect = _RECT()
+            if user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                if (rect.right - rect.left) >= 320 and (rect.bottom - rect.top) >= 200:
+                    hwnds.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return hwnds[0] if hwnds else None
+
+
+def _client_screen_rect(hwnd: int) -> tuple[int, int, int, int]:
+    rect = _RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rect))
+    tl = _POINT(rect.left, rect.top)
+    br = _POINT(rect.right, rect.bottom)
+    user32.ClientToScreen(hwnd, ctypes.byref(tl))
+    user32.ClientToScreen(hwnd, ctypes.byref(br))
+    return tl.x, tl.y, br.x, br.y
+
+
+def _focus_window(hwnd: int) -> None:
+    user32.ShowWindow(hwnd, 5)  # SW_SHOW
+    user32.SetForegroundWindow(hwnd)
+    time.sleep(0.25)
+
+
+def _click_client_xy(hwnd: int, cx: int, cy: int) -> None:
+    _focus_window(hwnd)
+    l, t, _, _ = _client_screen_rect(hwnd)
+    user32.SetCursorPos(l + cx, t + cy)
+    time.sleep(0.08)
+    user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+    time.sleep(0.06)
+    user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+    time.sleep(0.25)
+
+
+def _send_vk(hwnd: int, vk: int) -> None:
+    _focus_window(hwnd)
+    scan = user32.MapVirtualKeyW(vk, 0)
+    user32.keybd_event(vk, scan, 0, 0)
+    time.sleep(0.08)
+    user32.keybd_event(vk, scan, 2, 0)  # KEYEVENTF_KEYUP
+    time.sleep(0.25)
+
+
+def _grab_client_png(hwnd: int, out_png: Path, pid: int | None = None) -> dict[str, Any]:
+    from PIL import ImageGrab
+
+    if pid is not None and (not hwnd or not user32.IsWindow(hwnd)):
+        found = _find_window_for_pid(pid)
+        if found:
+            hwnd = found
+    _focus_window(hwnd)
+    l, t, r, b = _client_screen_rect(hwnd)
+    if r - l < 100 or b - t < 100:
+        if pid is not None:
+            found = _find_window_for_pid(pid)
+            if found:
+                hwnd = found
+                l, t, r, b = _client_screen_rect(hwnd)
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    im = ImageGrab.grab(bbox=(l, t, r, b))
+    im.save(out_png, format="PNG")
+    return _image_stats(out_png)
+
+
+def cmd_capture_ingame(args: argparse.Namespace) -> int:
+    exe = VISUAL_RUNTIME_DIR / "generalszh.exe"
+    if not exe.is_file():
+        raise FileNotFoundError(f"Staged exe missing at {exe}; run 'stage' first")
+
+    w, h = 1280, 720
+    run_dir = VISUAL_RUNS_DIR / "ingame_1280x720"
+    user_data_dir = run_dir / "UserData"
+    _seed_user_data_dir(user_data_dir)
+    review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
+    review_flag.parent.mkdir(parents=True, exist_ok=True)
+    review_flag.write_text("mission-intel\n", encoding="ascii")
+
+    shots_dir = VISUAL_SHOTS_DIR / "1280x720"
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    hud_png = shots_dir / "ingame_hud_controlbar.png"
+    f9_png = shots_dir / "ingame_f9_overlay.png"
+    diag_launch_png = run_dir / "step1_mission_intel.png"
+    diag_challenge_png = run_dir / "step2_after_launch_click.png"
+
+    cmd = [
+        str(exe),
+        "-win",
+        "-noaudio",
+        "-quickstart",
+        "-noshellmap",
+        "-xres",
+        str(w),
+        "-yres",
+        str(h),
+        "-userDataDir",
+        str(user_data_dir),
+    ]
+    print(f"[VISUAL-AUDIT] Launching 1280x720 in-game capture (launch=({args.launch_x},{args.launch_y}), play=({args.play_x},{args.play_y})) ...", flush=True)
+    proc: subprocess.Popen | None = None
+    try:
+        with (run_dir / "stdout.log").open("wb") as out_f, (run_dir / "stderr.log").open("wb") as err_f:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(VISUAL_RUNTIME_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=err_f,
+            )
+            # Wait for mission-intel screenshot to confirm Logic Map shell finished loading
+            deadline = time.monotonic() + 25.0
+            hwnd: int | None = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"generalszh.exe exited early with code {proc.returncode}")
+                if hwnd is None:
+                    hwnd = _find_window_for_pid(proc.pid)
+                cands = list(user_data_dir.glob("sshot*.bmp")) + list(user_data_dir.glob("sshot*.tga"))
+                if hwnd and cands:
+                    break
+                time.sleep(0.25)
+            if not hwnd:
+                raise RuntimeError("Could not locate visible generalszh.exe window")
+            review_flag.unlink(missing_ok=True)
+            time.sleep(1.0)
+            _grab_client_png(hwnd, diag_launch_png, pid=proc.pid)
+
+            # Click Tank map card if provided, then Launch button on Logic Map shell
+            if args.map_x >= 0 and args.map_y >= 0:
+                _click_client_xy(hwnd, args.map_x, args.map_y)
+                time.sleep(0.4)
+            _focus_window(hwnd)
+            _click_client_xy(hwnd, args.launch_x, args.launch_y)
+            time.sleep(0.6)
+            _grab_client_png(hwnd, diag_challenge_png, pid=proc.pid)
+            # If still on the Logic Map shell (same frame size/mean? check via quick pixel diff), click once more
+            try:
+                with Image.open(diag_launch_png) as a, Image.open(diag_challenge_png) as b:
+                    da = list(a.resize((32, 18)).convert("RGB").getdata())
+                    db = list(b.resize((32, 18)).convert("RGB").getdata())
+                    diff = sum(abs(x[0]-y[0])+abs(x[1]-y[1])+abs(x[2]-y[2]) for x, y in zip(da, db)) / (3 * len(da))
+                if diff < 8.0:
+                    _click_client_xy(hwnd, args.launch_x, args.launch_y)
+            except Exception:
+                pass
+            time.sleep(2.0)
+
+            # Click Play/Start on ChallengeMenu.wnd if coordinates given, then wait for battlefield load + flyover
+            if args.play_x >= 0 and args.play_y >= 0:
+                _click_client_xy(hwnd, args.play_x, args.play_y)
+                time.sleep(float(args.load_wait))
+            else:
+                remaining_wait = max(0.0, float(args.load_wait) - 2.5)
+                if remaining_wait > 0.0:
+                    time.sleep(remaining_wait)
+
+            # Select local Worker/Dozer via the ControlBar Idle Worker wrench button (or 'H' for Command Center)
+            if args.select_key == "cc":
+                _send_vk(hwnd, 0x48)  # H (Command Center)
+                time.sleep(0.8)
+            else:
+                _click_client_xy(hwnd, 320, 635)  # Idle Worker wrench button
+                time.sleep(0.6)
+            hud_stats = _grab_client_png(hwnd, hud_png, pid=proc.pid)
+            print(f"  -> HUD captured: {hud_png} | {hud_stats}", flush=True)
+
+            # Toggle F9 APLogicMapOverlay
+            _send_vk(hwnd, 0x78)  # VK_F9
+            time.sleep(1.5)
+            f9_stats = _grab_client_png(hwnd, f9_png, pid=proc.pid)
+            print(f"  -> F9 overlay captured: {f9_png} | {f9_stats}", flush=True)
+
+            out = {
+                "hud": {"pngPath": str(hud_png), **hud_stats},
+                "f9Overlay": {"pngPath": str(f9_png), **f9_stats},
+                "diagLaunch": str(diag_launch_png),
+                "diagChallenge": str(diag_challenge_png),
+            }
+            (run_dir / "ingame-receipt.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+            return 0 if (hud_stats["nonBlank"] and f9_stats["nonBlank"]) else 1
+    finally:
+        _kill_proc_tree(proc)
+        review_flag.unlink(missing_ok=True)
+        leftover = _count_running_generals()
+        if leftover:
+            print(f"[VISUAL-AUDIT] WARNING leftover processes: {leftover}", file=sys.stderr)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Phase 2 isolated visual audit runner")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("stage", help="Stage Fixture-OFF runtime + UI overlay + live Bridge session")
+    s.set_defaults(func=cmd_stage)
+
+    cs = sub.add_parser("capture-shell", help="Capture all 5 shell/menu targets at 800x600 and 1280x720")
+    cs.add_argument("--targets", default="")
+    cs.add_argument("--resolutions", default="")
+    cs.add_argument("--timeout", type=float, default=25.0)
+    cs.set_defaults(func=cmd_capture_shell)
+
+    ci = sub.add_parser("capture-ingame", help="Capture in-game HUD/ControlBar + F9 overlay at 1280x720")
+    ci.add_argument("--map-x", type=int, default=-1)
+    ci.add_argument("--map-y", type=int, default=-1)
+    ci.add_argument("--launch-x", type=int, required=True)
+    ci.add_argument("--launch-y", type=int, required=True)
+    ci.add_argument("--play-x", type=int, default=-1)
+    ci.add_argument("--play-y", type=int, default=-1)
+    ci.add_argument("--load-wait", type=float, default=16.0)
+    ci.add_argument("--select-key", choices=("dozer", "cc"), default="dozer")
+    ci.set_defaults(func=cmd_capture_ingame)
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

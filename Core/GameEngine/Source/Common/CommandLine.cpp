@@ -35,6 +35,10 @@
 #include "GameClient/TerrainVisual.h" // for TERRAIN_LOD_MIN definition
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
+#if defined(RTS_ZEROHOUR) && defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+#include "GameLogic/APTestFixture.h"
+#endif
+#include "WWLib/trim.h"
 
 
 
@@ -42,6 +46,10 @@
 Bool TheDebugIgnoreSyncErrors = FALSE;
 Bool TheDebugIgnoreReplaySyncErrors = FALSE;
 extern Int DX8Wrapper_PreserveFPU;
+#if defined(RTS_ZEROHOUR)
+Bool g_archipelagoSmokeChallengeLaunch = FALSE;
+Int g_archipelagoSmokeChallengePlayerGeneral = 2;
+#endif
 
 #ifdef DEBUG_CRC
 Int TheCRCFirstFrameToLog = -1;
@@ -414,6 +422,15 @@ Int parseHeadless(char *args[], int num)
 	TheWritableGlobalData->m_headless = TRUE;
 	TheWritableGlobalData->m_playIntro = FALSE;
 	TheWritableGlobalData->m_playSizzle = FALSE;
+	TheWritableGlobalData->m_shellMapOn = FALSE;
+	TheWritableGlobalData->m_audioOn = false;
+	TheWritableGlobalData->m_speechOn = false;
+	TheWritableGlobalData->m_soundsOn = false;
+	TheWritableGlobalData->m_sounds3DOn = false;
+	TheWritableGlobalData->m_musicOn = false;
+	TheWritableGlobalData->m_videoOn = false;
+	TheWritableGlobalData->m_useFpsLimit = false;
+	TheWritableGlobalData->m_framesPerSecondLimit = 30000;
 
 	// TheSuperHackers @fix bobtista 03/02/2026 Set DX8Wrapper_IsWindowed to false in headless
 	// mode so that ignoringAsserts() works correctly throughout the entire process lifetime,
@@ -421,8 +438,38 @@ Int parseHeadless(char *args[], int num)
 	extern bool DX8Wrapper_IsWindowed;
 	DX8Wrapper_IsWindowed = false;
 
+	// Never collide with desktop Zero Hour or parallel headless workers.
+	if (!rts::ClientInstance::isInitialized())
+	{
+		rts::ClientInstance::setMultiInstance(TRUE);
+		rts::ClientInstance::skipPrimaryInstance();
+	}
+
 	return 1;
 }
+
+#if defined(RTS_ZEROHOUR) && defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+Int parseAPTestFixture(char *args[], int num)
+{
+	if (num > 1)
+	{
+		APTestFixture::configureFromCommandLine(args[1]);
+		return 2;
+	}
+	APTestFixture::configureFromCommandLine("");
+	return 1;
+}
+
+Int parseAPTestOutputDir(char *args[], int num)
+{
+	if (num > 1)
+	{
+		APTestFixture::configureOutputDirFromCommandLine(args[1]);
+		return 2;
+	}
+	return 1;
+}
+#endif
 
 Int parseReplay(char *args[], int num)
 {
@@ -691,7 +738,9 @@ Int parseDisplayDebug(char *args[], int)
 
 	return 1;
 }
+#endif
 
+#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 Int parseFile(char *args[], int num)
 {
 	if (num > 1)
@@ -701,6 +750,22 @@ Int parseFile(char *args[], int num)
 	}
 	return 2;
 }
+
+#if defined(RTS_ZEROHOUR)
+Int parseArchipelagoSmokeChallenge(char *args[], int num)
+{
+	g_archipelagoSmokeChallengeLaunch = TRUE;
+	if (num > 1)
+	{
+		g_archipelagoSmokeChallengePlayerGeneral = atoi(args[1]);
+		return 2;
+	}
+	return 1;
+}
+#endif
+#endif
+
+#if defined(RTS_DEBUG)
 
 
 Int parsePreloadEverything( char *args[], int num )
@@ -1131,6 +1196,19 @@ Int parseMod(char *args[], Int num)
 	return 1;
 }
 
+Int parseUserDataDir(char *args[], int num)
+{
+	if ( num > 1 )
+	{
+#if defined(RTS_ZEROHOUR) && defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+		APTestFixture::notifyExplicitUserDataDir( args[1] );
+#endif
+		TheWritableGlobalData->setPath_UserData( AsciiString( args[1] ) );
+		return 2;
+	}
+	return 1;
+}
+
 #ifdef DEBUG_LOGGING
 Int parseSetDebugLevel(char *args[], int num)
 {
@@ -1177,6 +1255,12 @@ static CommandLineParam paramsForStartup[] =
 	// TheSuperHackers @feature helmutbuhler 11/04/2025
 	// This runs the game without a window, graphics, input and audio. You can combine this with -replay
 	{ "-headless", parseHeadless },
+	{ "-userDataDir", parseUserDataDir },
+
+#if defined(RTS_ZEROHOUR) && defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	{ "-apTestFixture", parseAPTestFixture },
+	{ "-apTestOutputDir", parseAPTestOutputDir },
+#endif
 
 	// TheSuperHackers @feature helmutbuhler 13/04/2025
 	// Play back a replay. Pass the filename including .rep afterwards.
@@ -1213,6 +1297,8 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-noshaders", parseNoShaders },
 	{ "-quickstart", parseQuickStart },
 	{ "-useWaveEditor", parseUseWaveEditor },
+	{ "-noFPSLimit", parseNoFPSLimit },
+	{ "-headless", parseHeadless },
 
 	// TheSuperHackers @feature bobtista 22/07/2026 Load a save game file from the command line.
 	{ "-loadsave", parseLoadSave },
@@ -1316,7 +1402,6 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-jabber", parseJabber },
 	{ "-munkee", parseMunkee },
 	{ "-displayDebug", parseDisplayDebug },
-	{ "-file", parseFile },
 
 //	{ "-preload", parsePreload },
 
@@ -1367,6 +1452,10 @@ static CommandLineParam paramsForEngineInit[] =
 
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 	{ "-preload", parsePreload },
+	{ "-file", parseFile },
+#if defined(RTS_ZEROHOUR)
+	{ "-apSmokeChallenge", parseArchipelagoSmokeChallenge },
+#endif
 #endif
 
 

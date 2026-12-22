@@ -1,0 +1,155 @@
+// Actual selector/query statements with inert recording services; no GUI or IO.
+#include "GameLogic/APMapNames.h"
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+#include <vector>
+using Bool = bool;
+using Int = int;
+const bool TRUE = true, FALSE = false;
+struct AsciiString {
+    std::string value;
+    AsciiString(const char* s = "") : value(s) {}
+    static const AsciiString TheEmptyString;
+    const char* str() const { return value.c_str(); }
+    bool isEmpty() const { return value.empty(); }
+    void concat(const char* s) { value += s; }
+    void concat(const AsciiString& s) { value += s.value; }
+    bool operator==(const AsciiString& other) const { return value == other.value; }
+    bool operator!=(const AsciiString& other) const { return value != other.value; }
+    int compareNoCase(const AsciiString& other) const {
+        std::string a = value, b = other.value;
+        for (char& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return a.compare(b);
+    }
+};
+const AsciiString AsciiString::TheEmptyString;
+struct ArchipelagoSlotCluster { AsciiString clusterKey; };
+struct ArchipelagoSlotMap {
+    AsciiString mapKey, mapLeafName, missionRuntimeKey;
+    std::vector<ArchipelagoSlotCluster> clusters;
+};
+struct ArchipelagoSlotData {
+    bool loaded = true;
+    AsciiString seed = "seed-a", slot = "Tester", hash = "source-a";
+    std::vector<ArchipelagoSlotMap> maps;
+    bool isLoaded() const { return loaded; }
+    const AsciiString& getSeedId() const { return seed; }
+    const AsciiString& getSlotName() const { return slot; }
+    const AsciiString& getSlotDataHash() const { return hash; }
+    const ArchipelagoSlotMap* findMapByKey(const AsciiString& key) const {
+        for (const auto& map : maps) if (map.mapKey == key) return &map;
+        return NULL;
+    }
+};
+struct ArchipelagoState {
+    bool m_slotDataReferencePresent = true, m_persistenceBlocked = false, m_persistenceDirty = false, m_slotDataLoadFailed = false;
+    AsciiString m_progressSeedId = "seed-a", m_progressSlotName = "Tester";
+    ArchipelagoSlotData m_slotData;
+    bool bossAllowed = false;
+    mutable int admissionCalls = 0;
+    std::set<std::string> completed;
+    const ArchipelagoSlotData* getMissionSelectionSlotData() const;
+    bool canEnterChallengeMap(const AsciiString& path) const {
+        ++admissionCalls;
+        return path != "GC_ChinaBoss" || bossAllowed;
+    }
+    bool isCheckComplete(const AsciiString& key) const { return completed.count(key.value) != 0; }
+};
+/* NATIVE_QUERY */
+ArchipelagoState* TheArchipelagoState = NULL;
+struct APClusterFixture {
+    AsciiString id, label, status;
+    std::vector<AsciiString> missingTypes;
+    bool selected = false;
+};
+struct APMissionFixture {
+    AsciiString id, label, status, minimapImage;
+    std::vector<AsciiString> holdMissing, winMissing;
+    bool selected = false, entryAllowed = false;
+    std::vector<APClusterFixture> clusters;
+};
+struct Selector { AsciiString currentId; };
+struct APFixtureData { std::vector<APMissionFixture> missions; Selector missionSelector; bool loaded = false; };
+struct APScreenState { int selectedMissionIndex = -1, selectedClusterIndex = -1; bool isPopulating = false, buttonPushed = false, isShuttingDown = false; };
+const int AP_SCREEN_MISSION_INTEL = 0;
+APScreenState s_screenStates[1];
+APFixtureData s_fixture, s_missionData;
+AsciiString s_missionSeed, s_missionSlot, s_missionSourceHash;
+int fixtureReads = 0;
+void loadFixtureData() { ++fixtureReads; }
+/* SELECTOR_FUNCTIONS */
+using WindowMsgData = std::uintptr_t;
+const int GCM_SELECTED = 1, MSG_IGNORED = 0, MSG_HANDLED = 1;
+struct GameWindow { int id = 1, selection = 0; int winGetWindowId() const { return id; } };
+struct Names { int nameToKey(const char*) const { return 1; } };
+Names names; Names* TheNameKeyGenerator = &names;
+void GadgetComboBoxGetSelectedPos(GameWindow* window, int* selected) { *selected = window->selection; }
+int populations = 0;
+void populateMissionIntelScreen() { ++populations; }
+int notify(int msg, WindowMsgData mData1) {
+    /* COMBO_NOTIFICATION */
+    return MSG_IGNORED;
+}
+int checks = 0;
+void check(bool ok, const char* text) { if (!ok) throw std::runtime_error(text); ++checks; }
+int main() {
+    try {
+        ArchipelagoState state;
+        state.m_slotData.maps = {{"boss", "GC_ChinaBoss", "mission.boss.victory", {{"boss-camp"}}},
+                                {"tank", "GC_TankGeneral", "mission.tank.victory", {{"camp-1"}, {"camp-2"}}}};
+        TheArchipelagoState = &state;
+        s_fixture.missions.push_back({}); s_fixture.missions[0].id = "fixture-only";
+        check(state.getMissionSelectionSlotData() == &state.m_slotData, "verified native query refused");
+        check(refreshMissionIntelData(), "first native projection not populated");
+        check(s_missionData.missions.size() == 2 && s_missionData.missions[0].id == "tank" && s_missionData.missions[1].id == "boss", "selected maps/order came from fixture or omitted maps");
+        check(s_missionData.missions[1].status == "locked" && !s_missionData.missions[1].entryAllowed, "Boss admission API ignored");
+        check(state.admissionCalls == 2 && fixtureReads == 0, "alternate file authority used");
+        check(s_missionData.missions[0].clusters[1].id == "camp-2" && s_missionData.missions[0].clusters[1].status == "unknown", "camps fabricated coverage");
+        check(!s_missionData.missions[0].holdMissing.empty() && !s_missionData.missions[0].winMissing.empty(), "Hold/Win defaulted ready");
+        check(s_missionData.missions[0].minimapImage == "Maps\\GC_TankGeneral\\GC_TankGeneral.map", "exact native map path lost");
+        check(!refreshMissionIntelData(), "unchanged source causes UI rebuild");
+        GameWindow combo; combo.selection = 1;
+        check(notify(GCM_SELECTED, reinterpret_cast<WindowMsgData>(&combo)) == MSG_HANDLED && s_screenStates[0].selectedMissionIndex == 1 && populations == 1, "existing combo did not select native mission");
+        state.bossAllowed = true;
+        check(refreshMissionIntelData() && s_missionData.missions[1].status == "available" && s_missionData.missions[1].entryAllowed, "new medal admission not refreshed");
+        check(s_screenStates[0].selectedMissionIndex == 1 && state.completed.empty(), "admission reset selection or granted victory");
+        check(!s_missionData.missions[1].holdMissing.empty() && !s_missionData.missions[1].winMissing.empty(), "Boss admission granted Hold/Win");
+        state.completed.insert("mission.boss.victory");
+        check(refreshMissionIntelData() && s_missionData.missions[1].status == "completed", "actual completion not displayed independently");
+        selectMissionIntelMission(0); s_screenStates[0].selectedClusterIndex = 1;
+        std::reverse(state.m_slotData.maps.begin(), state.m_slotData.maps.end());
+        std::reverse(state.m_slotData.maps[0].clusters.begin(), state.m_slotData.maps[0].clusters.end());
+        state.m_slotData.hash = "source-b";
+        check(refreshMissionIntelData() && selectedMissionFixture()->id == "tank" && selectedClusterFixture()->id == "camp-2", "source reorder lost stable selection");
+        state.m_slotData.seed = "seed-b"; state.m_progressSeedId = "seed-b";
+        check(refreshMissionIntelData() && s_screenStates[0].selectedMissionIndex == 0 && s_screenStates[0].selectedClusterIndex == 0, "new seed retained old selection identity");
+        for (int kind = 0; kind < 8; ++kind) {
+            state.m_slotDataReferencePresent = kind != 0;
+            state.m_persistenceBlocked = kind == 1;
+            state.m_persistenceDirty = kind == 2;
+            state.m_slotDataLoadFailed = kind == 3;
+            state.m_slotData.loaded = kind != 4;
+            state.m_progressSeedId = kind == 5 ? "" : (kind == 6 ? "wrong" : "seed-b");
+            state.m_progressSlotName = kind == 7 ? "wrong" : "Tester";
+            check(state.getMissionSelectionSlotData() == NULL, "unqualified profile query exposed maps");
+            refreshMissionIntelData();
+            check(s_missionData.missions.empty() && s_screenStates[0].selectedMissionIndex == -1 && fixtureReads == 0, "invalid profile kept stale or fixture missions");
+        }
+        state = ArchipelagoState();
+        state.m_slotData.maps = {{"tank", "GC_ChinaBoss", "mission.tank.victory", {}}};
+        refreshMissionIntelData(); check(s_missionData.missions.empty(), "mismatched map identity appeared");
+        TheArchipelagoState = NULL;
+        refreshMissionIntelData(); check(s_missionData.missions.empty() && fixtureReads == 0, "missing state fell back to fixture");
+        s_screenStates[0].isPopulating = true;
+        check(notify(GCM_SELECTED, reinterpret_cast<WindowMsgData>(&combo)) == MSG_HANDLED && populations == 1, "population notification looped");
+        s_screenStates[0].isPopulating = false;
+        combo.id = 2; check(notify(GCM_SELECTED, reinterpret_cast<WindowMsgData>(&combo)) == MSG_IGNORED, "foreign control changed selection");
+        check(notify(GCM_SELECTED, 0) == MSG_IGNORED, "null control accepted");
+        std::cout << "PASS " << checks << " native mission-selector assertions\n";
+    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

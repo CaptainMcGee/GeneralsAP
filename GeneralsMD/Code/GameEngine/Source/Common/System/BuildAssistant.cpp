@@ -34,6 +34,7 @@
 #include "Common/BuildAssistant.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/ThingTemplate.h"
 #include "Common/GameAudio.h"
 #include "Common/ThingFactory.h"
@@ -45,6 +46,8 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/APCampSetup.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/AIPathfind.h"
@@ -341,6 +344,14 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 	// A nullptr constructor Object means a script built building so let it slide.
 	if( (constructorObject != nullptr) && !isPossibleToMakeUnit(constructorObject, what) )
 		return nullptr;
+
+	// Archipelago anti-cheese: enforce active-camp base-defense exclusion at build execution too.
+	if( (constructorObject != nullptr) && TheAPCampSetup != nullptr )
+	{
+		const Player* effectivePlayer = owningPlayer ? owningPlayer : constructorObject->getControllingPlayer();
+		if( TheAPCampSetup->isBaseDefenseBlockedNearLivingCamp(pos, what, effectivePlayer) )
+			return nullptr;
+	}
 
 	// clear out any objects from the building area that are "auto-clearable" when building
 	clearRemovableForConstruction( what, pos, angle );
@@ -1024,6 +1035,17 @@ LegalBuildCode BuildAssistant::isLocationLegalToBuild( const Coord3D *worldPos,
 		}
 	}
 
+	// Archipelago anti-cheese: block base-defense placement near living Foundry AP camps.
+	// Checked strictly after SHROUD_REVEALED so shrouded camp locations never leak.
+	if (build != nullptr && TheAPCampSetup != nullptr)
+	{
+		const Player* effectivePlayer = player ? player : (builderObject ? builderObject->getControllingPlayer() : nullptr);
+		if (TheAPCampSetup->isBaseDefenseBlockedNearLivingCamp(worldPos, build, effectivePlayer))
+		{
+			return LBC_GENERIC_FAILURE;
+		}
+	}
+
 	// if clear path is requested check to see if the builder object can get there (unless it's a structure)
 #if RTS_GENERALS && RETAIL_COMPATIBLE_CRC
 	if( BitIsSet( options, CLEAR_PATH ) && builderObject )
@@ -1321,6 +1343,9 @@ Bool BuildAssistant::isPossibleToMakeUnit( Object *builder, const ThingTemplate 
 
 	// make sure that the player can actually make this unit by checking prereqs and such
 	Player *player = builder->getControllingPlayer();
+	if( TheArchipelagoState && (TheArchipelagoState->isIndividualUnitPurchaseBlocked( player, foundCommand->getThingTemplate() )
+		|| TheArchipelagoState->isTemplateBuildBlockedForPlayer( player, foundCommand->getThingTemplate() )) )
+		return FALSE;
 	if( player->canBuild( foundCommand->getThingTemplate() ) == FALSE )
 		return FALSE;
 
@@ -1402,7 +1427,7 @@ CanMakeType BuildAssistant::canMakeUnit( Object *builder, const ThingTemplate *w
 
 	// make sure we have enough money to build this
 	Money *money = player->getMoney();
-	if( whatToBuild->calcCostToBuild( player ) > money->countMoney() )
+	if( whatToBuild->calcPurchaseCostToBuild( player ) > money->countMoney() )
 		return CANMAKE_NO_MONEY;
 
 #if RTS_GENERALS && RETAIL_COMPATIBLE_CRC

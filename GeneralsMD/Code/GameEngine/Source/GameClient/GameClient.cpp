@@ -339,12 +339,15 @@ void GameClient::init()
 
 	}
 
-	// create the IME manager
-	TheIMEManager = CreateIMEManagerInterface();
-	if ( TheIMEManager )
+	// create the IME manager (skip in headless mode: no window handle or IME UI)
+	if (!TheGlobalData->m_headless)
 	{
-		TheIMEManager->init();
- 		TheIMEManager->setName("TheIMEManager");
+		TheIMEManager = CreateIMEManagerInterface();
+		if ( TheIMEManager )
+		{
+			TheIMEManager->init();
+	 		TheIMEManager->setName("TheIMEManager");
+		}
 	}
 
 	// create the shell
@@ -397,8 +400,8 @@ void GameClient::init()
 		TheMouse->setName("TheMouse");
 	}
 
-	// create the video player
-	TheVideoPlayer = createVideoPlayer();
+	// create the video player (use NullVideoPlayer in headless mode to avoid Bink/DirectSound init)
+	TheVideoPlayer = TheGlobalData->m_headless ? MSGNEW("GameClientSubsystem") NullVideoPlayer : createVideoPlayer();
 	if ( TheVideoPlayer )
 	{
 		TheVideoPlayer->init();

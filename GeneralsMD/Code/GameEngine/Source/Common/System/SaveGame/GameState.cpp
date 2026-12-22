@@ -53,11 +53,13 @@
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/GhostObject.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 
 
 // PUBLIC DATA ////////////////////////////////////////////////////////////////////////////////////
@@ -323,6 +325,8 @@ void GameState::init()
 	addSnapshotBlock( "CHUNK_ParticleSystem",					TheParticleSystemManager,	SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_TerrainVisual",					TheTerrainVisual,					SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_GhostObject",						TheGhostObjectManager,		SNAPSHOT_SAVELOAD );
+	if ( TheUnlockableCheckSpawner )
+		addSnapshotBlock( "CHUNK_UnlockableCheckSpawner",		TheUnlockableCheckSpawner,	SNAPSHOT_SAVELOAD );
 
 	// add all the snapshot objects to our list of data blocks for deep CRCs of logic
 	addSnapshotBlock( "CHUNK_TeamFactory",						TheTeamFactory,						SNAPSHOT_DEEPCRC_LOGICONLY );
@@ -552,11 +556,15 @@ SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 	{
 
 		DEBUG_CRASH(( "GameState::saveGame - Unable to find valid filename for save game" ));
+		if (TheArchipelagoState) TheArchipelagoState->recordTankOpening("failed");
 		return SaveResult( SC_NO_FILE_AVAILABLE );
 
 	}
 
 	// make absolutely sure the save directory exists
+	const Bool observeOpeningSave = saveType == SAVE_FILE_TYPE_NORMAL && which == SNAPSHOT_SAVELOAD;
+	if (observeOpeningSave && TheArchipelagoState)
+		TheArchipelagoState->recordTankOpening("before_save", NULL, 0, filename.str());
 	CreateDirectory( getSaveDirectory().str(), nullptr );
 
 	// construct path to file
@@ -571,6 +579,7 @@ SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 		xferSave.open( filepath );
 	} catch(...) {
 		DEBUG_LOG(( "Error opening file '%s'", filepath.str() ));
+		if (observeOpeningSave && TheArchipelagoState) TheArchipelagoState->recordTankOpening("failed");
 		return SaveResult( SC_UNABLE_TO_OPEN_FILE, filename );
 	}
 
@@ -600,6 +609,7 @@ SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 	{
 
 		// close the file and get out of here
+		if (observeOpeningSave && TheArchipelagoState) TheArchipelagoState->recordTankOpening("failed");
 		xferSave.close();
 		return SaveResult( SC_ERROR, filename );
 
@@ -607,6 +617,9 @@ SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 
 	// close the file
 	xferSave.close();
+
+	if (observeOpeningSave && TheArchipelagoState)
+		TheArchipelagoState->recordTankOpening("save_complete", NULL, 0, filename.str());
 
 	return SaveResult( SC_OK, filename );
 
@@ -642,14 +655,21 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 
 	// sanity check for file
 	if( doesSaveGameExist( gameInfo.filename ) == FALSE )
+	{
+		if (TheArchipelagoState) TheArchipelagoState->recordTankOpening("failed");
 		return SC_FILE_NOT_FOUND;
+	}
+
+	DEBUG_LOG(("GameState::loadGame() - loading '%s'", gameInfo.filename.str()));
+	if (TheArchipelagoState)
+		TheArchipelagoState->recordTankOpening("before_load", NULL, 0, gameInfo.filename.str());
 
 	// clear game data just like loading from the debug map load screen for mission saves
 	if( gameInfo.saveGameInfo.saveFileType == SAVE_FILE_TYPE_MISSION )
 	{
 
 		if (TheGameLogic->isInGame())
-			TheGameLogic->clearGameData( FALSE );
+			TheGameLogic->clearGameData( FALSE, FALSE );
 
 	}
 
@@ -684,6 +704,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	}
 	catch( ... )
 	{
+		DEBUG_LOG(("GameState::loadGame() - snapshot load failed for '%s'", filepath.str()));
 		error = TRUE;
 	}
 
@@ -696,19 +717,22 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	try
 	{
 		// do the post-process from a save game load
-		gameStatePostProcessLoad();
+		if ( !error )
+			gameStatePostProcessLoad();
 	}
 	catch (...)
 	{
+		DEBUG_LOG(("GameState::loadGame() - post-process load failed for '%s'", filepath.str()));
 		error = TRUE;
 	}
 
 	// check for error
 	if( error == TRUE )
 	{
+		if (TheArchipelagoState) TheArchipelagoState->recordTankOpening("failed");
 		// clear it out, again
 		if (TheGameLogic->isInGame())
-			TheGameLogic->clearGameData( FALSE );
+			TheGameLogic->clearGameData( FALSE, FALSE );
 		TheGameEngine->reset();
 
 		return SC_INVALID_DATA;	// you can't use a naked "throw" outside of a catch statement!
@@ -722,6 +746,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	//
 	if( getSaveGameInfo()->saveFileType == SAVE_FILE_TYPE_MISSION )
 	{
+		if (TheArchipelagoState) TheArchipelagoState->recordTankOpening("failed");
 
 		InitRandom(0);
 
@@ -737,7 +762,10 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 		gameInfo->missionMapName.clear();
 
 	}
+	else if (TheArchipelagoState)
+		TheArchipelagoState->recordTankOpening("load_complete", NULL, 0, gameInfo.filename.str());
 
+	DEBUG_LOG(("GameState::loadGame() - completed '%s'", filepath.str()));
 	return SC_OK;
 
 }
@@ -1528,6 +1556,8 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 				catch( ... )
 				{
 
+					DEBUG_LOG(( "GameState::xferSaveData - Failed loading block '%s' in '%s'",
+						blockInfo->blockName.str(), xfer->getIdentifier().str() ));
 					DEBUG_CRASH(( "Error loading block '%s' in file '%s'",
 												blockInfo->blockName.str(), xfer->getIdentifier().str() ));
 					throw;
@@ -1612,6 +1642,8 @@ void GameState::gameStatePostProcessLoad()
 
 	// evil... must ensure this is updated prior to the script engine running the first time.
 	ThePartitionManager->update();
+	if ( TheUnlockableCheckSpawner )
+		TheUnlockableCheckSpawner->finishSaveGameLoad();
 
 }
 

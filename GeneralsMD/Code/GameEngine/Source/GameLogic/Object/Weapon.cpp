@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GameLogic/APCombatBehavior.h"
 
 #define DEFINE_DEATH_NAMES
 #define DEFINE_WEAPONBONUSCONDITION_NAMES
@@ -68,6 +69,8 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/APCampSetup.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Weapon.h"
 
 #include "GameLogic/Module/AIUpdate.h"
@@ -337,7 +340,7 @@ WeaponTemplate::~WeaponTemplate()
 }
 
 // ------------------------------------------------------------------------------------------------
-void WeaponTemplate::reset()
+void WeaponTemplate::reset( void )
 {
 	m_historicDamage.clear();
 }
@@ -976,7 +979,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 
 	Coord3D projectileDestination = *victimPos; //Need to copy this, as we have a pointer to their actual position
 	Real scatterRadius = 0.0f;
-	if( m_scatterRadius > 0.0f || (m_infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY )) )
+	Real infantryInaccuracyDist = m_infantryInaccuracyDist;
+	if (TheAPCombatBehavior->shouldUseGuidedTomahawkForObject(sourceObj)
+		&& m_name.compareNoCase("TomahawkMissileWeapon") == 0)
+		infantryInaccuracyDist = 0.0f;
+	if( m_scatterRadius > 0.0f || (infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY )) )
 	{
 		// This weapon scatters, so clear the victimObj, as we are no longer shooting it directly,
 		// and find a random point within the radius to shoot at as victimPos
@@ -990,11 +997,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			{
 				victimObj->getGeometryInfo().getCenterPosition(*victimObj->getPosition(), projectileDestination);
 			}
-			if( m_infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
+			if( infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
 			{
 				//If we are firing a weapon that is considered inaccurate against infantry, then add it to
 				//the scatter radius!
-				scatterRadius += m_infantryInaccuracyDist;
+				scatterRadius += infantryInaccuracyDist;
 			}
 			targetLayer = victimObj->getLayer();
 		}
@@ -1401,13 +1408,16 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 			if( affects & WEAPON_KILLS_SELF )
 			{
 				DamageInfo damageInfo;
-				damageInfo.in.m_damageType = damageType;
-				damageInfo.in.m_deathType = deathType;
-				damageInfo.in.m_sourceID = sourceID;
-				damageInfo.in.m_sourcePlayerMask = 0;
-				damageInfo.in.m_damageStatusType = damageStatusType;
-				damageInfo.in.m_amount = HUGE_DAMAGE_AMOUNT;
-				source->attemptDamage( &damageInfo );
+			damageInfo.in.m_damageType = damageType;
+			damageInfo.in.m_deathType = deathType;
+			damageInfo.in.m_sourceID = sourceID;
+			damageInfo.in.m_sourceTemplate = source ? source->getTemplate() : nullptr;
+			damageInfo.in.m_sourceWeaponName = getName();
+			damageInfo.in.m_sourceSpecialPowerName = source ? source->getArchipelagoSpecialPowerContext() : AsciiString::TheEmptyString;
+			damageInfo.in.m_sourcePlayerMask = 0;
+			damageInfo.in.m_damageStatusType = damageStatusType;
+			damageInfo.in.m_amount = HUGE_DAMAGE_AMOUNT;
+			source->attemptDamage( &damageInfo );
 				return;
 			}
 		}
@@ -1535,12 +1545,37 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 				damageInfo.in.m_shockWaveTaperOff = m_shockWaveTaperOff;
 			}
 
-      if (source && source->getControllingPlayer()) {
+			if (source && source->getControllingPlayer()) {
 				damageInfo.in.m_sourcePlayerMask = source->getControllingPlayer()->getPlayerMask();
 			}
+			damageInfo.in.m_sourceTemplate = source ? source->getTemplate() : nullptr;
+			damageInfo.in.m_sourceWeaponName = getName();
+			damageInfo.in.m_sourceSpecialPowerName = source ? source->getArchipelagoSpecialPowerContext() : AsciiString::TheEmptyString;
 			// note, don't bother with damage multipliers here...
 			// that's handled internally by the attemptDamage() method.
 			damageInfo.in.m_amount = (curVictimDistSqr <= primaryRadiusSqr) ? primaryDamage : secondaryDamage;
+
+			// UnlockableCheckSpawner: scale damage output for spawned demo units (e.g. reduce their threat)
+			if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isEnabled() && source)
+			{
+				Object* effectiveSource = source;
+				if (source->isKindOf(KINDOF_PROJECTILE))
+				{
+					for (BehaviorModule** u = source->getBehaviorModules(); *u; ++u)
+					{
+						ProjectileUpdateInterface* pui = (*u)->getProjectileUpdateInterface();
+						if (pui != nullptr)
+						{
+							Object* launcher = TheGameLogic->findObjectByID(pui->projectileGetLauncherID());
+							if (launcher != nullptr)
+								effectiveSource = launcher;
+							break;
+						}
+					}
+				}
+				damageInfo.in.m_amount *= TheUnlockableCheckSpawner->getDamageOutputScalar(effectiveSource);
+				damageInfo.in.m_sourceIsCampUnit = TheAPCampSetup && (TheAPCampSetup->owns(effectiveSource) || TheAPCampSetup->owns(source));
+			}
 
 			if( killSelf )
 			{
@@ -1728,7 +1763,7 @@ void WeaponStore::deleteAllDelayedDamage()
 }
 
 // ------------------------------------------------------------------------------------------------
-void WeaponStore::resetWeaponTemplates()
+void WeaponStore::resetWeaponTemplates( void )
 {
 
 	for (size_t i = 0; i < m_weaponTemplateVector.size(); i++)
@@ -1748,9 +1783,9 @@ void WeaponStore::reset()
 		WeaponTemplate *wt = m_weaponTemplateVector[i];
 		if (wt->isOverride())
 		{
-			WeaponTemplate *overrideData = wt;
+			WeaponTemplate *templateOverride = wt;
 			wt = wt->friend_clearNextTemplate();
-			deleteInstance(overrideData);
+			deleteInstance(templateOverride);
 		}
 	}
 
@@ -2453,7 +2488,10 @@ Real Weapon::getAttackRange(const Object *source) const
 {
 	WeaponBonus bonus;
 	computeBonus(source, 0, bonus);
-	return m_template->getAttackRange(bonus);
+	Real range = m_template->getAttackRange(bonus);
+	if (source)
+		range *= source->getWeaponRangeMultiplier();
+	return range;
 
 	//Contained objects have longer ranges.
 	//const Object *container = source->getContainedBy();
@@ -3562,7 +3600,7 @@ void Weapon::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Load post process */
 // ------------------------------------------------------------------------------------------------
-void Weapon::loadPostProcess()
+void Weapon::loadPostProcess( void )
 {
 	if( m_projectileStreamID != INVALID_ID )
 	{
@@ -3622,4 +3660,3 @@ void WeaponBonusSet::appendBonuses(WeaponBonusConditionFlags flags, WeaponBonus&
 		this->m_bonus[i].appendBonuses(bonus);
 	}
 }
-

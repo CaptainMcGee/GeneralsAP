@@ -57,6 +57,10 @@
 #if RTS_GENERALS && RETAIL_COMPATIBLE_CRC
 #include "Common/TunnelTracker.h"
 #endif
+#include "GameLogic/ArchipelagoState.h"
+#include "GameLogic/APMapNames.h"
+#include "GameLogic/UnlockRegistry.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "Common/WellKnownKeys.h"
 #include "Common/Xfer.h"
 #include "Common/XferCRC.h"
@@ -113,6 +117,7 @@
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 
+#include <cstring>
 #include "Lib/Profile.h"
 
 struct QuitGameException {};
@@ -195,7 +200,7 @@ static Waypoint * findNamedWaypoint(AsciiString name)
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void setFPMode()
+void setFPMode( void )
 {
   // Set floating point round mode to CHOP, which only comes
   // into play when precision is exceeded.  This is necessary
@@ -220,7 +225,7 @@ void setFPMode()
 // ------------------------------------------------------------------------------------------------
 /** GameLogic class constructor */
 // ------------------------------------------------------------------------------------------------
-GameLogic::GameLogic()
+GameLogic::GameLogic( void )
 {
 	m_background = nullptr;
 	m_CRC = 0;
@@ -365,7 +370,7 @@ GameLogic::~GameLogic()
 // ------------------------------------------------------------------------------------------------
 /** (re)initialize the instance. */
 // ------------------------------------------------------------------------------------------------
-void GameLogic::init()
+void GameLogic::init( void )
 {
 
 	setFPMode();
@@ -393,6 +398,21 @@ void GameLogic::init()
 	TheScriptEngine->init();
 	TheScriptEngine->setName("TheScriptEngine");
 
+	// initialize Archipelago systems
+	TheUnlockRegistry = UnlockRegistry::getInstance();
+	if (TheUnlockRegistry)
+		TheUnlockRegistry->init();
+
+	TheArchipelagoState = ArchipelagoState::getInstance();
+	if (TheArchipelagoState)
+		TheArchipelagoState->init();
+
+	// Unlockable check demo: create spawner and load config
+	if (!TheUnlockableCheckSpawner) {
+		TheUnlockableCheckSpawner = NEW UnlockableCheckSpawner();
+		TheUnlockableCheckSpawner->init();
+	}
+
 	// create a team for the player
 	//DEBUG_ASSERTCRASH(ThePlayerList, ("null ThePlayerList"));
 	//ThePlayerList->setLocalPlayer(0);
@@ -403,7 +423,7 @@ void GameLogic::init()
 //-------------------------------------------------------------------------------------------------
 /** Reset the game logic systems */
 //-------------------------------------------------------------------------------------------------
-void GameLogic::reset()
+void GameLogic::reset( void )
 {
 	m_thingTemplateBuildableOverrides.clear();
 	m_controlBarOverrides.clear();
@@ -418,6 +438,11 @@ void GameLogic::reset()
 	pauseGameInput(FALSE);
 
 	setFPMode();
+
+	// Clear spawner object tracking before destroying all objects so m_spawnedUnits
+	// never retains dangling pointers across mission resets/loads.
+	if (TheUnlockableCheckSpawner)
+		TheUnlockableCheckSpawner->clearTrackingWithoutDestroy();
 
 	// destroy all objects
 	destroyAllObjectsImmediate();
@@ -1093,7 +1118,7 @@ void GameLogic::updateLoadProgress( Int progress )
 // ------------------------------------------------------------------------------------------------
 /** Delete the load screen */
 // ------------------------------------------------------------------------------------------------
-void GameLogic::deleteLoadScreen()
+void GameLogic::deleteLoadScreen( void )
 {
 
 	delete m_loadScreen;
@@ -1144,6 +1169,44 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 {
+	// Central admission covers menu, direct-map and saved-game startup, before
+	// loading terrain/objects. Saves use their pristine name, not a Save/*.map alias.
+	const AsciiString admissionMap = loadingSaveGame && TheGameState
+		? TheGameState->getPristineMapName() : TheGlobalData->m_mapName;
+	Bool entryGeneralAllowed=TRUE;
+	if(m_gameMode==GAME_SINGLE_PLAYER&&TheArchipelagoState&&TheArchipelagoState->hasMissionEntryPolicy()) {
+		const std::string leaf=APMapNames::leafFromPath(admissionMap.str());
+		Bool challengeMap=FALSE;
+		for(const char* key:{"air_force","laser","superweapon","tank","nuke","stealth","toxin","boss"})challengeMap|=APMapNames::matches(key,leaf.c_str());
+		if(challengeMap) {
+			// TheGameInfo is assigned later in this function. A fresh Challenge
+			// selection lives in TheChallengeGameInfo; a load uses saved campaign
+			// metadata, before CampaignManager's post-load UI restoration.
+			const Int slotIndex=TheChallengeGameInfo?TheChallengeGameInfo->getLocalSlotNum():-1;
+			const GameSlot* slot=slotIndex>=0?TheChallengeGameInfo->getConstSlot(slotIndex):NULL;
+			const Int templateIndex=slot?slot->getPlayerTemplate():-1;
+			const PlayerTemplate* player=ThePlayerTemplateStore&&templateIndex>=0&&templateIndex<ThePlayerTemplateStore->getPlayerTemplateCount()
+				?ThePlayerTemplateStore->getNthPlayerTemplate(templateIndex):NULL;
+			const Campaign* campaign=TheCampaignManager?TheCampaignManager->getCurrentCampaign():NULL;
+			const Int general=loadingSaveGame&&TheGameState
+				?APMissionEntry::campaignGeneral(TheGameState->getSaveGameInfo()->campaignSide.str())
+				:player&&campaign&&APMissionEntry::campaignGeneral(campaign->m_name.str())==APMissionEntry::templateGeneral(player->getName().str())
+					?APMissionEntry::templateGeneral(player->getName().str()):-1;
+			entryGeneralAllowed=TheArchipelagoState->canEnterChallengeMapAsGeneral(admissionMap,general);
+		}
+	}
+	if (m_gameMode == GAME_SINGLE_PLAYER && TheArchipelagoState
+		&& (!TheArchipelagoState->canEnterChallengeMap(admissionMap)||!entryGeneralAllowed))
+	{
+		DEBUG_LOG(("[Archipelago] Challenge entry refused: verified owned general, mission entry and Boss medals required"));
+		if (loadingSaveGame)
+			throw SC_INVALID_DATA; // Existing load failure handling; do not continue restoring objects.
+		m_startNewGame = FALSE;
+		setLoadingMap(FALSE);
+		clearGameData(FALSE); // No score screen or victory reporting for refused entry.
+		TheShell->showShell();
+		return;
+	}
 
 	#ifdef DUMP_PERF_STATS
 	__int64 startTime64;
@@ -1255,6 +1318,25 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		else if(isChallengeCampaign)
 		{
 			TheGameInfo = TheChallengeGameInfo;
+			// Archipelago: enforce super weapon limit (1 default; 2 for Superweapon General)
+			if ( TheArchipelagoState )
+			{
+				UnsignedShort swLimit = 1;
+				Int localSlot = TheGameInfo->getLocalSlotNum();
+				if ( localSlot >= 0 )
+				{
+					const GameSlot* slot = TheGameInfo->getConstSlot( localSlot );
+					if ( slot && slot->isOccupied() && slot->getPlayerTemplate() >= 0 &&
+					     ThePlayerTemplateStore && slot->getPlayerTemplate() < ThePlayerTemplateStore->getPlayerTemplateCount() )
+					{
+						const PlayerTemplate* pt = ThePlayerTemplateStore->getNthPlayerTemplate( slot->getPlayerTemplate() );
+						if ( pt && pt->getSide().str() && strstr( pt->getSide().str(), "SuperWeapon" ) != nullptr )
+							swLimit = 2;
+					}
+				}
+				TheGameInfo->setSuperweaponRestriction( swLimit );
+				DEBUG_LOG( ( "[Archipelago] Superweapon limit set to %u (%s)", (unsigned)swLimit, (swLimit == 2) ? "Superweapon General" : "default" ) );
+			}
 		}
 	}
 
@@ -1544,6 +1626,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	// update the loadscreen
 	updateLoadProgress(LOAD_PROGRESS_POST_SIDE_LIST_INIT);
 
+	if (TheArchipelagoState != nullptr)
+		TheArchipelagoState->armMissionStartOptions(loadingSaveGame);
+
 	// update the player list to match the new map.
 	TheTeamFactory->reset();
 	ThePlayerList->newGame();
@@ -1782,7 +1867,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 
 	// tell the AI about it
 	// Note that it is important that the pathfinder be called before the map objects are loaded.
-	TheAI->pathfinder()->newMap();
+	TheAI->pathfinder()->newMap( );
 
 	// update the loadscreen
 	updateLoadProgress(LOAD_PROGRESS_POST_PATHFINDER_NEW_MAP);
@@ -1974,6 +2059,11 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	GetPrecisionTimer(&endTime64);
 	DEBUG_LOG(("After loading objects=%f", ((double)(endTime64-startTime64)/(double)(freq64)*1000.0)));
 	#endif
+
+	// Seeded camps must reach their own validation even without the legacy demo INI.
+	if (TheUnlockableCheckSpawner && (TheUnlockableCheckSpawner->isEnabled()
+		|| (TheArchipelagoState && TheArchipelagoState->hasSlotDataReference())))
+		TheUnlockableCheckSpawner->runAfterMapLoad(TheGlobalData->m_mapName, loadingSaveGame);
 
 	// place initial network buildings/units
 	if (TheGameInfo && !loadingSaveGame)
@@ -2533,7 +2623,7 @@ void GameLogic::loadMapINI( AsciiString mapName )
  * same at the start of the update as it is at the end of the update. */
 // ------------------------------------------------------------------------------------------------
 //DECLARE_PERF_TIMER(processDestroyList)
-void GameLogic::processDestroyList()
+void GameLogic::processDestroyList( void )
 {
 	//USE_PERF_TIMER(processDestroyList)
 
@@ -2870,10 +2960,10 @@ void GameLogic::eraseSleepyUpdate(Int i)
 	// swap with the final item, toss the final item, then rebalance
 	m_sleepyUpdates[i]->friend_setIndexInLogic(-1);
 
-	Int last = m_sleepyUpdates.size() - 1;
-	if (i < last)
+	Int finalIndex = m_sleepyUpdates.size() - 1;
+	if (i < finalIndex)
 	{
-		m_sleepyUpdates[i] = m_sleepyUpdates[last];
+		m_sleepyUpdates[i] = m_sleepyUpdates[finalIndex];
 		m_sleepyUpdates[i]->friend_setIndexInLogic(i);
 		m_sleepyUpdates.pop_back();
 		rebalanceSleepyUpdate(i);
@@ -3202,7 +3292,7 @@ void drawGraph( const char* style, Real scale, double value )
 
 	enum {TIME_FRAMES=20};
 	enum {SETTLE_FRAMES=10};
-static void unitTimings()
+static void unitTimings(void)
 {
 	static Int settleFrames = 0;
 	static Int timeFrames = 0;
@@ -3692,7 +3782,7 @@ extern __int64 Total_Load_3D_Assets;
 // ------------------------------------------------------------------------------------------------
 /** Update all objects in the world by invoking their update() methods. */
 // ------------------------------------------------------------------------------------------------
-void GameLogic::update()
+void GameLogic::update( void )
 {
 	USE_PERF_TIMER(GameLogic_update)
 	PROFILER_SECTION_COLOR(0x4CAF50);
@@ -3739,6 +3829,12 @@ void GameLogic::update()
 	TheGameClient->setFrame(now);
 
 	PROFILER_PLOT("LogicFrame", static_cast<int64_t>(now));
+
+	if (TheArchipelagoState)
+		TheArchipelagoState->update();
+
+	if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isEnabled())
+		TheUnlockableCheckSpawner->update();
 
 	// update (execute) scripts
 	{
@@ -3971,7 +4067,7 @@ void GameLogic::preUpdate()
 // ------------------------------------------------------------------------------------------------
 /** Return the first object in the world list */
 // ------------------------------------------------------------------------------------------------
-Object *GameLogic::getFirstObject()
+Object *GameLogic::getFirstObject( void )
 {
 	return m_objList;
 }
@@ -3979,7 +4075,7 @@ Object *GameLogic::getFirstObject()
 // ------------------------------------------------------------------------------------------------
 /** Return a new unique object id. */
 // ------------------------------------------------------------------------------------------------
-ObjectID GameLogic::allocateObjectID()
+ObjectID GameLogic::allocateObjectID( void )
 {
 	/// @todo Find unused value in current object set
 	ObjectID ret = m_nextObjID;
@@ -4099,6 +4195,9 @@ void GameLogic::destroyObject( Object *obj )
 	// if already flagged for destruction, ignore
 	if (!obj || obj->isDestroyed())
 		return;
+
+	if (TheUnlockableCheckSpawner)
+		TheUnlockableCheckSpawner->forgetCampObject(obj);
 
 	// run the object onDestroy event if provided
 	for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)
@@ -4411,7 +4510,7 @@ void GameLogic::sendObjectDestroyed( Object *obj )
 // ------------------------------------------------------------------------------------------------
 /** Return if the game is paused or not */
 // ------------------------------------------------------------------------------------------------
-Bool GameLogic::isGamePaused()
+Bool GameLogic::isGamePaused( void )
 {
 	return m_gamePaused;
 }
@@ -4587,7 +4686,7 @@ void GameLogic::processProgressComplete(Int playerId)
 {
 	if(playerId < 0 || playerId >= MAX_SLOTS)
 	{
-		DEBUG_CRASH(("GameLogic::processProgressComplete, Invalid playerid was passed in %d", playerId));
+		DEBUG_ASSERTCRASH(FALSE,("GameLogic::processProgressComplete, Invalid playerid was passed in %d", playerId));
 		return;
 	}
 	if(m_progressComplete[playerId] == TRUE)
@@ -4603,7 +4702,7 @@ void GameLogic::processProgressComplete(Int playerId)
 // ------------------------------------------------------------------------------------------------
 /// @TODO: Add check to account for timeouts
 // ------------------------------------------------------------------------------------------------
-Bool GameLogic::isProgressComplete()
+Bool GameLogic::isProgressComplete( void )
 {
 	//If we're not in a network game, always return true
 	if(!isInMultiplayerGame() || !TheNetwork || m_forceGameStartByTimeOut)
@@ -4629,7 +4728,7 @@ void GameLogic::lastHeardFrom( Int playerId )
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void GameLogic::testTimeOut()
+void GameLogic::testTimeOut( void )
 {
 	// if everyone is loaded, lets just load the game like normal.
 	if(isProgressComplete())
@@ -4651,7 +4750,7 @@ void GameLogic::testTimeOut()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void GameLogic::timeOutGameStart()
+void GameLogic::timeOutGameStart( void )
 {
 	DEBUG_LOG(("We got the Force TimeOut Start Message"));
 	m_forceGameStartByTimeOut = TRUE;
@@ -4659,7 +4758,7 @@ void GameLogic::timeOutGameStart()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void GameLogic::initTimeOutValues()
+void GameLogic::initTimeOutValues( void )
 {
 	if (!TheNetwork)
 		return;
@@ -4672,7 +4771,7 @@ void GameLogic::initTimeOutValues()
 // ------------------------------------------------------------------------------------------------
 /** returns the total number of objects in the world */
 // ------------------------------------------------------------------------------------------------
-UnsignedInt GameLogic::getObjectCount()
+UnsignedInt GameLogic::getObjectCount( void )
 {
 	UnsignedInt totalObjects = 0;
 	Object *obj;
@@ -4694,7 +4793,7 @@ GhostObjectManager *GameLogic::createGhostObjectManager(bool dummy)
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-TerrainLogic *GameLogic::createTerrainLogic()
+TerrainLogic *GameLogic::createTerrainLogic( void )
 {
 	return NEW TerrainLogic;
 }
@@ -4919,7 +5018,7 @@ void GameLogic::xferObjectTOC( Xfer *xfer )
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void GameLogic::prepareLogicForObjectLoad()
+void GameLogic::prepareLogicForObjectLoad( void )
 {
 
 	//
@@ -5154,7 +5253,6 @@ void GameLogic::xfer( Xfer *xfer )
 			}
 			m_objList = prev;
 		}
-
 	}
 
 	// campaign info
@@ -5364,7 +5462,7 @@ void GameLogic::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Load post process entry point */
 // ------------------------------------------------------------------------------------------------
-void GameLogic::loadPostProcess()
+void GameLogic::loadPostProcess( void )
 {
 
 	//

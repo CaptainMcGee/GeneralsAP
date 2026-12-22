@@ -44,6 +44,7 @@
 #include "Common/BitFlagsIO.h"
 
 #include "GameLogic/AI.h"
+#include "GameLogic/APCombatBehavior.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -871,6 +872,22 @@ Bool WeaponSet::chooseBestWeaponForTarget(const Object* obj, const Object* victi
 	}
 
 	Bool found = FALSE;				// A Ready weapon has been found
+	// A close-range lab Scorpion must not back out to its rocket's minimum range
+	// between crushes when its cannon can fire here. No lock or new move order.
+	if ( TheAPCombatBehavior && TheAPCombatBehavior->shouldUseCloseRangeScorpionCannon( obj, victim ) )
+	{
+		Weapon* cannon = m_weapons[PRIMARY_WEAPON];
+		const CommandSourceMask sources = m_curWeaponTemplateSet->getNthCommandSourceMask( PRIMARY_WEAPON );
+		if ( ( sources & ( ( 1 << cmdSource ) | CMD_DEFAULT_SWITCH_WEAPON ) ) != 0
+			&& ( cannon->getAntiMask() & getVictimAntiMask( victim ) ) != 0
+			&& cannon->isWithinTargetPitch( obj, victim )
+			&& ( cannon->getStatus() != OUT_OF_AMMO || cannon->getAutoReloadsClip() )
+			&& cannon->estimateWeaponDamage( obj, victim ) > 0.0f )
+		{
+			m_curWeapon = PRIMARY_WEAPON;
+			return TRUE;
+		}
+	}
 	Bool foundBackup = FALSE;	// An unready, but valid weapon has been found
 
 	Real longestRange = 0.0f;

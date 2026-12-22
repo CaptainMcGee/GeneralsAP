@@ -43,6 +43,7 @@
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameClient/Drawable.h"
 #include "Common/KindOf.h"
 #include "GameClient/ParticleSys.h"
@@ -172,6 +173,7 @@ void EMPUpdate::doDisableAttack()
 	const EMPUpdateModuleData *data = getEMPUpdateModuleData();
 	if( !object || !data )
 		return; //sanity
+	AsciiString specialPowerName = object->getArchipelagoSpecialPowerContext();
 
 	Real radius = data->m_effectRadius;
 	Real curVictimDistSqr;
@@ -241,6 +243,22 @@ void EMPUpdate::doDisableAttack()
 
 
 
+
+      // Archipelago camp EMP immunity: checked strictly BEFORE airborne curVictim->kill()
+      // and covering both root checks and all APCampSetup-owned children/drones/aircraft/passengers.
+      if ( TheUnlockableCheckSpawner != nullptr
+        && ( TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( curVictim )
+          || TheUnlockableCheckSpawner->isProtectionActionImmune(
+            curVictim,
+            "ACTION_EMP_DISABLE",
+            object,
+            nullptr,
+            specialPowerName.isNotEmpty() ? &specialPowerName : nullptr,
+            "DISABLED_EMP",
+            nullptr ) ) )
+      {
+        continue;
+      }
 
       if ( !curVictim->isKindOf( KINDOF_VEHICLE ) && !curVictim->isKindOf(KINDOF_STRUCTURE) && !curVictim->isKindOf(KINDOF_SPAWNS_ARE_THE_WEAPONS) )
 			{
@@ -362,8 +380,20 @@ void EMPUpdate::doDisableAttack()
 			Real lengthSqr = coord.lengthSqr();
 			if( lengthSqr <= radius * 2.0f || lengthSqr <= 40.0f * 40.0f )
 			{
-				//Disable the target for a specified amount of time.
-				intendedVictim->setDisabledUntil( DISABLED_EMP, TheGameLogic->getFrame() + data->m_disabledDuration );
+				if ( TheUnlockableCheckSpawner == nullptr
+					|| ( !TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( intendedVictim )
+						&& !TheUnlockableCheckSpawner->isProtectionActionImmune(
+							intendedVictim,
+							"ACTION_EMP_DISABLE",
+							object,
+							nullptr,
+							specialPowerName.isNotEmpty() ? &specialPowerName : nullptr,
+							"DISABLED_EMP",
+							nullptr ) ) )
+				{
+					//Disable the target for a specified amount of time.
+					intendedVictim->setDisabledUntil( DISABLED_EMP, TheGameLogic->getFrame() + data->m_disabledDuration );
+				}
 			}
 		}
 	}
@@ -498,6 +528,7 @@ void LeafletDropBehavior::doDisableAttack()
 	const LeafletDropBehaviorModuleData *data = getLeafletDropBehaviorModuleData();
 	if( !object || !data )
 		return; //sanity
+	AsciiString specialPowerName = object->getArchipelagoSpecialPowerContext();
 
 	Real radius = data->m_radius;
 	Real curVictimDistSqr;
@@ -525,6 +556,20 @@ void LeafletDropBehavior::doDisableAttack()
 
       if ( curVictim->getRelationship( object ) != ENEMIES ) // only enemies
 				continue;
+
+			if ( TheUnlockableCheckSpawner != nullptr
+				&& ( TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( curVictim )
+					|| TheUnlockableCheckSpawner->isProtectionActionImmune(
+						curVictim,
+						"ACTION_LEAFLET_DROP",
+						object,
+						nullptr,
+						specialPowerName.isNotEmpty() ? &specialPowerName : nullptr,
+						"DISABLED_EMP",
+						nullptr ) ) )
+			{
+				continue;
+			}
 
 			//Disable the target for a specified amount of time.
 			curVictim->setDisabledUntil( DISABLED_EMP, TheGameLogic->getFrame() + data->m_disabledDuration );

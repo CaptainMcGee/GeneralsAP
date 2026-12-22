@@ -1,0 +1,161 @@
+{
+  "scenarioId": "01_lock_enforcement",
+  "description": "CRIT-04 backend & UI lock enforcement across ControlBar (single + multi-select + shortcut), BuildAssistant, ProductionUpdate (units & upgrades), Science purchase, and SpecialPowerStore.",
+  "map": "GC_TankGeneral",
+  "playerGeneral": "superweapon",
+  "difficulty": "normal",
+  "telemetryIntervalFrames": 15,
+  "maxFrames": 3600,
+  "maxWallClockSeconds": 90,
+  "runnerSetup": {
+    "mode": "seeded",
+    "seedId": "headless-v1-lock-seed",
+    "slotName": "FixturePlayer",
+    "sessionNonce": "lock-nonce-01",
+    "promotionMode": "shuffled",
+    "starterGenerals": [2, 3, 6]
+  },
+  "actions": [
+    {
+      "type": "fast_forward",
+      "frames": 15
+    },
+    {
+      "type": "assert",
+      "label": "verify_initial_lock_state",
+      "groupLocked": [
+        "Shared_WarFactoriesArmsDealers",
+        "Shared_RocketInfantry",
+        "Upgrade_Infantry",
+        "Upgrade_CaptureBuilding"
+      ],
+      "templateUnlocked": [
+        "SupW_AmericaPowerPlant",
+        "SupW_AmericaBarracks",
+        "SupW_AmericaInfantryRanger"
+      ],
+      "templateLocked": [
+        "SupW_AmericaWarFactory",
+        "SupW_AmericaInfantryMissileDefender"
+      ]
+    },
+    {
+      "type": "record_snapshot",
+      "name": "before_locked_wf"
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaWarFactory",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true
+    },
+    {
+      "type": "assert",
+      "label": "locked_war_factory_deducted_zero_cash",
+      "cashRef": "before_locked_wf",
+      "cashDeltaEquals": 0,
+      "lockRefusalsEquals": 1
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaPowerPlant",
+      "instantComplete": true,
+      "tag": "local_pp"
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaBarracks",
+      "instantComplete": true,
+      "tag": "local_rax"
+    },
+    {
+      "type": "record_snapshot",
+      "name": "after_rax_built"
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaInfantryMissileDefender",
+      "producerTag": "local_rax",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true
+    },
+    {
+      "type": "upgrade",
+      "upgrade": "Upgrade_AmericaRangerFlashBangGrenade",
+      "producerTag": "local_rax",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true
+    },
+    {
+      "type": "upgrade",
+      "upgrade": "Upgrade_InfantryCaptureBuilding",
+      "producerTag": "local_rax",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true
+    },
+    {
+      "type": "upgrade",
+      "science": "SCIENCE_Pathfinder",
+      "expectBlocked": true
+    },
+    {
+      "type": "command",
+      "verb": "special_power",
+      "commandButton": "Command_SpyDrone",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true,
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 300,
+        "dy": 200
+      }
+    },
+    {
+      "type": "command",
+      "verb": "special_power",
+      "commandButton": "Command_SpyDroneFromShortcut",
+      "expectBlocked": true,
+      "checkMultiSelectUI": true,
+      "pos": {
+        "anchor": "local_cc",
+        "dx": 300,
+        "dy": 200
+      }
+    },
+    {
+      "type": "assert",
+      "label": "locked_unit_upgrades_science_and_special_powers_refused_with_zero_cost",
+      "cashRef": "after_rax_built",
+      "cashDeltaEquals": 0,
+      "lacksScience": [
+        "SCIENCE_Pathfinder",
+        "SCIENCE_SpyDrone"
+      ],
+      "sciencePurchasePointsEquals": 1,
+      "lockRefusalsEquals": 7,
+      "bridgeUnlocksEquals": 0
+    },
+    {
+      "type": "build",
+      "template": "SupW_AmericaInfantryRanger",
+      "producerTag": "local_rax",
+      "tag": "unlocked_ranger"
+    },
+    {
+      "type": "fast_forward",
+      "untilTagExists": "unlocked_ranger",
+      "maxFrames": 600
+    },
+    {
+      "type": "assert",
+      "label": "unlocked_baseline_production_succeeded",
+      "tagAlive": [
+        "local_pp",
+        "local_rax",
+        "unlocked_ranger"
+      ],
+      "lockRefusalsEquals": 7,
+      "bridgeUnlocksEquals": 0
+    }
+  ]
+}

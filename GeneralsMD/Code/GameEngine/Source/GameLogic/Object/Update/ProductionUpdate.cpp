@@ -1099,7 +1099,8 @@ Bool ProductionUpdate::cancelUnitCreate( ProductionEntry *production )
 
 	// give the player the cost of the object back
 	Money *money = player->getMoney();
-	money->deposit( production->m_objectToProduce->calcCostToBuild( player ), TRUE, FALSE );
+	money->deposit( APRewardFunds::refund(production->m_paidUnitCost,
+		production->m_objectToProduce->calcCostToBuild( player )), TRUE, FALSE );
 
 	// remove from queue list
 	removeFromProductionQueue( production );
