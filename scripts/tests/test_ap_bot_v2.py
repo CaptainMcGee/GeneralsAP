@@ -479,6 +479,130 @@ class TestApBotV2(unittest.TestCase):
         for req in ("Shared_RocketInfantry", "Upgrade_Vehicles", "Upgrade_Radar", "Shared_StrategyBuildings"):
             self.assertIn(req, usa_lz)
 
+    def test_economy_captures_neutral_and_plyr_civilian_other_tech_buildings(self) -> None:
+        from ap_bot.config import merge_general_config
+        from ap_bot.economy import EconomyManager
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["air_force"])
+        m = sweep.MAP_PROFILES["stealth"]
+        eco = EconomyManager(g, m, {"Upgrade_CaptureBuilding"}, "hold_tech", "free-v3")
+        notes: list[str] = []
+        base_ctx = {
+            "status": {"hasCaptureUpgrade": True},
+            "frame": 3000,
+            "cash": 2000,
+            "done_structs": {g["rax"]: 1},
+            "army_tmpls": {g["rifle"]: 2},
+            "ungarrisoned_inf": 2,
+            "wave_u": 0,
+            "pushing": False,
+            "base_anchor": (2516.0, 578.0),
+            "note": notes.append,
+        }
+
+        # Enemy and local tech buildings must be ignored; PlyrCivilian ("other") must be captured.
+        ctx_other = {
+            **base_ctx,
+            "tech_buildings": [
+                {"objectId": 10, "template": "TechOilDerrick", "owner": "local", "x": 2600.0, "y": 600.0},
+                {"objectId": 11, "template": "TechOilDerrick", "owner": "enemy", "x": 2620.0, "y": 600.0},
+                {"objectId": 12, "template": "TechOilDerrick", "owner": "other", "x": 2700.0, "y": 620.0},
+            ],
+        }
+        act_other = eco.maybe_capture_or_hack(ctx_other)
+        self.assertIsNotNone(act_other)
+        self.assertEqual(act_other["verb"], "capture")
+        self.assertEqual(act_other["targetObjectId"], 12)
+
+        # Standard "neutral" tech buildings continue to be captured.
+        ctx_neutral = {
+            **base_ctx,
+            "frame": 3200,
+            "tech_buildings": [
+                {"objectId": 13, "template": "TechOilDerrick", "owner": "neutral", "x": 2650.0, "y": 600.0},
+            ],
+        }
+        act_neutral = eco.maybe_capture_or_hack(ctx_neutral)
+        self.assertIsNotNone(act_neutral)
+        self.assertEqual(act_neutral["verb"], "capture")
+        self.assertEqual(act_neutral["targetObjectId"], 13)
+
+        # Only local/enemy tech buildings -> no capture order issued.
+        ctx_none = {
+            **base_ctx,
+            "frame": 3400,
+            "tech_buildings": [
+                {"objectId": 10, "template": "TechOilDerrick", "owner": "local", "x": 2600.0, "y": 600.0},
+                {"objectId": 11, "template": "TechOilDerrick", "owner": "enemy", "x": 2620.0, "y": 600.0},
+            ],
+        }
+        self.assertIsNone(eco.maybe_capture_or_hack(ctx_none))
+
+    def test_v4_extra_free_upgrades_supply_lines_and_worker_shoes(self) -> None:
+        # USA Supply Lines switches to free-v4-shared with 6 camps/map and padded checks completed.
+        slot_usa, inb_usa = sweep.build_bridge_payloads(
+            gen_prof=sweep.GENERAL_PROFILES["laser"],
+            map_key="tank",
+            seed_id="v4-sl-test",
+            nonce="v4-sl-nonce",
+            unlocked_groups=sweep._ap_hold_exact_groups(sweep.GENERAL_PROFILES["laser"], "tank"),
+            initial_cash=5700,
+            extra_free_upgrade_keys=["supply_lines"],
+            force_v3_free_upgrades=True,
+        )
+        self.assertEqual(slot_usa["logicModel"], "generalszh-foundry-roster-scope-v1")
+        self.assertEqual(slot_usa["upgradePolicy"]["schemaVersion"], 4)
+        self.assertEqual(slot_usa["upgradePolicy"]["scope"], "shared")
+        self.assertEqual(slot_usa["rosterScopePolicy"]["campsPerMission"], 6)
+        for mk in sweep.ALL_MAP_KEYS:
+            self.assertEqual(len(slot_usa["maps"][mk]["clusters"]), 6)
+        self.assertEqual(inb_usa["upgradeMode"], "free-v4-shared")
+        self.assertEqual(len(inb_usa["completedChecks"]), 3)
+        self.assertEqual(len(inb_usa["completedLocations"]), 3)
+        upg_map = {r["groupId"]: r["apItemId"] for r in inb_usa["receivedItems"] if r["kind"] == "grant_upgrade"}
+        self.assertEqual(upg_map.get("research.shared.all.Upgrade_AmericaSupplyLines.level1"), 270100340)
+        self.assertEqual(upg_map.get("research.shared.all.Upgrade_InfantryCaptureBuilding.level1"), 270100321)
+        self.assertEqual(upg_map.get("research.shared.all.Upgrade_AmericaTOWMissile.level1"), 270100307)
+
+        # GLA Worker Shoes switches cleanly to free-v4-shared.
+        slot_gla, inb_gla = sweep.build_bridge_payloads(
+            gen_prof=sweep.GENERAL_PROFILES["toxin"],
+            map_key="air_force",
+            seed_id="v4-ws-test",
+            nonce="v4-ws-nonce",
+            unlocked_groups=sweep._ap_hold_exact_groups(sweep.GENERAL_PROFILES["toxin"], "air_force"),
+            initial_cash=6200,
+            extra_free_upgrade_keys=["worker_shoes"],
+            force_v3_free_upgrades=True,
+        )
+        self.assertEqual(slot_gla["logicModel"], "generalszh-foundry-roster-scope-v1")
+        self.assertEqual(inb_gla["upgradeMode"], "free-v4-shared")
+        upg_gla = {r["groupId"]: r["apItemId"] for r in inb_gla["receivedItems"] if r["kind"] == "grant_upgrade"}
+        self.assertEqual(upg_gla.get("research.shared.all.Upgrade_GLAWorkerShoes.level1"), 270100353)
+        self.assertEqual(upg_gla.get("research.shared.all.Upgrade_GLAAPBullets.level1"), 270100315)
+
+        # Combining explicit free_upgrade_keys with extra_free_upgrade_keys must retain BOTH (not drop extras).
+        _, inb_combo = sweep.build_bridge_payloads(
+            gen_prof=sweep.GENERAL_PROFILES["laser"],
+            map_key="tank",
+            seed_id="v4-combo-test",
+            nonce="v4-combo-nonce",
+            unlocked_groups=sweep._ap_hold_exact_groups(sweep.GENERAL_PROFILES["laser"], "tank"),
+            initial_cash=5700,
+            free_upgrade_keys=["tow_missiles"],
+            extra_free_upgrade_keys=["supply_lines"],
+            force_v3_free_upgrades=True,
+        )
+        self.assertEqual(inb_combo["upgradeMode"], "free-v4-shared")
+        upg_combo = {r["groupId"]: r["apItemId"] for r in inb_combo["receivedItems"] if r["kind"] == "grant_upgrade"}
+        self.assertEqual(
+            upg_combo,
+            {
+                "research.shared.all.Upgrade_AmericaTOWMissile.level1": 270100307,
+                "research.shared.all.Upgrade_AmericaSupplyLines.level1": 270100340,
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

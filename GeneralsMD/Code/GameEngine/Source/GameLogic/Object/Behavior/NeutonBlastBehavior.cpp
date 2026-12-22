@@ -111,14 +111,15 @@ void NeutronBlastBehavior::neutronBlastToObject( Object *obj )
 
 	AsciiString specialPowerName = getObject() ? getObject()->getArchipelagoSpecialPowerContext() : AsciiString::TheEmptyString;
 	if ( TheUnlockableCheckSpawner != nullptr
-		&& TheUnlockableCheckSpawner->isProtectionActionImmune(
+		&& ( TheUnlockableCheckSpawner->isProtectionActionImmune(
 			obj,
 			"ACTION_NEUTRON_CREW_KILL",
 			getObject(),
 			nullptr,
 			specialPowerName.isNotEmpty() ? &specialPowerName : nullptr,
 			"DISABLED_UNMANNED",
-			nullptr ) )
+			nullptr )
+			|| TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( obj ) ) )
 	{
 		return;
 	}

@@ -2227,12 +2227,31 @@ void Object::setDisabledUntil( DisabledType type, UnsignedInt frame )
 		return;
 	}
 
-	// Spawned cluster units are unconditionally immune to all disable effects
-	// (EMP, hacker, leaflet drop, etc.) regardless of protection registry state.
+	// Spawned cluster units and all APCampSetup-owned children/drones/aircraft/passengers
+	// are immune to combat disable effects (EMP, subdual, hacker, unmanned, paralysis).
+	// Preserve lifecycle/death states like DISABLED_HELD, DISABLED_FREEFALL, and orphaned
+	// KINDOF_DRONE crash-out via DISABLED_UNMANNED (SlavedUpdate.cpp) once master is dead.
 	if ( TheUnlockableCheckSpawner != nullptr
-		&& TheUnlockableCheckSpawner->isSpawnedUnit( this ) )
+		&& TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( this ) )
 	{
-		return;
+		Bool allowOrphanedDroneCrash = FALSE;
+		if ( type == DISABLED_UNMANNED && isKindOf( KINDOF_DRONE ) )
+		{
+			const Object* producer = TheGameLogic ? TheGameLogic->findObjectByID( getProducerID() ) : nullptr;
+			allowOrphanedDroneCrash = ( producer == nullptr
+				|| producer->isEffectivelyDead()
+				|| producer->isDisabledByType( DISABLED_UNMANNED ) );
+		}
+		const Bool isCombatDisable =
+			type == DISABLED_EMP
+			|| type == DISABLED_SUBDUED
+			|| type == DISABLED_HACKED
+			|| type == DISABLED_PARALYZED
+			|| ( type == DISABLED_UNMANNED && !allowOrphanedDroneCrash );
+		if ( isCombatDisable )
+		{
+			return;
+		}
 	}
 
 	//Handle audio events!

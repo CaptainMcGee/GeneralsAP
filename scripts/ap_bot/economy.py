@@ -495,7 +495,7 @@ class EconomyManager:
             max_dist = 2400.0 if ctx["pushing"] else 1600.0
             candidates = []
             for tb in ctx["tech_buildings"]:
-                if tb.get("owner") != "neutral":
+                if tb.get("owner") not in ("neutral", "other"):
                     continue
                 tid = int(tb["objectId"])
                 if self.capture_attempt_count.get(tid, 0) >= 2:

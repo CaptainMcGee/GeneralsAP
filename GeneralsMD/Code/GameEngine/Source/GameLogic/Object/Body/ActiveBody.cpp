@@ -50,6 +50,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Damage.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
@@ -369,14 +370,15 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 
 	if ( damageInfo->in.m_damageType == DAMAGE_KILLPILOT
 		&& TheUnlockableCheckSpawner != nullptr
-		&& TheUnlockableCheckSpawner->isProtectionActionImmune(
+		&& ( TheUnlockableCheckSpawner->isProtectionActionImmune(
 			obj,
 			"ACTION_PILOT_SNIPE",
 			damager,
 			&damageInfo->in.m_sourceWeaponName,
 			&damageInfo->in.m_sourceSpecialPowerName,
 			nullptr,
-			"KILL_PILOT" ) )
+			"KILL_PILOT" )
+			|| TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( obj ) ) )
 	{
 		damageInfo->out.m_noEffect = TRUE;
 		return;
@@ -409,6 +411,8 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 	Real amount = m_curArmor.adjustDamage(damageInfo->in.m_damageType, damageInfo->in.m_amount);
 	if (TheUnlockableCheckSpawner)
 		amount = TheUnlockableCheckSpawner->applyCampDamageTypeScalar(damageInfo, amount);
+	if (TheAPCampSetup)
+		amount = TheAPCampSetup->applyCampVsDefenseDamageScalar(damageInfo, obj, amount);
 
 	switch( damageInfo->in.m_damageType )
 	{
@@ -559,7 +563,10 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 	if( IsSubdualDamage(damageInfo->in.m_damageType) )
 	{
 		if( !canBeSubdued() )
+		{
+			damageInfo->out.m_noEffect = TRUE;
 			return;
+		}
 
 		// TheSuperHackers @bugfix Stubbjax 20/09/2025 The isSubdued() function now directly checks status instead
 		// of health to prevent indefinite subdue status when internally shifting health across the threshold.
@@ -1364,6 +1371,16 @@ void ActiveBody::internalAddSubdualDamage( Real delta )
 //-------------------------------------------------------------------------------------------------
 Bool ActiveBody::canBeSubdued() const
 {
+	// Camp units (roots, children, drones, aircraft, passengers) are immune to subdual
+	// disables (Microwave Tank, ECM Tank). Preserve missile deflection on projectiles.
+	if ( getObject() != nullptr
+		&& !getObject()->isKindOf( KINDOF_PROJECTILE )
+		&& TheUnlockableCheckSpawner != nullptr
+		&& TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( getObject() ) )
+	{
+		return FALSE;
+	}
+
 	// Any body with subdue listings can be subdued.
 	return getActiveBodyModuleData()->m_subdualDamageCap > 0;
 }

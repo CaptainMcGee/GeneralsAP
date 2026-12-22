@@ -56,12 +56,14 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/AIStateMachine.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/APMapNames.h"
 #include "GameLogic/ArchipelagoProgress.h"
 #include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/ActiveBody.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/CreateModule.h"
@@ -1586,7 +1588,8 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 			buildPos = builderPos ? *builderPos : Coord3D{ 300.0f, 300.0f, 0.0f };
 		}
 
-		if (optBool(action, "autoFindLocation", true))
+		const bool hasPlacementExpectation = hasKey(action, "expectPlacementBlocked") || hasKey(action, "expectPlacementCode");
+		if (optBool(action, "autoFindLocation", !hasPlacementExpectation))
 		{
 			Coord3D legalPos = buildPos;
 			if (findLegalBuildPositionNear(builder, tmpl, buildPos, legalPos))
@@ -1636,13 +1639,61 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 			return false;
 		}
 
+		if (hasKey(action, "expectPlacementBlocked") || hasKey(action, "expectPlacementCode"))
+		{
+			UnsignedInt checkOpts = BuildAssistant::TERRAIN_RESTRICTIONS
+				| BuildAssistant::NO_OBJECT_OVERLAP
+				| BuildAssistant::SHROUD_REVEALED;
+			if (!optBool(action, "skipClearPath", false))
+				checkOpts |= BuildAssistant::CLEAR_PATH;
+			const LegalBuildCode lbc = TheBuildAssistant->isLocationLegalToBuild(&buildPos, tmpl, 0.0f, checkOpts, builder, local);
+			const std::string wantCode = toLowerCopy(optString(action, "expectPlacementCode", ""));
+			const bool wantBlocked = optBool(action, "expectPlacementBlocked", !wantCode.empty() && wantCode != "ok");
+			bool codeMatches = true;
+			if (wantCode == "ok")
+				codeMatches = (lbc == LBC_OK);
+			else if (wantCode == "shroud")
+				codeMatches = (lbc == LBC_SHROUD);
+			else if (wantCode == "generic_failure")
+				codeMatches = (lbc == LBC_GENERIC_FAILURE);
+			else if (wantBlocked)
+				codeMatches = (lbc != LBC_OK);
+			else
+				codeMatches = (lbc == LBC_OK);
+
+			if (!codeMatches)
+			{
+				detail = "placement check mismatch for " + tmplName + " (got LegalBuildCode=" + std::to_string(static_cast<int>(lbc))
+					+ ", wantBlocked=" + std::to_string(wantBlocked ? 1 : 0) + ", wantCode=" + wantCode + ")";
+				return false;
+			}
+			if (wantBlocked || optBool(action, "dryRun", false))
+			{
+				if (wantBlocked && wantCode != "shroud")
+				{
+					Object* attempted = TheBuildAssistant->buildObjectNow(builder, tmpl, &buildPos, 0.0f, local);
+					if (attempted != nullptr)
+					{
+						if (TheGameLogic != nullptr)
+							TheGameLogic->destroyObject(attempted);
+						detail = "placement was expected blocked (lbc=" + std::to_string(static_cast<int>(lbc))
+							+ ") but buildObjectNow unexpectedly created " + tmplName;
+						return false;
+					}
+				}
+				detail = "placement check passed for " + tmplName + " (LegalBuildCode=" + std::to_string(static_cast<int>(lbc)) + ")";
+				return true;
+			}
+		}
+
 		Object* created = nullptr;
 		if (optBool(action, "instantComplete", false))
 		{
-			const UnsignedInt checkOpts = BuildAssistant::TERRAIN_RESTRICTIONS
-				| BuildAssistant::CLEAR_PATH
+			UnsignedInt checkOpts = BuildAssistant::TERRAIN_RESTRICTIONS
 				| BuildAssistant::NO_OBJECT_OVERLAP
 				| BuildAssistant::SHROUD_REVEALED;
+			if (!optBool(action, "skipClearPath", false))
+				checkOpts |= BuildAssistant::CLEAR_PATH;
 			const LegalBuildCode lbc = TheBuildAssistant->isLocationLegalToBuild(&buildPos, tmpl, 0.0f, checkOpts, builder, local);
 			if (lbc != LBC_OK)
 			{
@@ -2016,12 +2067,14 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 
 	const std::string ownerStr = optString(action, "owner", "local");
 	const bool hasExplicitActorSelector = hasKey(action, "tag") || hasKey(action, "objectId") || hasKey(action, "template")
+		|| hasKey(action, "actorCheckId")
 		|| hasKey(action, "near") || optBool(action, "combatOnly", false) || hasKey(action, "kindOf")
 		|| optBool(action, "canCaptureOnly", false);
 	const bool hasExplicitTargetSelector =
 		hasKey(action, "targetTag")
 		|| hasKey(action, "targetObjectId")
 		|| hasKey(action, "targetCheckId")
+		|| hasKey(action, "targetCheckChild")
 		|| hasKey(action, "targetClusterTier")
 		|| hasKey(action, "targetTemplate")
 		|| optBool(action, "targetNearestGarrisonable", false)
@@ -2045,6 +2098,25 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 			for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
 			{
 				if (!obj->isEffectivelyDead() && obj->getArchipelagoCheckId().compareNoCase(cid.c_str()) == 0)
+					return obj;
+			}
+		}
+		if (hasKey(action, "targetCheckChild"))
+		{
+			const std::string cid = optString(action, "targetCheckChild", "");
+			for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+			{
+				if (obj->isEffectivelyDead() || obj->isKindOf(KINDOF_PROJECTILE))
+					continue;
+				const bool isCombatChild = obj->isKindOf(KINDOF_INFANTRY)
+					|| obj->isKindOf(KINDOF_VEHICLE)
+					|| obj->isKindOf(KINDOF_AIRCRAFT)
+					|| obj->isKindOf(KINDOF_MOB_NEXUS)
+					|| obj->isKindOf(KINDOF_DRONE);
+				if (!isCombatChild)
+					continue;
+				if (obj->getAPCampRoot().compareNoCase(cid.c_str()) == 0
+					&& obj->getArchipelagoCheckId().compareNoCase(cid.c_str()) != 0)
 					return obj;
 			}
 		}
@@ -3888,6 +3960,8 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		"outboundHasCheck", "outboundHasLocation",
 		"spawnedChecksAliveMin", "spawnedChecksAliveEquals", "spawnedCheckSnapshotRestored",
 		"tagAlive", "tagDead", "tagUnmanned", "tagConstructed", "tagEmptyContainer", "tagNonEmptyContainer",
+		"tagDisabledSubdued", "tagDisabledEmp",
+		"checkAlive", "checkAirborne", "checkNotDisabled", "checkChildrenNotDisabled", "damageRatioCheck",
 		"specialPowerOnCooldown", "positionRevealed",
 		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "checkKillsMin", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
 	};
@@ -4213,6 +4287,157 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 				failures.push_back("expected tagUnmanned (DISABLED_UNMANNED): " + tags[i]);
 		}
 	}
+	if (hasKey(action, "tagDisabledSubdued"))
+	{
+		const std::vector<std::string> tags = optStringOrArray(action, "tagDisabledSubdued");
+		for (size_t i = 0; i < tags.size(); ++i)
+		{
+			Object* o = findTaggedObject(tags[i]);
+			if (o == nullptr || !o->isDisabledByType(DISABLED_SUBDUED))
+				failures.push_back("expected tagDisabledSubdued (DISABLED_SUBDUED): " + tags[i]);
+		}
+	}
+	if (hasKey(action, "tagDisabledEmp"))
+	{
+		const std::vector<std::string> tags = optStringOrArray(action, "tagDisabledEmp");
+		for (size_t i = 0; i < tags.size(); ++i)
+		{
+			Object* o = findTaggedObject(tags[i]);
+			if (o == nullptr || !o->isDisabledByType(DISABLED_EMP))
+				failures.push_back("expected tagDisabledEmp (DISABLED_EMP): " + tags[i]);
+		}
+	}
+	auto findAliveCheckRoot = [&](const std::string& cid) -> Object* {
+		if (TheGameLogic == nullptr)
+			return nullptr;
+		for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+		{
+			if (!obj->isEffectivelyDead() && obj->getArchipelagoCheckId().compareNoCase(cid.c_str()) == 0)
+				return obj;
+		}
+		return nullptr;
+	};
+	auto checkObjectNotCombatDisabled = [&](Object* o, const std::string& desc) {
+		if (o->isDisabledByType(DISABLED_EMP))
+			failures.push_back(desc + " was DISABLED_EMP");
+		if (o->isDisabledByType(DISABLED_SUBDUED))
+			failures.push_back(desc + " was DISABLED_SUBDUED");
+		if (o->isDisabledByType(DISABLED_HACKED))
+			failures.push_back(desc + " was DISABLED_HACKED");
+		if (o->isDisabledByType(DISABLED_PARALYZED))
+			failures.push_back(desc + " was DISABLED_PARALYZED");
+		if (!o->isKindOf(KINDOF_DRONE) && o->isDisabledByType(DISABLED_UNMANNED))
+			failures.push_back(desc + " was DISABLED_UNMANNED");
+		BodyModuleInterface* body = o->getBodyModule();
+		if (body != nullptr && body->hasAnySubdualDamage())
+			failures.push_back(desc + " accumulated subdual damage");
+	};
+	if (hasKey(action, "checkAlive"))
+	{
+		const std::vector<std::string> cids = optStringOrArray(action, "checkAlive");
+		for (size_t i = 0; i < cids.size(); ++i)
+		{
+			if (findAliveCheckRoot(cids[i]) == nullptr)
+				failures.push_back("expected checkAlive: " + cids[i]);
+		}
+	}
+	if (hasKey(action, "checkAirborne"))
+	{
+		const std::vector<std::string> cids = optStringOrArray(action, "checkAirborne");
+		for (size_t i = 0; i < cids.size(); ++i)
+		{
+			Object* o = findAliveCheckRoot(cids[i]);
+			if (o == nullptr || !o->isAirborneTarget())
+				failures.push_back("expected checkAirborne: " + cids[i]);
+		}
+	}
+	if (hasKey(action, "checkNotDisabled"))
+	{
+		const std::vector<std::string> cids = optStringOrArray(action, "checkNotDisabled");
+		for (size_t i = 0; i < cids.size(); ++i)
+		{
+			Object* o = findAliveCheckRoot(cids[i]);
+			if (o == nullptr)
+				failures.push_back("expected alive checkNotDisabled: " + cids[i]);
+			else
+				checkObjectNotCombatDisabled(o, "check " + cids[i]);
+		}
+	}
+	if (hasKey(action, "checkChildrenNotDisabled"))
+	{
+		const std::vector<std::string> cids = optStringOrArray(action, "checkChildrenNotDisabled");
+		for (size_t i = 0; i < cids.size(); ++i)
+		{
+			int childCount = 0;
+			if (TheGameLogic != nullptr)
+			{
+				for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+				{
+					if (obj->isEffectivelyDead() || obj->isKindOf(KINDOF_PROJECTILE))
+						continue;
+					const bool isCombatChild = obj->isKindOf(KINDOF_INFANTRY)
+						|| obj->isKindOf(KINDOF_VEHICLE)
+						|| obj->isKindOf(KINDOF_AIRCRAFT)
+						|| obj->isKindOf(KINDOF_MOB_NEXUS)
+						|| obj->isKindOf(KINDOF_DRONE);
+					if (!isCombatChild)
+						continue;
+					if (obj->getAPCampRoot().compareNoCase(cids[i].c_str()) == 0
+						&& obj->getArchipelagoCheckId().compareNoCase(cids[i].c_str()) != 0)
+					{
+						++childCount;
+						checkObjectNotCombatDisabled(obj, "camp child of " + cids[i] + " (" + std::string(obj->getTemplate() ? obj->getTemplate()->getName().str() : "?") + ")");
+					}
+				}
+			}
+			if (childCount == 0)
+				failures.push_back("expected >= 1 living camp child for checkChildrenNotDisabled: " + cids[i]);
+		}
+	}
+	if (hasKey(action, "damageRatioCheck"))
+	{
+		const JsonValue* dr = action.get("damageRatioCheck");
+		if (dr == nullptr || dr->type != JsonValue::JSON_OBJECT)
+		{
+			failures.push_back("damageRatioCheck must be a JSON object");
+		}
+		else
+		{
+			auto tagDamageTaken = [&](const std::string& tname, Real& outDmg) -> bool {
+				Object* o = findTaggedObject(tname);
+				if (o == nullptr || o->getBodyModule() == nullptr)
+					return false;
+				outDmg = o->getBodyModule()->getMaxHealth() - o->getBodyModule()->getHealth();
+				return outDmg > 0.0f;
+			};
+			Real campDefDmg = 0.0f, campCtrlDmg = 0.0f, normDefDmg = 0.0f, normCtrlDmg = 0.0f;
+			const bool okCD = tagDamageTaken(optString(*dr, "campDefenseTag", ""), campDefDmg);
+			const bool okCC = tagDamageTaken(optString(*dr, "campControlTag", ""), campCtrlDmg);
+			const bool okND = tagDamageTaken(optString(*dr, "normalDefenseTag", ""), normDefDmg);
+			const bool okNC = tagDamageTaken(optString(*dr, "normalControlTag", ""), normCtrlDmg);
+			if (!okCD || !okCC || !okND || !okNC)
+			{
+				failures.push_back("damageRatioCheck missing nonzero damage (cd=" + std::to_string(campDefDmg)
+					+ ", cc=" + std::to_string(campCtrlDmg) + ", nd=" + std::to_string(normDefDmg)
+					+ ", nc=" + std::to_string(normCtrlDmg) + ")");
+			}
+			else
+			{
+				const double campRatio = static_cast<double>(campDefDmg) / static_cast<double>(campCtrlDmg);
+				const double normRatio = static_cast<double>(normDefDmg) / static_cast<double>(normCtrlDmg);
+				const double effectiveMult = campRatio / normRatio;
+				const double expected = optDouble(*dr, "expectedRatio", 3.5);
+				const double tol = optDouble(*dr, "tolerance", 0.05);
+				if (std::fabs(effectiveMult - expected) > tol)
+				{
+					failures.push_back("damageRatioCheck expected " + std::to_string(expected) + " +/- " + std::to_string(tol)
+						+ " got " + std::to_string(effectiveMult) + " (cd=" + std::to_string(campDefDmg)
+						+ ", cc=" + std::to_string(campCtrlDmg) + ", nd=" + std::to_string(normDefDmg)
+						+ ", nc=" + std::to_string(normCtrlDmg) + ")");
+				}
+			}
+		}
+	}
 	if (hasKey(action, "tagConstructed"))
 	{
 		const std::vector<std::string> tags = optStringOrArray(action, "tagConstructed");
@@ -4514,6 +4739,20 @@ std::vector<Object*> APTestFixture::findObjectsForSelector(const ArchipelagoJson
 		Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(optInt(selector, "objectId", 0)));
 		if (o != nullptr && !o->isEffectivelyDead())
 			out.push_back(o);
+		return out;
+	}
+
+	if (hasKey(selector, "actorCheckId"))
+	{
+		const std::string cid = optString(selector, "actorCheckId", "");
+		for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+		{
+			if (!obj->isEffectivelyDead() && obj->getArchipelagoCheckId().compareNoCase(cid.c_str()) == 0)
+			{
+				out.push_back(obj);
+				break;
+			}
+		}
 		return out;
 	}
 

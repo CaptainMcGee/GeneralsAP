@@ -244,6 +244,22 @@ void EMPUpdate::doDisableAttack()
 
 
 
+      // Archipelago camp EMP immunity: checked strictly BEFORE airborne curVictim->kill()
+      // and covering both root checks and all APCampSetup-owned children/drones/aircraft/passengers.
+      if ( TheUnlockableCheckSpawner != nullptr
+        && ( TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( curVictim )
+          || TheUnlockableCheckSpawner->isProtectionActionImmune(
+            curVictim,
+            "ACTION_EMP_DISABLE",
+            object,
+            nullptr,
+            specialPowerName.isNotEmpty() ? &specialPowerName : nullptr,
+            "DISABLED_EMP",
+            nullptr ) ) )
+      {
+        continue;
+      }
+
       if ( !curVictim->isKindOf( KINDOF_VEHICLE ) && !curVictim->isKindOf(KINDOF_STRUCTURE) && !curVictim->isKindOf(KINDOF_SPAWNS_ARE_THE_WEAPONS) )
 			{
 				//DONT DISABLE PEOPLE, EXCEPT FOR STINGER SOLDIERS
@@ -276,20 +292,6 @@ void EMPUpdate::doDisableAttack()
 			}
 			// handle cases where we do not want allies to be hit by it's own EMP weapons
 			else if ( (data->m_rejectMask & WEAPON_AFFECTS_ALLIES) && curVictim->getRelationship( object ) == ALLIES)
-			{
-				continue;
-			}
-
-			if ( TheUnlockableCheckSpawner != nullptr
-				&& ( TheUnlockableCheckSpawner->isSpawnedUnit( curVictim )
-					|| TheUnlockableCheckSpawner->isProtectionActionImmune(
-						curVictim,
-						"ACTION_EMP_DISABLE",
-						object,
-						nullptr,
-						specialPowerName.isNotEmpty() ? &specialPowerName : nullptr,
-						"DISABLED_EMP",
-						nullptr ) ) )
 			{
 				continue;
 			}
@@ -369,7 +371,7 @@ void EMPUpdate::doDisableAttack()
 			if( lengthSqr <= radius * 2.0f || lengthSqr <= 40.0f * 40.0f )
 			{
 				if ( TheUnlockableCheckSpawner == nullptr
-					|| ( !TheUnlockableCheckSpawner->isSpawnedUnit( intendedVictim )
+					|| ( !TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( intendedVictim )
 						&& !TheUnlockableCheckSpawner->isProtectionActionImmune(
 							intendedVictim,
 							"ACTION_EMP_DISABLE",
@@ -547,7 +549,7 @@ void LeafletDropBehavior::doDisableAttack()
 				continue;
 
 			if ( TheUnlockableCheckSpawner != nullptr
-				&& ( TheUnlockableCheckSpawner->isSpawnedUnit( curVictim )
+				&& ( TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( curVictim )
 					|| TheUnlockableCheckSpawner->isProtectionActionImmune(
 						curVictim,
 						"ACTION_LEAFLET_DROP",

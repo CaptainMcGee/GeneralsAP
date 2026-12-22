@@ -1408,7 +1408,7 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
       if ( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_DISABLE_VEHICLE_HACK
         && TheUnlockableCheckSpawner != nullptr )
       {
-        if ( TheUnlockableCheckSpawner->isSpawnedUnit( target ) )
+        if ( TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( target ) )
           return;
         AsciiString specialPowerName = spTemplate->getName();
         if ( TheUnlockableCheckSpawner->isProtectionActionImmune(

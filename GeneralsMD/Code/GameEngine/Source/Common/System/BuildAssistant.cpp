@@ -34,6 +34,7 @@
 #include "Common/BuildAssistant.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/ThingTemplate.h"
 #include "Common/GameAudio.h"
 #include "Common/ThingFactory.h"
@@ -45,6 +46,7 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/APCampSetup.h"
 #include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
@@ -342,6 +344,14 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 	// A nullptr constructor Object means a script built building so let it slide.
 	if( (constructorObject != nullptr) && !isPossibleToMakeUnit(constructorObject, what) )
 		return nullptr;
+
+	// Archipelago anti-cheese: enforce active-camp base-defense exclusion at build execution too.
+	if( (constructorObject != nullptr) && TheAPCampSetup != nullptr )
+	{
+		const Player* effectivePlayer = owningPlayer ? owningPlayer : constructorObject->getControllingPlayer();
+		if( TheAPCampSetup->isBaseDefenseBlockedNearLivingCamp(pos, what, effectivePlayer) )
+			return nullptr;
+	}
 
 	// clear out any objects from the building area that are "auto-clearable" when building
 	clearRemovableForConstruction( what, pos, angle );
@@ -997,6 +1007,17 @@ LegalBuildCode BuildAssistant::isLocationLegalToBuild( const Coord3D *worldPos,
 				TheTerrainVisual->addFactionBib(tooClose, true, TheGlobalData->m_SupplyBuildBorder);
 				return LBC_TOO_CLOSE_TO_SUPPLIES;
 			}
+		}
+	}
+
+	// Archipelago anti-cheese: block base-defense placement near living Foundry AP camps.
+	// Checked strictly after SHROUD_REVEALED so shrouded camp locations never leak.
+	if (build != nullptr && TheAPCampSetup != nullptr)
+	{
+		const Player* effectivePlayer = player ? player : (builderObject ? builderObject->getControllingPlayer() : nullptr);
+		if (TheAPCampSetup->isBaseDefenseBlockedNearLivingCamp(worldPos, build, effectivePlayer))
+		{
+			return LBC_GENERIC_FAILURE;
 		}
 	}
 

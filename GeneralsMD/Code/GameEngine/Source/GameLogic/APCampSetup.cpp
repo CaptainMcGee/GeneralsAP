@@ -5,6 +5,8 @@
 #include "GameLogic/ArchipelagoSlotData.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Damage.h"
+#include "GameLogic/TerrainLogic.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -13,14 +15,29 @@
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/Team.h"
 #include "Common/Upgrade.h"
 #include "Common/INI.h"
 #include "Common/FileSystem.h"
 #include "Common/File.h"
 
+const Real APCampSetup::kBaseDefenseExclusionMargin = 250.0f;
+const Real APCampSetup::kHomeBaseSafeHarborRadius = 450.0f;
+const Real APCampSetup::kCampVsBaseDefenseDamageMultiplier = 3.5f;
+
 APCampSetup* getAPCampSetup() { static APCampSetup setup; return &setup; }
-void APCampSetup::reset() { m_ready = FALSE; m_roots.clear(); m_camps.clear(); m_campTeams.clear(); m_returningChildren.clear(); m_preparedRoot.clear(); }
+void APCampSetup::reset()
+{
+    m_ready = FALSE;
+    m_hasStartingCCPos = FALSE;
+    m_startingCCPos.zero();
+    m_roots.clear();
+    m_camps.clear();
+    m_campTeams.clear();
+    m_returningChildren.clear();
+    m_preparedRoot.clear();
+}
 
 Bool APCampSetup::configure(const ArchipelagoSlotMap& map)
 {
@@ -152,8 +169,16 @@ void APCampSetup::apply(Object* obj, Bool restoring)
 void APCampSetup::update()
 {
     if (!m_ready || !TheGameLogic) return;
+    Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
     for (Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
     {
+        if (!m_hasStartingCCPos && localPlayer && obj->getControllingPlayer() == localPlayer
+            && obj->isKindOf(KINDOF_COMMANDCENTER) && !obj->isDestroyed() && !obj->isEffectivelyDead()
+            && obj->getPosition())
+        {
+            m_startingCCPos = *obj->getPosition();
+            m_hasStartingCCPos = TRUE;
+        }
         if (obj->getAPCampRoot().isEmpty())
         {
             inherit(TheGameLogic->findObjectByID(obj->getProducerID()), obj);
@@ -224,4 +249,137 @@ Real APCampSetup::damageTypeScalar(const DamageInfo* info, Real amount) const
     Bool beam = info->in.m_damageType == DAMAGE_LASER;
     for (const char* name : CampUnitModifiers::kLaserWeaponNames) beam |= info->in.m_sourceWeaponName.compareNoCase(name) == 0;
     return beam ? amount * CampUnitModifiers::kLaserDamageScalar : amount;
+}
+
+static Bool isBaseDefenseAntiCheeseTarget(const ThingTemplate* tmpl, Bool includeSneakAttack)
+{
+    if (!tmpl) return FALSE;
+    if (tmpl->isKindOf(KINDOF_DEMOTRAP)) return TRUE;
+    if (!tmpl->isKindOf(KINDOF_FS_BASE_DEFENSE)) return FALSE;
+    if (!includeSneakAttack)
+    {
+        // GLA Sneak Attack is an unarmed Rank-3 transport breach special power, not a turret in Shared_BaseDefenses.
+        const AsciiString& name = tmpl->getName();
+        if (name.endsWithNoCase("GLASneakAttackTunnelNetwork") || name.endsWithNoCase("GLASneakAttackTunnelNetworkStart"))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static Bool isLivingCampCombatant(const Object* obj)
+{
+    if (!obj || obj->isDestroyed() || obj->isEffectivelyDead() || obj->isKindOf(KINDOF_PROJECTILE))
+        return FALSE;
+    const Bool isRoot = obj->getArchipelagoCheckId().isNotEmpty()
+        && obj->getArchipelagoCheckId() == obj->getAPCampRoot();
+    if (isRoot)
+        return TRUE;
+    if (obj->isKindOf(KINDOF_DRONE) && obj->isDisabledByType(DISABLED_UNMANNED))
+        return FALSE; // Orphaned drone already crashing via SlavedUpdate.
+    return obj->isKindOf(KINDOF_INFANTRY)
+        || obj->isKindOf(KINDOF_VEHICLE)
+        || obj->isKindOf(KINDOF_AIRCRAFT)
+        || obj->isKindOf(KINDOF_MOB_NEXUS)
+        || obj->isKindOf(KINDOF_DRONE);
+}
+
+Real APCampSetup::applyCampVsDefenseDamageScalar(const DamageInfo* info, const Object* target, Real amount) const
+{
+    if (!m_ready || !info || !target || amount <= 0.0f
+        || info->in.m_damageType == DAMAGE_HEALING
+        || info->in.m_damageType == DAMAGE_UNRESISTABLE
+        || IsSubdualDamage(info->in.m_damageType)
+        || info->in.m_damageType == DAMAGE_STATUS)
+        return amount;
+    if (!isBaseDefenseAntiCheeseTarget(target->getTemplate(), TRUE))
+        return amount;
+    const Bool isCampSource = info->in.m_sourceIsCampUnit
+        || (TheGameLogic && owns(TheGameLogic->findObjectByID(info->in.m_sourceID)));
+    if (!isCampSource)
+        return amount;
+    return amount * kCampVsBaseDefenseDamageMultiplier;
+}
+
+Bool APCampSetup::resolveStartingBaseAnchor(Coord3D& outAnchor) const
+{
+    if (TheTerrainLogic)
+    {
+        if (Waypoint* startWp = TheTerrainLogic->getWaypointByName(AsciiString("Player_1_Start")))
+        {
+            if (startWp->getLocation())
+            {
+                outAnchor = *startWp->getLocation();
+                return TRUE;
+            }
+        }
+    }
+    if (m_hasStartingCCPos)
+    {
+        outAnchor = m_startingCCPos;
+        return TRUE;
+    }
+    if (TheGameLogic && ThePlayerList)
+    {
+        Player* local = ThePlayerList->getLocalPlayer();
+        if (local)
+        {
+            for (Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+            {
+                if (obj->getControllingPlayer() == local && obj->isKindOf(KINDOF_COMMANDCENTER)
+                    && !obj->isDestroyed() && !obj->isEffectivelyDead() && obj->getPosition())
+                {
+                    outAnchor = *obj->getPosition();
+                    return TRUE;
+                }
+            }
+        }
+    }
+    return FALSE;
+}
+
+Bool APCampSetup::isBaseDefenseBlockedNearLivingCamp(const Coord3D* worldPos, const ThingTemplate* build, const Player* player) const
+{
+    if (!m_ready || !worldPos || !build || !TheGameLogic || !ThePlayerList)
+        return FALSE;
+    if (!player || player != ThePlayerList->getLocalPlayer())
+        return FALSE;
+    if (!isBaseDefenseAntiCheeseTarget(build, FALSE))
+        return FALSE;
+
+    // Home-base safe harbor: never block front-choke defenses within <= 450u of starting CC.
+    Coord3D homeAnchor;
+    if (resolveStartingBaseAnchor(homeAnchor))
+    {
+        const Real hdx = worldPos->x - homeAnchor.x;
+        const Real hdy = worldPos->y - homeAnchor.y;
+        if (hdx * hdx + hdy * hdy <= kHomeBaseSafeHarborRadius * kHomeBaseSafeHarborRadius)
+            return FALSE;
+    }
+
+    // Fast geometric pre-check against camp centers (maxChaseRadius + 250u = 750u default).
+    std::set<const ArchipelagoSlotCluster*> nearbyCamps;
+    for (std::map<AsciiString, ArchipelagoSlotCluster>::const_iterator it = m_camps.begin(); it != m_camps.end(); ++it)
+    {
+        const ArchipelagoSlotCluster& camp = it->second;
+        const Real chaseRadius = camp.maxChaseRadius > 0.0f ? camp.maxChaseRadius : 500.0f;
+        const Real exclusionRadius = chaseRadius + kBaseDefenseExclusionMargin;
+        const Real dx = worldPos->x - camp.center.x;
+        const Real dy = worldPos->y - camp.center.y;
+        if (dx * dx + dy * dy < exclusionRadius * exclusionRadius)
+            nearbyCamps.insert(&camp);
+    }
+    if (nearbyCamps.empty())
+        return FALSE;
+
+    // Block only while at least one combatant belonging to a nearby camp is still living
+    // (ignores projectiles, debris, radiation/poison/fire fields, and crashing orphaned drones).
+    for (Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+    {
+        if (!isLivingCampCombatant(obj))
+            continue;
+        const ArchipelagoSlotCluster* camp = cluster(obj);
+        if (camp && nearbyCamps.count(camp) != 0)
+            return TRUE;
+    }
+    return FALSE;
 }

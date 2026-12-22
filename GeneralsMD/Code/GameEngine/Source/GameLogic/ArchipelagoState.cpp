@@ -1750,10 +1750,13 @@ void ArchipelagoState::reconcileSupplyReserve()
     const Home* home=NULL;for(const auto& h:homes)if(player->m_apSupplyMap==h.key)home=&h;
     if(!home)return;
     Object* chosen=NULL;SupplyWarehouseDockUpdate* dock=NULL;
+    Player* neutral=ThePlayerList?ThePlayerList->getNeutralPlayer():NULL;
     static const NameKeyType key=TheNameKeyGenerator->nameToKey("SupplyWarehouseDockUpdate");
     for(Object* obj=TheGameLogic->getFirstObject();obj;obj=obj->getNextObject()){
+        Player* ctrl=obj->getControllingPlayer();
+        const Bool isNonCombatantDockOwner=ctrl&&(ctrl==neutral||ctrl->getSide().isEmpty()||ctrl->getSide().compareNoCase("Civilian")==0);
         if(obj->isEffectivelyDead()||obj->getTemplate()->getName()!="SupplyDock"
-            ||!obj->getControllingPlayer()||obj->getControllingPlayer()->getPlayerIndex()!=0)continue;
+            ||!isNonCombatantDockOwner)continue;
         const Coord3D* pos=obj->getPosition();const Real dx=pos->x-home->x,dy=pos->y-home->y;
         if(dx*dx+dy*dy>1.0f||(home->name[0]&&obj->getName()!=home->name))continue;
         auto* candidate=(SupplyWarehouseDockUpdate*)obj->findUpdateModule(key);if(!candidate)continue;

@@ -1174,8 +1174,6 @@ Bool ActionManager::canDisableVehicleViaHacking( const Object *obj, const Object
 
 	if ( TheUnlockableCheckSpawner != nullptr )
 	{
-		if ( TheUnlockableCheckSpawner->isSpawnedUnit( objectToHack ) )
-			return FALSE;
 		AsciiString hackPowerName( "SPECIAL_BLACKLOTUS_DISABLE_VEHICLE_HACK" );
 		if ( TheUnlockableCheckSpawner->isProtectionActionImmune(
 			objectToHack,
@@ -1184,7 +1182,8 @@ Bool ActionManager::canDisableVehicleViaHacking( const Object *obj, const Object
 			nullptr,
 			&hackPowerName,
 			"DISABLED_HACKED",
-			nullptr ) )
+			nullptr )
+			|| TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( objectToHack ) )
 		{
 			return FALSE;
 		}
@@ -1454,14 +1453,15 @@ Bool ActionManager::canSnipeVehicle( const Object *obj, const Object *objectToSn
 		return FALSE;
 
 	if ( TheUnlockableCheckSpawner != nullptr
-		&& TheUnlockableCheckSpawner->isProtectionActionImmune(
+		&& ( TheUnlockableCheckSpawner->isProtectionActionImmune(
 			objectToSnipe,
 			"ACTION_PILOT_SNIPE",
 			obj,
 			nullptr,
 			nullptr,
 			"DISABLED_UNMANNED",
-			"KILL_PILOT" ) )
+			"KILL_PILOT" )
+			|| TheUnlockableCheckSpawner->isSpawnedUnitProtectionTarget( objectToSnipe ) ) )
 	{
 		return FALSE;
 	}
