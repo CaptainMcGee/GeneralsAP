@@ -95,6 +95,8 @@ def _run_case(
     actions: list[dict[str, Any]],
     max_frames: int = 3600,
     telemetry_interval_frames: int = 30,
+    extra_args: list[str] | None = None,
+    options_ini_text: str | None = None,
 ) -> dict[str, Any]:
     sc_path = b.write_and_build_scenario(
         work_dir=work_dir,
@@ -115,6 +117,8 @@ def _run_case(
         runtime_dir=runtime_dir,
         out_dir=out_dir,
         timeout_sec=timeout_sec,
+        extra_args=extra_args,
+        options_ini_text=options_ini_text,
     )
     summary = receipt.get("summary") or {}
     status = "PASS" if receipt.get("passed") else "FAIL"
@@ -132,6 +136,7 @@ def _run_case(
         "wallClockSeconds": receipt.get("wallClockSeconds"),
         "finalFrame": summary.get("finalFrame"),
         "failureReason": summary.get("failureReason", ""),
+        "qolTelemetry": (summary.get("telemetry") or {}).get("qol") or {},
         "scenarioSha256": _sha256_file(sc_path),
         "summarySha256": _sha256_file(out_dir / "summary.json"),
         "eventsSha256": _sha256_file(out_dir / "events.jsonl"),
@@ -1460,6 +1465,258 @@ def run_feature_matrix(
             "phase2VisualCheckCount": wnd_res["phase2VisualCheckCount"],
             "observedTopLevelWindows": 0,
         },
+    )
+
+    # =========================================================================
+    # DELIVERABLE 7 — SuperHackers 8ff13aa92 M2 Cherry-Picks & Native QoL
+    # =========================================================================
+    qol_artifacts = b.build_foundry_v3_artifacts(
+        seed_id="hv2-07a-qol",
+        nonce="hv2-07a-qol",
+        starter_generals=[2, 3, 6],
+        money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+        received_items=[],
+    )
+    qol_noop_actions = [
+        {"type": "fast_forward", "frames": 45},
+        {"type": "assert", "label": "qol_engine_alive", "cashEquals": 5000},
+    ]
+    qol_ini_opts = (
+        "BorderlessWindow = yes\n"
+        "DisableZoomLimit = yes\n"
+        "MaxCameraHeight = 1400\n"
+        "PlayAudioInBackground = yes\n"
+        "RenderFpsFontSize = 8\n"
+    )
+    qol_ini_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="07a_qol_options_ini",
+        description="Native QoL runtime state from Options.ini (headless forces background audio off)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=qol_artifacts,
+        actions=qol_noop_actions,
+        max_frames=120,
+        options_ini_text=qol_ini_opts,
+    )
+    qol_cli_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="07a_qol_cli_precedence",
+        description="Native QoL CLI precedence over Options.ini (-maxCameraHeight 1800 -noAudioInBackground)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=qol_artifacts,
+        actions=qol_noop_actions,
+        max_frames=120,
+        options_ini_text=qol_ini_opts,
+        extra_args=["-maxCameraHeight", "1800", "-noAudioInBackground"],
+    )
+    qol_clamp_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="07a_qol_clamp_upper",
+        description="Native QoL MaxCameraHeight upper bound clamping (-maxCameraHeight 9999 -> 5000)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=qol_artifacts,
+        actions=qol_noop_actions,
+        max_frames=120,
+        extra_args=["-maxCameraHeight", "9999"],
+    )
+    qol_invalid_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="07a_qol_invalid_rejected",
+        description="Native QoL invalid MaxCameraHeight inputs (nan, invalid, -50) safely rejected",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=qol_artifacts,
+        actions=qol_noop_actions,
+        max_frames=120,
+        options_ini_text="MaxCameraHeight = nan\n",
+        extra_args=["-maxCameraHeight", "invalid", "-maxCameraHeight", "-50"],
+    )
+
+    q_ini = qol_ini_run["qolTelemetry"]
+    q_cli = qol_cli_run["qolTelemetry"]
+    q_clamp = qol_clamp_run["qolTelemetry"]
+    q_inv = qol_invalid_run["qolTelemetry"]
+    qol_runtime_checks = {
+        "iniLoadedBorderless": q_ini.get("borderlessWindow") is True,
+        "iniLoadedDisableZoomLimit": q_ini.get("disableZoomLimit") is True,
+        "iniLoadedMaxCameraHeight1400": abs(float(q_ini.get("maxCameraHeight", 0.0)) - 1400.0) < 0.5,
+        "headlessForcedBgAudioFalse": q_ini.get("playAudioInBackground") is False,
+        "winCursorsDefaultTrue": q_ini.get("winCursors") is True,
+        "cliPrecedenceMaxCameraHeight1800": abs(float(q_cli.get("maxCameraHeight", 0.0)) - 1800.0) < 0.5,
+        "cliPrecedenceAudioOverrideOff": q_cli.get("playAudioInBackgroundOverride") == 0,
+        "clampUpperBound5000": abs(float(q_clamp.get("maxCameraHeight", 0.0)) - 5000.0) < 0.5,
+        "invalidMaxCameraHeightSafeDefault": (
+            float(q_inv.get("minCameraHeight", 100.0)) <= float(q_inv.get("maxCameraHeight", 0.0)) <= 5000.0
+            and float(q_inv.get("maxCameraHeight", 0.0)) > 0.0
+        ),
+    }
+    qol_runs = [qol_ini_run, qol_cli_run, qol_clamp_run, qol_invalid_run]
+    qol_runtime_ok = all(r["passed"] for r in qol_runs) and all(qol_runtime_checks.values())
+    record(
+        "07a_qol_runtime_options_and_precedence",
+        "D7: SuperHackers 8ff13aa92 M2 & Native QoL",
+        qol_runtime_ok,
+        (
+            f"Live engine QoL telemetry verified: Options.ini (Borderless={q_ini.get('borderlessWindow')}, "
+            f"DisableZoom={q_ini.get('disableZoomLimit')}, MaxH={q_ini.get('maxCameraHeight')}, "
+            f"HeadlessBgAudio={q_ini.get('playAudioInBackground')}), CLI override MaxH={q_cli.get('maxCameraHeight')}, "
+            f"clamp 9999->{q_clamp.get('maxCameraHeight')}, invalid->safe {q_inv.get('maxCameraHeight')}"
+        ),
+        {
+            "checks": qol_runtime_checks,
+            "runs": qol_runs,
+            "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in qol_runs),
+        },
+    )
+
+    m2_artifacts = b.build_foundry_v3_artifacts(
+        seed_id="hv2-07b-m2",
+        nonce="hv2-07b-m2",
+        starter_generals=[2, 3, 6],
+        money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+        received_items=[],
+    )
+    m2_run = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="07b_m2_cherry_picks_runtime",
+        description="Live headless engine verification of M2 cherry-picks #3780 (attack priority save/load), #3820 (PDL ignores dead units), and #3823 (docking ignores mines)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=m2_artifacts,
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            # 1) #3780 — AIUpdateInterface attack priority info survives full save/load
+            {
+                "type": "spawn_unit",
+                "template": "SupW_AmericaInfantryRanger",
+                "owner": "local",
+                "tag": "prio_unit",
+                "pos": {"anchor": "local_cc", "dx": 100, "dy": 0},
+            },
+            {
+                "type": "command",
+                "verb": "set_attack_priority",
+                "tag": "prio_unit",
+                "priorityName": "APFixturePriorityTest",
+                "priorityTemplate": "Tank_ChinaTankBattlemaster",
+                "priorityValue": 50,
+            },
+            {
+                "type": "assert",
+                "label": "m2_3780_priority_before_save",
+                "tagAttackPriorityEquals": {"tag": "prio_unit", "name": "APFixturePriorityTest"},
+            },
+            {"type": "save_load", "filename": "APFixtureM2Priority.sav"},
+            {
+                "type": "assert",
+                "label": "m2_3780_priority_restored_after_load",
+                "tagAttackPriorityEquals": {"tag": "prio_unit", "name": "APFixturePriorityTest"},
+            },
+            # 2) #3820 — PointDefenseLaserUpdate targets live infantry, then ignores it once dead
+            {
+                "type": "spawn_unit",
+                "template": "AmericaTankPaladin",
+                "owner": "local",
+                "tag": "pdl_paladin",
+                "pos": {"anchor": "local_cc", "dx": 180, "dy": 80},
+            },
+            {
+                "type": "spawn_unit",
+                "template": "ChinaInfantryRedguard",
+                "owner": "enemy",
+                "tag": "pdl_target",
+                "pos": {"anchor": "local_cc", "dx": 225, "dy": 80},
+            },
+            {"type": "fast_forward", "frames": 2},
+            {
+                "type": "assert",
+                "label": "m2_3820_pdl_targets_live_infantry",
+                "pdlIgnoresDeadTarget": {
+                    "pdlTag": "pdl_paladin",
+                    "targetTag": "pdl_target",
+                    "expectTargeted": True,
+                    "requireTargetDead": False,
+                },
+            },
+            {
+                "type": "command",
+                "verb": "kill_tag",
+                "owner": "enemy",
+                "tag": "pdl_target",
+            },
+            {
+                "type": "assert",
+                "label": "m2_3820_pdl_ignores_dead_infantry",
+                "pdlIgnoresDeadTarget": {
+                    "pdlTag": "pdl_paladin",
+                    "targetTag": "pdl_target",
+                    "expectTargeted": False,
+                    "requireTargetDead": True,
+                },
+            },
+            # 3) #3823 — Units ignore KINDOF_MINE when computing docking approach positions
+            {
+                "type": "spawn_unit",
+                "template": "Tank_ChinaSupplyCenter",
+                "owner": "local",
+                "tag": "dock_center",
+                "pos": {"anchor": "local_cc", "dx": 0, "dy": 160},
+            },
+            {
+                "type": "spawn_unit",
+                "template": "Tank_ChinaVehicleSupplyTruck",
+                "owner": "local",
+                "tag": "dock_truck",
+                "pos": {"anchor": "local_cc", "dx": 70, "dy": 160},
+            },
+            {
+                "type": "spawn_unit",
+                "template": "ChinaStandardMine",
+                "owner": "local",
+                "tag": "dock_mine",
+                "pos": {"anchor": "local_cc", "dx": 115, "dy": 160},
+            },
+            {"type": "fast_forward", "frames": 2},
+            {
+                "type": "assert",
+                "label": "m2_3823_dock_approach_ignores_mine",
+                "dockApproachIgnoresMine": {
+                    "dockTag": "dock_center",
+                    "actorTag": "dock_truck",
+                    "mineTag": "dock_mine",
+                },
+            },
+        ],
+        max_frames=240,
+    )
+    record(
+        "07b_m2_cherry_picks_runtime",
+        "D7: SuperHackers 8ff13aa92 M2 & Native QoL",
+        m2_run["passed"],
+        "Live engine verified #3780 (attack priority restored across save/load), #3820 (Paladin PDL targets live infantry then skips dead), and #3823 (KINDOF_MINE ignored during dock approach)",
+        m2_run,
+    )
+
+    qol_unit_res = _run_unittest_module("scripts.tests.test_qol_options")
+    record(
+        "07c_qol_unit_contract_suite",
+        "D7: SuperHackers 8ff13aa92 M2 & Native QoL",
+        qol_unit_res["passed"],
+        f"test_qol_options: {qol_unit_res['testsRun']} tests passed (borderless, zoom math, audio preservation, cursor/FPS defaults, packager flags)",
+        qol_unit_res,
     )
 
     all_passed = all(f["passed"] for f in features) and max_windows == 0

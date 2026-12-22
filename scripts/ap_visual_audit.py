@@ -388,6 +388,15 @@ def _image_stats(png_path: Path) -> dict[str, Any]:
     }
 
 
+def _find_engine_screenshots(user_data_dir: Path) -> list[Path]:
+    cands: list[Path] = []
+    for base in (user_data_dir / "Screenshots", user_data_dir):
+        if base.is_dir():
+            for pat in ("sshot*.png", "sshot*.bmp", "sshot*.tga"):
+                cands.extend(base.glob(pat))
+    return sorted(cands, key=lambda p: p.stat().st_mtime if p.is_file() else 0.0)
+
+
 def _convert_to_png(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(src) as im:
@@ -452,10 +461,7 @@ def cmd_capture_shell(args: argparse.Namespace) -> int:
                     )
                     deadline = t0 + float(args.timeout)
                     while time.monotonic() < deadline:
-                        cands = sorted(
-                            list(user_data_dir.glob("sshot*.bmp"))
-                            + list(user_data_dir.glob("sshot*.tga"))
-                        )
+                        cands = _find_engine_screenshots(user_data_dir)
                         if cands:
                             cand = cands[-1]
                             s1 = cand.stat().st_size
@@ -540,6 +546,15 @@ class _POINT(ctypes.Structure):
 
 class _RECT(ctypes.Structure):
     _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", _RECT),
+        ("rcWork", _RECT),
+        ("dwFlags", wt.DWORD),
+    ]
 
 
 def _find_window_for_pid(pid: int) -> int | None:
@@ -669,7 +684,7 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
                     raise RuntimeError(f"generalszh.exe exited early with code {proc.returncode}")
                 if hwnd is None:
                     hwnd = _find_window_for_pid(proc.pid)
-                cands = list(user_data_dir.glob("sshot*.bmp")) + list(user_data_dir.glob("sshot*.tga"))
+                cands = _find_engine_screenshots(user_data_dir)
                 if hwnd and cands:
                     break
                 time.sleep(0.25)
@@ -740,6 +755,291 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
             print(f"[VISUAL-AUDIT] WARNING leftover processes: {leftover}", file=sys.stderr)
 
 
+def _scroll_wheel_at_client_xy(hwnd: int, cx: int, cy: int, delta: int, notches: int = 1) -> None:
+    _focus_window(hwnd)
+    l, t, _, _ = _client_screen_rect(hwnd)
+    user32.SetCursorPos(l + cx, t + cy)
+    time.sleep(0.08)
+    for _ in range(notches):
+        user32.mouse_event(0x0800, 0, 0, delta, 0)  # MOUSEEVENTF_WHEEL
+        time.sleep(0.04)
+    time.sleep(0.6)
+
+
+def _inspect_window_geometry(hwnd: int) -> dict[str, Any]:
+    GWL_STYLE = -16
+    WS_POPUP = 0x80000000
+    WS_CAPTION = 0x00C00000
+    WS_THICKFRAME = 0x00040000
+    MONITOR_DEFAULTTOPRIMARY = 1
+
+    style = ctypes.c_uint32(user32.GetWindowLongW(hwnd, GWL_STYLE)).value
+    wrect = _RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(wrect))
+    crect = _RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(crect))
+    hmon = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
+    mi = _MONITORINFO()
+    mi.cbSize = ctypes.sizeof(_MONITORINFO)
+    user32.GetMonitorInfoW(hmon, ctypes.byref(mi))
+    mrect = mi.rcMonitor
+    return {
+        "hwnd": int(hwnd),
+        "styleHex": f"0x{style:08X}",
+        "hasPopup": bool(style & WS_POPUP),
+        "hasCaption": bool(style & WS_CAPTION),
+        "hasThickFrame": bool(style & WS_THICKFRAME),
+        "windowRect": [wrect.left, wrect.top, wrect.right, wrect.bottom],
+        "windowSize": [wrect.right - wrect.left, wrect.bottom - wrect.top],
+        "clientSize": [crect.right - crect.left, crect.bottom - crect.top],
+        "monitorRect": [mrect.left, mrect.top, mrect.right, mrect.bottom],
+        "monitorSize": [mrect.right - mrect.left, mrect.bottom - mrect.top],
+        "coversFullMonitor": (
+            wrect.left == mrect.left
+            and wrect.top == mrect.top
+            and wrect.right == mrect.right
+            and wrect.bottom == mrect.bottom
+        ),
+    }
+
+
+def cmd_capture_qol(args: argparse.Namespace) -> int:
+    exe = VISUAL_RUNTIME_DIR / "generalszh.exe"
+    if not exe.is_file():
+        raise FileNotFoundError(f"Staged exe missing at {exe}; run 'stage' first")
+
+    review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
+    review_flag.parent.mkdir(parents=True, exist_ok=True)
+    qol_dir = VISUAL_SHOTS_DIR / "qol"
+    qol_dir.mkdir(parents=True, exist_ok=True)
+    receipt: dict[str, Any] = {}
+
+    # 1) Live Borderless Fullscreen Windowed (-win -borderless)
+    print("[VISUAL-AUDIT] QoL 1/3: Live borderless fullscreen windowed check ...", flush=True)
+    run_dir = VISUAL_RUNS_DIR / "qol_borderless"
+    user_data_dir = run_dir / "UserData"
+    _seed_user_data_dir(user_data_dir)
+    review_flag.write_text("mainmenu\n", encoding="ascii")
+    proc: subprocess.Popen | None = None
+    try:
+        with (run_dir / "stdout.log").open("wb") as out_f, (run_dir / "stderr.log").open("wb") as err_f:
+            proc = subprocess.Popen(
+                [
+                    str(exe),
+                    "-win",
+                    "-borderless",
+                    "-noaudio",
+                    "-quickstart",
+                    "-noshellmap",
+                    "-userDataDir",
+                    str(user_data_dir),
+                ],
+                cwd=str(VISUAL_RUNTIME_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=err_f,
+            )
+            deadline = time.monotonic() + 25.0
+            hwnd = None
+            shot_file = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"borderless run exited early rc={proc.returncode}")
+                if hwnd is None:
+                    hwnd = _find_window_for_pid(proc.pid)
+                cands = _find_engine_screenshots(user_data_dir)
+                if hwnd and cands:
+                    shot_file = cands[-1]
+                    time.sleep(0.5)
+                    break
+                time.sleep(0.25)
+            if not hwnd or not shot_file:
+                raise RuntimeError("borderless run did not produce window/screenshot")
+            geom = _inspect_window_geometry(hwnd)
+            out_png = qol_dir / "qol_borderless_window.png"
+            _convert_to_png(shot_file, out_png)
+            stats = _image_stats(out_png)
+            borderless_ok = (
+                geom["hasPopup"]
+                and not geom["hasCaption"]
+                and not geom["hasThickFrame"]
+                and geom["coversFullMonitor"]
+                and stats["nonBlank"]
+            )
+            receipt["borderless"] = {
+                "passed": borderless_ok,
+                "geometry": geom,
+                "pngPath": str(out_png),
+                **stats,
+            }
+            print(
+                f"  -> {'PASS' if borderless_ok else 'FAIL'} | style={geom['styleHex']} "
+                f"win={geom['windowSize']} mon={geom['monitorSize']} fullMon={geom['coversFullMonitor']}",
+                flush=True,
+            )
+    finally:
+        _kill_proc_tree(proc)
+        review_flag.unlink(missing_ok=True)
+
+    # 2) Live Unlocked Zoom / MaxCameraHeight=1400 in Tank battlefield
+    print("[VISUAL-AUDIT] QoL 2/3: Live unlocked zoom (-noZoomLimit -maxCameraHeight 1400) ...", flush=True)
+    run_dir = VISUAL_RUNS_DIR / "qol_zoom_1400"
+    user_data_dir = run_dir / "UserData"
+    _seed_user_data_dir(user_data_dir)
+    review_flag.write_text("mission-intel\n", encoding="ascii")
+    proc = None
+    try:
+        with (run_dir / "stdout.log").open("wb") as out_f, (run_dir / "stderr.log").open("wb") as err_f:
+            proc = subprocess.Popen(
+                [
+                    str(exe),
+                    "-win",
+                    "-noaudio",
+                    "-quickstart",
+                    "-noshellmap",
+                    "-xres",
+                    "1280",
+                    "-yres",
+                    "720",
+                    "-noZoomLimit",
+                    "-maxCameraHeight",
+                    "1400",
+                    "-userDataDir",
+                    str(user_data_dir),
+                ],
+                cwd=str(VISUAL_RUNTIME_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=err_f,
+            )
+            deadline = time.monotonic() + 25.0
+            hwnd = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"zoom run exited early rc={proc.returncode}")
+                if hwnd is None:
+                    hwnd = _find_window_for_pid(proc.pid)
+                if hwnd and _find_engine_screenshots(user_data_dir):
+                    break
+                time.sleep(0.25)
+            if not hwnd:
+                raise RuntimeError("zoom run could not find window")
+            review_flag.unlink(missing_ok=True)
+            time.sleep(0.8)
+            _click_client_xy(hwnd, args.launch_x, args.launch_y)
+            time.sleep(float(args.load_wait))
+
+            before_png = qol_dir / "qol_zoom_before.png"
+            after_png = qol_dir / "qol_zoom_unlocked_1400.png"
+            before_stats = _grab_client_png(hwnd, before_png, pid=proc.pid)
+            _scroll_wheel_at_client_xy(hwnd, 640, 320, -120, notches=35)
+            time.sleep(1.0)
+            after_stats = _grab_client_png(hwnd, after_png, pid=proc.pid)
+
+            with Image.open(before_png) as a, Image.open(after_png) as b_im:
+                da = list(a.resize((64, 36)).convert("RGB").getdata())
+                db = list(b_im.resize((64, 36)).convert("RGB").getdata())
+                mean_diff = round(
+                    sum(abs(x[0] - y[0]) + abs(x[1] - y[1]) + abs(x[2] - y[2]) for x, y in zip(da, db))
+                    / (3 * len(da)),
+                    2,
+                )
+            zoom_ok = before_stats["nonBlank"] and after_stats["nonBlank"] and mean_diff > 5.0
+            receipt["unlockedZoom"] = {
+                "passed": zoom_ok,
+                "meanPixelDiffBeforeVsAfterZoomOut": mean_diff,
+                "before": {"pngPath": str(before_png), **before_stats},
+                "after": {"pngPath": str(after_png), **after_stats},
+            }
+            print(
+                f"  -> {'PASS' if zoom_ok else 'FAIL'} | pixelDiff={mean_diff} | after={after_png}",
+                flush=True,
+            )
+    finally:
+        _kill_proc_tree(proc)
+        review_flag.unlink(missing_ok=True)
+
+    # 3) Live PlayAudioInBackground startup stability (real audio init, NO -noaudio, bounded)
+    print("[VISUAL-AUDIT] QoL 3/3: Live PlayAudioInBackground startup smoke (real audio enabled) ...", flush=True)
+    run_dir = VISUAL_RUNS_DIR / "qol_audio_bg"
+    user_data_dir = run_dir / "UserData"
+    _seed_user_data_dir(user_data_dir)
+    (user_data_dir / "Options.ini").write_text("PlayAudioInBackground = yes\n", encoding="utf-8")
+    review_flag.write_text("hub\n", encoding="ascii")
+    proc = None
+    try:
+        with (run_dir / "stdout.log").open("wb") as out_f, (run_dir / "stderr.log").open("wb") as err_f:
+            proc = subprocess.Popen(
+                [
+                    str(exe),
+                    "-win",
+                    "-quickstart",
+                    "-noshellmap",
+                    "-xres",
+                    "800",
+                    "-yres",
+                    "600",
+                    "-playAudioInBackground",
+                    "-userDataDir",
+                    str(user_data_dir),
+                ],
+                cwd=str(VISUAL_RUNTIME_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=err_f,
+            )
+            deadline = time.monotonic() + 25.0
+            hwnd = None
+            shot_file = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"audio_bg run exited early rc={proc.returncode}")
+                if hwnd is None:
+                    hwnd = _find_window_for_pid(proc.pid)
+                cands = _find_engine_screenshots(user_data_dir)
+                if hwnd and cands:
+                    shot_file = cands[-1]
+                    # Briefly minimize/unfocus window for 1.5s to verify unfocused audio path stays stable
+                    user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+                    time.sleep(1.5)
+                    break
+                time.sleep(0.25)
+            still_alive = proc.poll() is None
+            if not shot_file or not still_alive:
+                raise RuntimeError("audio_bg run did not stay alive while unfocused")
+            out_png = qol_dir / "qol_audio_bg_smoke.png"
+            _convert_to_png(shot_file, out_png)
+            stats = _image_stats(out_png)
+            audio_ok = still_alive and stats["nonBlank"]
+            receipt["playAudioInBackground"] = {
+                "passed": audio_ok,
+                "stayedAliveWhileUnfocused": still_alive,
+                "pngPath": str(out_png),
+                **stats,
+            }
+            print(
+                f"  -> {'PASS' if audio_ok else 'FAIL'} | aliveWhileUnfocused={still_alive} | {out_png}",
+                flush=True,
+            )
+    finally:
+        _kill_proc_tree(proc)
+        review_flag.unlink(missing_ok=True)
+
+    leftover = _count_running_generals()
+    all_ok = (
+        receipt["borderless"]["passed"]
+        and receipt["unlockedZoom"]["passed"]
+        and receipt["playAudioInBackground"]["passed"]
+        and not leftover
+    )
+    receipt["passed"] = all_ok
+    receipt["leftoverProcesses"] = leftover
+    receipt_path = qol_dir / "qol-visual-receipt.json"
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(f"[VISUAL-AUDIT] QOL DONE | passed={all_ok} | leftoverProcs={len(leftover)} | receipt={receipt_path}", flush=True)
+    return 0 if all_ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Phase 2 isolated visual audit runner")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -763,6 +1063,12 @@ def build_parser() -> argparse.ArgumentParser:
     ci.add_argument("--load-wait", type=float, default=16.0)
     ci.add_argument("--select-key", choices=("dozer", "cc"), default="dozer")
     ci.set_defaults(func=cmd_capture_ingame)
+
+    cq = sub.add_parser("capture-qol", help="Verify live borderless window, unlocked zoom, and background audio")
+    cq.add_argument("--launch-x", type=int, default=1060)
+    cq.add_argument("--launch-y", type=int, default=676)
+    cq.add_argument("--load-wait", type=float, default=18.0)
+    cq.set_defaults(func=cmd_capture_qol)
     return p
 
 

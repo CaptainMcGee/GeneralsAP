@@ -23,11 +23,13 @@
 #include "GameLogic/APTestFixture.h"
 
 #include "Common/ActionManager.h"
+#include "Common/AudioSettings.h"
 #include "Common/BuildAssistant.h"
 #include "Common/DataChunk.h"
 #include "Common/DisabledTypes.h"
 #include "Common/Energy.h"
 #include "Common/FileSystem.h"
+#include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
@@ -52,6 +54,7 @@
 #include "GameClient/ClientInstance.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Shell.h"
+#include "GameClient/View.h"
 
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
@@ -67,7 +70,9 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/CreateModule.h"
+#include "GameLogic/Module/DockUpdate.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
+#include "GameLogic/Module/PointDefenseLaserUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
@@ -3254,6 +3259,79 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		return true;
 	}
 
+	if (verb == "set_attack_priority")
+	{
+		if (TheScriptEngine == nullptr)
+		{
+			detail = "TheScriptEngine is null";
+			return false;
+		}
+		const std::string priorityName = optString(action, "priorityName", "");
+		if (priorityName.empty())
+		{
+			detail = "command 'set_attack_priority' requires 'priorityName'";
+			return false;
+		}
+		struct ScriptEngineAttackInfoAccessor : public ScriptEngine
+		{
+			AttackPriorityInfo* fixtureFindAttackInfo(const AsciiString& name, Bool addIfNotFound)
+			{
+				return findAttackInfo(name, addIfNotFound);
+			}
+		};
+		AttackPriorityInfo* info = static_cast<ScriptEngineAttackInfoAccessor*>(TheScriptEngine)
+			->fixtureFindAttackInfo(AsciiString(priorityName.c_str()), TRUE);
+		if (info == nullptr)
+		{
+			detail = "failed to allocate AttackPriorityInfo '" + priorityName + "'";
+			return false;
+		}
+		const std::string priorityTemplate = optString(action, "priorityTemplate", "");
+		if (!priorityTemplate.empty() && TheThingFactory != nullptr)
+		{
+			if (const ThingTemplate* tmpl = TheThingFactory->findTemplate(AsciiString(priorityTemplate.c_str())))
+			{
+				info->setPriority(tmpl, optInt(action, "priorityValue", 50));
+			}
+		}
+		size_t dispatched = 0;
+		for (size_t i = 0; i < actors.size(); ++i)
+		{
+			if (AIUpdateInterface* ai = actors[i]->getAIUpdateInterface())
+			{
+				ai->setAttackInfo(info);
+				++dispatched;
+			}
+		}
+		if (dispatched == 0)
+		{
+			detail = "selected object(s) lack AIUpdateInterface for command 'set_attack_priority'";
+			return false;
+		}
+		detail = "set_attack_priority '" + priorityName + "' on " + std::to_string(dispatched) + " unit(s)";
+		return true;
+	}
+
+	if (verb == "kill_tag")
+	{
+		size_t dispatched = 0;
+		for (size_t i = 0; i < actors.size(); ++i)
+		{
+			if (actors[i] != nullptr && !actors[i]->isEffectivelyDead())
+			{
+				actors[i]->kill(DAMAGE_UNRESISTABLE, DEATH_NORMAL);
+				++dispatched;
+			}
+		}
+		if (dispatched == 0)
+		{
+			detail = "command 'kill_tag' found no live actors";
+			return false;
+		}
+		detail = "kill_tag killed " + std::to_string(dispatched) + " unit(s)";
+		return true;
+	}
+
 	detail = "unsupported command verb: " + verb;
 	return false;
 }
@@ -3977,6 +4055,7 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		"tagHasUpgrade", "tagLacksUpgrade", "hasRadar", "radarInterferenceActive", "productionDelayActive",
 		"localTemplateCountEquals", "templatePurchaseCostEquals", "capturePreparationFramesEquals",
 		"workerSupplyBoostEquals", "supplyIncomeMin",
+		"tagAttackPriorityEquals", "pdlIgnoresDeadTarget", "dockApproachIgnoresMine",
 		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "checkKillsMin", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
 	};
 
@@ -4720,6 +4799,150 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		const int gotIncome = (local && local->getScoreKeeper()) ? local->getScoreKeeper()->getTotalMoneyEarned() : 0;
 		if (gotIncome < minIncome)
 			failures.push_back("supplyIncomeMin expected >=" + std::to_string(minIncome) + " got " + std::to_string(gotIncome));
+	}
+	if (hasKey(action, "tagAttackPriorityEquals"))
+	{
+		const JsonValue* spec = action.get("tagAttackPriorityEquals");
+		if (spec == nullptr || spec->type != JsonValue::JSON_OBJECT)
+		{
+			failures.push_back("tagAttackPriorityEquals must be a JSON object");
+		}
+		else
+		{
+			const std::string tag = optString(*spec, "tag", "");
+			const std::string wantName = optString(*spec, "name", "");
+			Object* o = findTaggedObject(tag);
+			AIUpdateInterface* ai = o ? o->getAIUpdateInterface() : nullptr;
+			if (o == nullptr || o->isEffectivelyDead())
+				failures.push_back("tagAttackPriorityEquals tag '" + tag + "' not alive");
+			else if (ai == nullptr)
+				failures.push_back("tagAttackPriorityEquals tag '" + tag + "' lacks AIUpdateInterface");
+			else
+			{
+				const AttackPriorityInfo* info = ai->getAttackInfo();
+				if (info == nullptr)
+					failures.push_back("tagAttackPriorityEquals '" + tag + "' expected '" + wantName + "' got <null>");
+				else if (info->getName().compareNoCase(wantName.c_str()) != 0)
+					failures.push_back("tagAttackPriorityEquals '" + tag + "' expected '" + wantName + "' got '" + std::string(info->getName().str()) + "'");
+			}
+		}
+	}
+	if (hasKey(action, "pdlIgnoresDeadTarget"))
+	{
+		const JsonValue* spec = action.get("pdlIgnoresDeadTarget");
+		if (spec == nullptr || spec->type != JsonValue::JSON_OBJECT)
+		{
+			failures.push_back("pdlIgnoresDeadTarget must be a JSON object");
+		}
+		else
+		{
+			const std::string pdlTag = optString(*spec, "pdlTag", "");
+			const std::string targetTag = optString(*spec, "targetTag", "");
+			const bool expectTargeted = optBool(*spec, "expectTargeted", false);
+			const bool requireTargetDead = optBool(*spec, "requireTargetDead", !expectTargeted);
+			Object* pdlObj = findTaggedObject(pdlTag);
+			Object* targetObj = findTaggedObject(targetTag);
+			if (pdlObj == nullptr || pdlObj->isEffectivelyDead())
+			{
+				failures.push_back("pdlIgnoresDeadTarget pdlTag '" + pdlTag + "' not alive");
+			}
+			else if (targetObj == nullptr)
+			{
+				failures.push_back("pdlIgnoresDeadTarget targetTag '" + targetTag + "' not found");
+			}
+			else
+			{
+				if (requireTargetDead && !targetObj->isEffectivelyDead())
+					failures.push_back("pdlIgnoresDeadTarget targetTag '" + targetTag + "' expected dead");
+				PointDefenseLaserUpdate* pdlMod = nullptr;
+				static const NameKeyType kPdlKey = NAMEKEY("PointDefenseLaserUpdate");
+				for (BehaviorModule** m = pdlObj->getBehaviorModules(); m != nullptr && *m != nullptr; ++m)
+				{
+					if ((*m)->getModuleNameKey() == kPdlKey)
+					{
+						pdlMod = static_cast<PointDefenseLaserUpdate*>(*m);
+						break;
+					}
+				}
+				if (pdlMod == nullptr)
+				{
+					failures.push_back("pdlIgnoresDeadTarget pdlTag '" + pdlTag + "' lacks PointDefenseLaserUpdate");
+				}
+				else
+				{
+					Object* scanned = pdlMod->scanClosestTarget();
+					const bool gotTargeted = (scanned == targetObj);
+					if (gotTargeted != expectTargeted)
+					{
+						failures.push_back(
+							"pdlIgnoresDeadTarget pdlTag='" + pdlTag + "' targetTag='" + targetTag
+							+ "' expected targeted=" + (expectTargeted ? "true" : "false")
+							+ " got " + (gotTargeted ? "true" : "false")
+							+ " (targetDead=" + (targetObj->isEffectivelyDead() ? "true" : "false") + ")"
+						);
+					}
+				}
+			}
+		}
+	}
+	if (hasKey(action, "dockApproachIgnoresMine"))
+	{
+		const JsonValue* spec = action.get("dockApproachIgnoresMine");
+		if (spec == nullptr || spec->type != JsonValue::JSON_OBJECT)
+		{
+			failures.push_back("dockApproachIgnoresMine must be a JSON object");
+		}
+		else if (ThePartitionManager == nullptr)
+		{
+			failures.push_back("dockApproachIgnoresMine ThePartitionManager is null");
+		}
+		else
+		{
+			const std::string dockTag = optString(*spec, "dockTag", "");
+			const std::string actorTag = optString(*spec, "actorTag", "");
+			const std::string mineTag = optString(*spec, "mineTag", "");
+			Object* dockObj = findTaggedObject(dockTag);
+			Object* actorObj = findTaggedObject(actorTag);
+			Object* mineObj = findTaggedObject(mineTag);
+			DockUpdateInterface* dock = dockObj ? dockObj->getDockUpdateInterface() : nullptr;
+			if (dockObj == nullptr || dockObj->isEffectivelyDead() || dock == nullptr)
+				failures.push_back("dockApproachIgnoresMine dockTag '" + dockTag + "' lacks live DockUpdateInterface");
+			else if (actorObj == nullptr || actorObj->isEffectivelyDead())
+				failures.push_back("dockApproachIgnoresMine actorTag '" + actorTag + "' not alive");
+			else if (mineObj == nullptr || mineObj->isEffectivelyDead() || !mineObj->isKindOf(KINDOF_MINE))
+				failures.push_back("dockApproachIgnoresMine mineTag '" + mineTag + "' is not a live KINDOF_MINE object");
+			else
+			{
+				Coord3D minePos = *mineObj->getPosition();
+				Coord3D foundNoIgnore = minePos;
+				FindPositionOptions fpNoIgnore;
+				fpNoIgnore.minRadius = 0.0f;
+				fpNoIgnore.maxRadius = 0.0f;
+				fpNoIgnore.sourceToPathToDest = actorObj;
+				const Bool blockedWithoutIgnore = !ThePartitionManager->findPositionAround(&minePos, &fpNoIgnore, &foundNoIgnore);
+				if (!blockedWithoutIgnore)
+					failures.push_back("dockApproachIgnoresMine negative control failed: mine did not block findPositionAround without ignoreKindOfMask");
+
+				Coord3D foundIgnoreMine = minePos;
+				FindPositionOptions fpIgnoreMine;
+				fpIgnoreMine.minRadius = 0.0f;
+				fpIgnoreMine.maxRadius = 0.0f;
+				fpIgnoreMine.sourceToPathToDest = actorObj;
+				fpIgnoreMine.ignoreKindOfMask = MAKE_KINDOF_MASK(KINDOF_MINE);
+				const Bool allowedWithIgnore = ThePartitionManager->findPositionAround(&minePos, &fpIgnoreMine, &foundIgnoreMine);
+				if (!allowedWithIgnore)
+					failures.push_back("dockApproachIgnoresMine positive control failed: findPositionAround with ignoreKindOfMask(KINDOF_MINE) was blocked");
+
+				Coord3D approachPos;
+				approachPos.zero();
+				Int approachIdx = -1;
+				const Bool reserved = dock->reserveApproachPosition(actorObj, &approachPos, &approachIdx);
+				if (reserved)
+					dock->cancelDock(actorObj);
+				if (!reserved || !std::isfinite(approachPos.x) || !std::isfinite(approachPos.y))
+					failures.push_back("dockApproachIgnoresMine DockUpdate::reserveApproachPosition failed");
+			}
+		}
 	}
 	if (hasKey(action, "isVictorious"))
 	{
@@ -6091,6 +6314,15 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"actionsExecuted\":" << m_actionsExecuted
 		<< ",\"victory\":" << (m_observedVictory ? "true" : "false")
 		<< ",\"defeat\":" << (m_observedDefeat ? "true" : "false")
+		<< "}"
+		<< ",\"qol\":{\"borderlessWindow\":" << ((TheGlobalData && TheGlobalData->m_borderlessWindow) ? "true" : "false")
+		<< ",\"disableZoomLimit\":" << ((TheGlobalData && TheGlobalData->m_disableZoomLimit) ? "true" : "false")
+		<< ",\"effectiveZoomLimited\":" << ((TheTacticalView == nullptr || TheTacticalView->isZoomLimited()) ? "true" : "false")
+		<< ",\"maxCameraHeight\":" << (TheGlobalData ? TheGlobalData->m_maxCameraHeight : 0.0f)
+		<< ",\"minCameraHeight\":" << (TheGlobalData ? TheGlobalData->m_minCameraHeight : 0.0f)
+		<< ",\"playAudioInBackground\":" << ((TheAudio && TheAudio->getAudioSettings() && TheAudio->getAudioSettings()->m_playAudioInBackground) ? "true" : "false")
+		<< ",\"playAudioInBackgroundOverride\":" << (TheGlobalData ? TheGlobalData->m_playAudioInBackgroundOverride : -1)
+		<< ",\"winCursors\":" << ((TheGlobalData && TheGlobalData->m_winCursors) ? "true" : "false")
 		<< "}";
 	if (includeWallClockMs)
 		out << ",\"wallClockMs\":" << wallMs;

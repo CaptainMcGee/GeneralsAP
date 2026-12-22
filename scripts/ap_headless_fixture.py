@@ -691,6 +691,8 @@ def run_scenario(
     out_dir: Path | None = None,
     timeout_sec: float = 150.0,
     user_data_dir: Path | None = None,
+    extra_args: list[str] | None = None,
+    options_ini_text: str | None = None,
 ) -> dict[str, Any]:
     scenario_path = scenario_path.resolve()
     if not scenario_path.is_file():
@@ -713,6 +715,8 @@ def run_scenario(
         user_data_dir = user_data_dir.resolve()
     (user_data_dir / "Save").mkdir(parents=True, exist_ok=True)
     (user_data_dir / "Archipelago").mkdir(parents=True, exist_ok=True)
+    if options_ini_text is not None:
+        (user_data_dir / "Options.ini").write_text(options_ini_text, encoding="utf-8")
 
     staged_bridge_info: dict[str, Any] = {}
     runner_setup = scenario_doc.get("runnerSetup")
@@ -743,6 +747,7 @@ def run_scenario(
         str(exe_path),
         "-headless",
         "-noFPSLimit",
+        *(extra_args or []),
         "-userDataDir",
         str(user_data_dir),
         "-apTestFixture",
