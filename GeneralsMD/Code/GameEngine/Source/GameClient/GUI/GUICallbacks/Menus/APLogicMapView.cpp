@@ -3720,7 +3720,7 @@ static void drawUniversalInspectorDossier(
 		isHoverPreview ? th.waterLine.toColor() : th.textMuted.toColor(), box.w - sc(110));
 	if (!isHoverPreview && target.kind != INSPECT_MAP_SUMMARY && g_view.activeTab == TAB_MAP)
 	{
-		Int ubW = sc(92, 68);
+		Int ubW = (std::max)(sc(104, 72), measureTextW(g_view.fontMicroBold, "MAP INFO") + sc(18, 12));
 		Int ubX = box.x + box.w - ubW - sc(6);
 		Int ubY = box.y + sc(3);
 		Int ubH = modeH - sc(4);
@@ -4060,7 +4060,7 @@ static void drawUniversalInspectorDossier(
 			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, unitCntLbl) - sc(12, 6), sy + padLblY, unitCntLbl, th.textMuted.withAlpha(185));
 			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, "GUARD ZONE") - sc(12, 6), sy + padH - measureTextH(g_view.fontMicro) - padLblY, "GUARD ZONE", th.textMuted.withAlpha(185));
 
-			Int sqSz = (std::min)(sc(34, 20), (std::max)(14, (padH - sc(26, 14)) / 2));
+			Int sqSz = (std::min)(sc(38, 24), (std::max)(18, (padH - sc(22, 12)) / 2));
 			const UnitCheckData* firstHinted = nullptr;
 			Int unitN = static_cast<Int>(c.units.size());
 			for (Int ui = 0; ui < unitN; ++ui)
@@ -5141,6 +5141,7 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	const char* mapBarNames[kMapCount] = { "AirForce", "Laser", "SuperWep", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
 	const char* mapBarShortNames[kMapCount] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
 	const char* mapBarCodeNames[kMapCount] = { "AIR", "LASR", "SUPW", "TANK", "NUKE", "STLH", "TOXN", "BOSS" };
+	const char* mapBarTinyNames[kMapCount] = { "AIR", "LAS", "SUP", "TNK", "NUK", "STL", "TOX", "BOS" };
 	for (Int i = 0; i < kMapCount; ++i)
 	{
 		std::string mk = kMapOrder[i];
@@ -5183,9 +5184,11 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 		GameFont* tabLblFont = (measureTextW(g_view.fontSmallBold, lbl) <= textW) ? g_view.fontSmallBold : g_view.fontMicroBold;
 		if (measureTextW(tabLblFont, lbl) > textW)
 		{
-			// Last tier before ellipsizing: the 4-letter emblem codes used elsewhere in the shell.
+			// Last tiers before ellipsizing: 4-letter emblem codes, then 3-letter codes at 600p.
 			lbl = isLive ? ("*" + std::string(mapBarCodeNames[i])) : std::string(mapBarCodeNames[i]);
 			tabLblFont = g_view.fontMicroBold;
+			if (measureTextW(tabLblFont, lbl) > textW)
+				lbl = isLive ? ("*" + std::string(mapBarTinyNames[i])) : std::string(mapBarTinyNames[i]);
 		}
 		Color tc = (sel || hov) ? th.cornerTick.toColor()
 			: isMirror ? th.textMuted.toColor()
