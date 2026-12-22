@@ -455,6 +455,10 @@ def cmd_capture_shell(args: argparse.Namespace) -> int:
                         cands = sorted(
                             list(user_data_dir.glob("sshot*.bmp"))
                             + list(user_data_dir.glob("sshot*.tga"))
+                            + list(user_data_dir.glob("sshot*.png"))
+                            + list((user_data_dir / "Screenshots").glob("sshot*.png"))
+                            + list((user_data_dir / "Screenshots").glob("sshot*.bmp"))
+                            + list((user_data_dir / "Screenshots").glob("sshot*.tga"))
                         )
                         if cands:
                             cand = cands[-1]
@@ -669,7 +673,14 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
                     raise RuntimeError(f"generalszh.exe exited early with code {proc.returncode}")
                 if hwnd is None:
                     hwnd = _find_window_for_pid(proc.pid)
-                cands = list(user_data_dir.glob("sshot*.bmp")) + list(user_data_dir.glob("sshot*.tga"))
+                cands = (
+                    list(user_data_dir.glob("sshot*.bmp"))
+                    + list(user_data_dir.glob("sshot*.tga"))
+                    + list(user_data_dir.glob("sshot*.png"))
+                    + list((user_data_dir / "Screenshots").glob("sshot*.png"))
+                    + list((user_data_dir / "Screenshots").glob("sshot*.bmp"))
+                    + list((user_data_dir / "Screenshots").glob("sshot*.tga"))
+                )
                 if hwnd and cands:
                     break
                 time.sleep(0.25)

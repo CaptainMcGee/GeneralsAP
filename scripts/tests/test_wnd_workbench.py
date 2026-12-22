@@ -312,8 +312,12 @@ def test_ap_wnd_fonts_follow_reset_palette() -> None:
         ("Generals", "15", "0"),
         ("Generals", "14", "0"),
         ("Generals", "13", "0"),
-        ("Arial", "12", "0"),
+        ("Arial", "22", "1"),
+        ("Arial", "20", "1"),
+        ("Arial", "16", "1"),
+        ("Arial", "14", "1"),
         ("Arial", "13", "0"),
+        ("Arial", "12", "0"),
         ("Arial", "11", "0"),
     }
     wnd_root = REPO / "Data/Archipelago/UI/Wnd"
