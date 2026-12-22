@@ -28,6 +28,8 @@ param(
     [string]$CandidateAssetsDir = "",
     [string]$CandidateBinding = "",
     [string]$NativeBuildReceipt = "",
+    [string]$D3d8DllPath = "",
+    [switch]$EnableQoLLaunchFlags,
     [switch]$NoZip
 )
 
@@ -281,6 +283,17 @@ function New-StagedAlphaPackage {
             throw "Prepared runtime missing required package overlay file: $requiredPath"
         }
     }
+    $d3d8Bundled = $false
+    if ($D3d8DllPath) {
+        $d3d8FullPath = [System.IO.Path]::GetFullPath($D3d8DllPath)
+        if (-not (Test-Path -LiteralPath $d3d8FullPath -PathType Leaf)) {
+            throw "D3d8DllPath does not exist: $d3d8FullPath"
+        }
+        Assert-NoReparsePath -Path $d3d8FullPath
+        Copy-Item -LiteralPath $d3d8FullPath -Destination (Join-Path $gameRoot "d3d8.dll") -Force
+        $copiedFiles.Add("d3d8.dll") | Out-Null
+        $d3d8Bundled = $true
+    }
     $binding = $null
     if ($contentBound) {
         Copy-IfPresent -SourceRoot $CandidateAssetsDir -RelativePath "Data\APCampMarauder.ini" -DestinationRoot $gameRoot -CopiedFiles $copiedFiles
@@ -388,10 +401,16 @@ This overlay package is valid only for harness or overlay inspection. For releas
     Copy-Item -LiteralPath (Join-Path $repoRoot "TESTING.md") -Destination (Join-Path $docsRoot "TESTING.md") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE.md") -Destination (Join-Path $docsRoot "LICENSE.md") -Force
 
+    $runLaunchLine = if ($EnableQoLLaunchFlags) {
+        'start "" "generalszh.exe" -win -quickstart -winCursors -userDataDir ".\UserData\"'
+    }
+    else {
+        'start "" "generalszh.exe" -win -userDataDir ".\UserData\"'
+    }
     @"
 @echo off
 pushd "%~dp0"
-start "" "generalszh.exe" -win -userDataDir ".\UserData\"
+$runLaunchLine
 popd
 "@ | Set-Content -LiteralPath (Join-Path $gameRoot "Run-GeneralsAP.cmd") -Encoding ASCII
     $copiedFiles.Add("Run-GeneralsAP.cmd") | Out-Null
@@ -508,6 +527,18 @@ The game and bridge share the selected clone's UserData\Archipelago directory.
         "Content-bound Foundry inspection package. Runtime and bridge acceptance and corresponding-source distribution are separate release steps."
     }
     else { "GeneralsAP alpha overlay staging package." }
+    $d3d8Note = if ($d3d8Bundled) {
+        "Optional d3d8.dll wrapper included in payload\Game\d3d8.dll (supplied via -D3d8DllPath)."
+    }
+    else {
+        "No external d3d8.dll wrapper is bundled. Retail-1.04 GenTool is binary-incompatible with custom-compiled SuperHackers executables; pass -D3d8DllPath <path> only if supplying a compatible DX8 wrapper (e.g., d3d8to9/DXVK)."
+    }
+    $qolNote = if ($EnableQoLLaunchFlags) {
+        "Run-GeneralsAP.cmd enables native SuperHackers QoL launch flags (-quickstart -winCursors)."
+    }
+    else {
+        "Run-GeneralsAP.cmd uses default flags (-win -userDataDir "".\UserData\""). Pass -EnableQoLLaunchFlags to enable -quickstart -winCursors, or add -fps <N>, -noFPSLimit, or -noCameraConstraints manually."
+    }
     @"
 $packagePurpose
 
@@ -516,6 +547,10 @@ This package is not a standalone Zero Hour install.
 Apply payload\Game onto a cloned healthy Zero Hour runtime. Use payload\Docs\BRIDGE-SETUP.txt for bridge and launch setup.
 See payload\Docs\LICENSE.md and payload\Docs\SOURCE.txt for license and source details.
 Do not copy retail .big archives into this package.
+
+QoL & Graphics Notes:
+- $qolNote
+- $d3d8Note
 "@ | Set-Content -LiteralPath (Join-Path $packageRoot "README-PACKAGE.txt") -Encoding UTF8
 
     Assert-NoRetailArchives -PackageRoot $packageRoot
