@@ -46,6 +46,10 @@
 
 #include "GameNetwork/IPEnumeration.h"
 
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+
 OptionPreferences::OptionPreferences()
 {
 	loadFromIniFile();
@@ -939,10 +943,21 @@ Real OptionPreferences::getMaxCameraHeight() const
 	if (it == end())
 		return 0.0f;
 
-	const Real height = (Real)atof(it->second.str());
-	if (height <= 0.0f)
+	const char *str = it->second.str();
+	if (!str || *str == '\0')
+		return 0.0f;
+
+	char *endptr = nullptr;
+	const double parsed = std::strtod(str, &endptr);
+	if (endptr == str)
+		return 0.0f;
+
+	while (*endptr != '\0' && std::isspace(static_cast<unsigned char>(*endptr)))
+		++endptr;
+
+	if (*endptr != '\0' || !std::isfinite(parsed) || parsed <= 0.0)
 		return 0.0f;
 
 	const Real minHeight = TheGlobalData ? TheGlobalData->m_minCameraHeight : 100.0f;
-	return clamp(minHeight, height, 5000.0f);
+	return clamp(minHeight, static_cast<Real>(parsed), 5000.0f);
 }

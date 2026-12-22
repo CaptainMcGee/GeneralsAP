@@ -714,9 +714,10 @@ static void saveOptions()
 	// Play audio in background
 	{
 		Bool enabled = pref->getPlayAudioInBackground();
-		AsciiString prefString;
-		prefString = enabled ? "yes" : "no";
-		(*pref)["PlayAudioInBackground"] = prefString;
+		if (pref->find("PlayAudioInBackground") != pref->end())
+		{
+			(*pref)["PlayAudioInBackground"] = enabled ? "yes" : "no";
+		}
 		if (TheGlobalData && TheGlobalData->m_playAudioInBackgroundOverride >= 0)
 		{
 			enabled = (TheGlobalData->m_playAudioInBackgroundOverride != 0);

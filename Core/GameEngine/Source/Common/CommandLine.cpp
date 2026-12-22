@@ -40,6 +40,10 @@
 #endif
 #include "WWLib/trim.h"
 
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+
 
 
 
@@ -150,14 +154,37 @@ Int parseNoZoomLimit(char *args[], int)
 	return 1;
 }
 
+static Bool tryParsePositiveFiniteReal(const char *text, double &outValue)
+{
+	if (!text || *text == '\0')
+		return FALSE;
+
+	char *endptr = nullptr;
+	const double parsed = std::strtod(text, &endptr);
+	if (endptr == text)
+		return FALSE;
+
+	while (*endptr != '\0' && std::isspace(static_cast<unsigned char>(*endptr)))
+		++endptr;
+
+	if (*endptr != '\0' || !std::isfinite(parsed) || parsed <= 0.0)
+		return FALSE;
+
+	outValue = parsed;
+	return TRUE;
+}
+
 Int parseMaxCameraHeight(char *args[], int num)
 {
 	if (num > 1)
 	{
-		const Real minHeight = TheGlobalData ? TheGlobalData->m_minCameraHeight : 100.0f;
-		const Real requestedHeight = (Real)atof(args[1]);
-		TheWritableGlobalData->m_maxCameraHeight = clamp(minHeight, requestedHeight, 5000.0f);
-		TheWritableGlobalData->m_maxCameraHeightCliOverride = TRUE;
+		double requestedHeight = 0.0;
+		if (tryParsePositiveFiniteReal(args[1], requestedHeight))
+		{
+			const Real minHeight = TheGlobalData ? TheGlobalData->m_minCameraHeight : 100.0f;
+			TheWritableGlobalData->m_maxCameraHeight = clamp(minHeight, static_cast<Real>(requestedHeight), 5000.0f);
+			TheWritableGlobalData->m_maxCameraHeightCliOverride = TRUE;
+		}
 		return 2;
 	}
 	return 1;
