@@ -13,6 +13,7 @@ Strictly headless / zero focus steal:
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -61,11 +62,22 @@ def _extract_table_block(source: str, table_name: str) -> str:
     return _extract_function_block(source, rf"static\s+CommandLineParam\s+{re.escape(table_name)}\s*\[\s*\]\s*=")
 
 
-def _clamp_max_camera_height(requested: float, min_height: float = 100.0) -> float:
+def _clamp_max_camera_height(requested: float | str, min_height: float = 100.0) -> float:
     """Reference model matching OptionPreferences::getMaxCameraHeight and parseMaxCameraHeight."""
-    if requested <= 0.0:
+    if isinstance(requested, str):
+        text = requested.strip()
+        if not text:
+            return 0.0
+        try:
+            value = float(text)
+        except ValueError:
+            return 0.0
+    else:
+        value = float(requested)
+
+    if not math.isfinite(value) or value <= 0.0:
         return 0.0
-    return max(min_height, min(requested, 5000.0))
+    return max(min_height, min(value, 5000.0))
 
 
 class QoLOptionsContractTests(unittest.TestCase):
@@ -143,9 +155,11 @@ class QoLOptionsContractTests(unittest.TestCase):
 
         height_fn = _extract_function_block(cpp, r"Real\s+OptionPreferences::getMaxCameraHeight\s*\(\s*\)\s*const")
         self.assertIn('"MaxCameraHeight"', height_fn)
-        self.assertIn("if (height <= 0.0f)", height_fn)
+        self.assertIn("std::strtod(str, &endptr)", height_fn)
+        self.assertIn("if (endptr == str)", height_fn)
+        self.assertIn("if (*endptr != '\\0' || !std::isfinite(parsed) || parsed <= 0.0)", height_fn)
         self.assertIn("return 0.0f;", height_fn)
-        self.assertIn("clamp(minHeight, height, 5000.0f)", height_fn)
+        self.assertIn("clamp(minHeight, static_cast<Real>(parsed), 5000.0f)", height_fn)
 
         audio_fn = _extract_function_block(cpp, r"Bool\s+OptionPreferences::getPlayAudioInBackground\s*\(\s*\)\s*const")
         self.assertIn('"PlayAudioInBackground"', audio_fn)
@@ -199,9 +213,19 @@ class QoLOptionsContractTests(unittest.TestCase):
         self.assertIn("m_disableZoomLimit = TRUE;", parse_nozoom)
         self.assertIn("m_disableZoomLimitCliOverride = TRUE;", parse_nozoom)
 
+        parse_helper = _extract_function_block(cmd_cpp, r"static\s+Bool\s+tryParsePositiveFiniteReal\s*\(")
+        self.assertIn("std::strtod(text, &endptr)", parse_helper)
+        self.assertIn("if (endptr == text)", parse_helper)
+        self.assertIn("if (*endptr != '\\0' || !std::isfinite(parsed) || parsed <= 0.0)", parse_helper)
+
         parse_maxh = _extract_function_block(cmd_cpp, r"Int\s+parseMaxCameraHeight\s*\(")
-        self.assertIn("clamp(minHeight, requestedHeight, 5000.0f)", parse_maxh)
+        self.assertIn("if (tryParsePositiveFiniteReal(args[1], requestedHeight))", parse_maxh)
+        self.assertIn("clamp(minHeight, static_cast<Real>(requestedHeight), 5000.0f)", parse_maxh)
         self.assertIn("m_maxCameraHeightCliOverride = TRUE;", parse_maxh)
+        # Ensure m_maxCameraHeightCliOverride is only set inside the tryParsePositiveFiniteReal guard.
+        guarded_block = _extract_function_block(parse_maxh, r"if\s*\(\s*tryParsePositiveFiniteReal")
+        self.assertIn("m_maxCameraHeightCliOverride = TRUE;", guarded_block)
+        self.assertEqual(parse_maxh.count("m_maxCameraHeightCliOverride = TRUE;"), 1)
 
         parse_bg_on = _extract_function_block(cmd_cpp, r"Int\s+parsePlayAudioInBackground\s*\(")
         self.assertIn("m_playAudioInBackgroundOverride = 1;", parse_bg_on)
@@ -249,13 +273,21 @@ class QoLOptionsContractTests(unittest.TestCase):
         self.assertIn("ScreenEdgeScrollMode_EnabledInFullscreenApp", edge_fn)
 
     def test_zoom_limit_camera_math_letterbox_and_core_guards(self) -> None:
-        # Parameterized pure math contract checks for MaxCameraHeight clamping.
+        # Parameterized pure math & invalid-input contract checks for MaxCameraHeight parsing/clamping.
         clamp_cases = [
             (0.0, 100.0, 0.0),
             (-50.0, 100.0, 0.0),
+            (float("nan"), 100.0, 0.0),
+            (float("inf"), 100.0, 0.0),
+            (float("-inf"), 100.0, 0.0),
+            ("nan", 100.0, 0.0),
+            ("inf", 100.0, 0.0),
+            ("invalid", 100.0, 0.0),
+            ("1200abc", 100.0, 0.0),
+            ("", 100.0, 0.0),
             (50.0, 100.0, 100.0),
             (120.0, 150.0, 150.0),
-            (1200.0, 100.0, 1200.0),
+            ("1200", 100.0, 1200.0),
             (5000.0, 100.0, 5000.0),
             (9999.0, 100.0, 5000.0),
         ]
@@ -332,9 +364,12 @@ class QoLOptionsContractTests(unittest.TestCase):
 
         options_menu = _read_repo_text("GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp")
         save_opts = _extract_function_block(options_menu, r"static\s+void\s+saveOptions\s*\(\s*\)")
-        self.assertIn('(*pref)["PlayAudioInBackground"] = prefString;', save_opts)
+        play_audio_guard = _extract_function_block(save_opts, r'if\s*\(\s*pref->find\("PlayAudioInBackground"\)\s*!=\s*pref->end\(\)\s*\)')
+        self.assertIn('(*pref)["PlayAudioInBackground"] = enabled ? "yes" : "no";', play_audio_guard)
+        self.assertEqual(save_opts.count('(*pref)["PlayAudioInBackground"]'), 1)
         self.assertIn("TheGlobalData->m_playAudioInBackgroundOverride >= 0", save_opts)
         self.assertIn("if (TheAudio)", save_opts)
+        self.assertIn("TheAudio->friend_getAudioSettings()->m_playAudioInBackground = enabled;", save_opts)
         self.assertIn('pref->find("BorderlessWindow") != pref->end()', save_opts)
         self.assertIn('pref->find("DisableZoomLimit") != pref->end()', save_opts)
         self.assertIn('pref->find("MaxCameraHeight") != pref->end()', save_opts)
@@ -431,7 +466,12 @@ class QoLOptionsContractTests(unittest.TestCase):
                     manifest = json.loads((pkg_root / "GeneralsAP-Release-Manifest.json").read_text(encoding="utf-8-sig"))
                     self.assertNotIn("d3d8.dll", manifest["payload"]["gameOverlayFiles"])
 
-    def test_headless_engine_cli_smoke_with_qol_flags_and_options_ini(self) -> None:
+    def _run_headless_cli_smoke(
+        self,
+        extra_flags: list[str],
+        initial_options: str,
+        case_name: str,
+    ) -> None:
         exe = runner.DEFAULT_RUNTIME_DIR / "generalszh.exe"
         if not exe.is_file():
             self.skipTest("Staged headless generalszh.exe not present; run 'python scripts/ap_headless_fixture.py stage'")
@@ -440,30 +480,19 @@ class QoLOptionsContractTests(unittest.TestCase):
         self.assertTrue(scenario.is_file())
 
         with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp) / "qol_cli_smoke"
+            out_dir = Path(tmp) / case_name
             user_data_dir = out_dir / "UserData"
             (user_data_dir / "Save").mkdir(parents=True, exist_ok=True)
             (user_data_dir / "Archipelago").mkdir(parents=True, exist_ok=True)
 
             options_ini = user_data_dir / "Options.ini"
-            initial_options = (
-                "BorderlessWindow = yes\n"
-                "DisableZoomLimit = yes\n"
-                "MaxCameraHeight = 1400\n"
-                "PlayAudioInBackground = yes\n"
-                "RenderFpsFontSize = 8\n"
-            )
             options_ini.write_text(initial_options, encoding="utf-8")
 
             cmd = [
                 str(exe),
                 "-headless",
                 "-noFPSLimit",
-                "-borderless",
-                "-noZoomLimit",
-                "-maxCameraHeight",
-                "1200",
-                "-playAudioInBackground",
+                *extra_flags,
                 "-userDataDir",
                 str(user_data_dir),
                 "-apTestFixture",
@@ -503,20 +532,44 @@ class QoLOptionsContractTests(unittest.TestCase):
                         if (time.monotonic() - t0) > 60.0:
                             proc.kill()
                             proc.wait(timeout=10)
-                            self.fail("Headless QoL CLI smoke timed out")
+                            self.fail(f"Headless QoL CLI smoke ({case_name}) timed out")
                         time.sleep(0.05)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
                         proc.wait(timeout=5)
 
-            self.assertEqual(proc.returncode, 0, f"Unexpected exit code {proc.returncode}")
-            self.assertEqual(len(observed_windows), 0, f"Observed unexpected windows: {observed_windows}")
+            self.assertEqual(proc.returncode, 0, f"Unexpected exit code {proc.returncode} ({case_name})")
+            self.assertEqual(len(observed_windows), 0, f"Observed unexpected windows ({case_name}): {observed_windows}")
 
             summary = runner.loads_strict_unique_keys((out_dir / "summary.json").read_text(encoding="utf-8"))
             self.assertTrue(summary.get("passed"), summary.get("failureReason"))
             self.assertEqual(summary.get("headless"), True)
             self.assertEqual(options_ini.read_text(encoding="utf-8"), initial_options)
+
+    def test_headless_engine_cli_smoke_with_qol_flags_and_options_ini(self) -> None:
+        initial_options = (
+            "BorderlessWindow = yes\n"
+            "DisableZoomLimit = yes\n"
+            "MaxCameraHeight = 1400\n"
+            "PlayAudioInBackground = yes\n"
+            "RenderFpsFontSize = 8\n"
+        )
+        cases = [
+            (
+                "valid_qol_flags",
+                ["-borderless", "-noZoomLimit", "-maxCameraHeight", "1200", "-playAudioInBackground"],
+                initial_options,
+            ),
+            (
+                "invalid_max_camera_height_flags",
+                ["-maxCameraHeight", "nan", "-maxCameraHeight", "invalid"],
+                "MaxCameraHeight = nan\n",
+            ),
+        ]
+        for case_name, extra_flags, ini_text in cases:
+            with self.subTest(case=case_name):
+                self._run_headless_cli_smoke(extra_flags, ini_text, case_name)
 
 
 if __name__ == "__main__":
