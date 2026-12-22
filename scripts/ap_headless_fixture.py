@@ -716,6 +716,16 @@ def run_scenario(
         default_gen = _parse_general_index(scenario_doc.get("playerGeneral", 2))
         staged_bridge_info = _stage_seeded_bridge_files(user_data_dir, runner_setup, default_gen)
 
+    init_state_spec = scenario_doc.get("initialArchipelagoStateFile")
+    if isinstance(init_state_spec, str) and init_state_spec.strip():
+        init_state_path = Path(init_state_spec)
+        if not init_state_path.is_absolute():
+            init_state_path = (scenario_path.parent / init_state_path).resolve()
+        if not init_state_path.is_file():
+            raise FileNotFoundError(f"initialArchipelagoStateFile not found: {init_state_path}")
+        shutil.copy2(init_state_path, user_data_dir / "Save" / "ArchipelagoState.json")
+        staged_bridge_info["initialArchipelagoStateFile"] = str(init_state_path)
+
     exe_path = runtime_dir / "generalszh.exe"
     if not exe_path.is_file():
         raise FileNotFoundError(f"Staged generalszh.exe missing at {exe_path}; run 'stage' first")
@@ -944,6 +954,14 @@ def main(argv: list[str] | None = None) -> int:
     p_suite.add_argument("--timeout", type=float, default=150.0)
     p_suite.add_argument("--skip-stage", action="store_true")
 
+    p_suite_v2 = sub.add_parser("suite-v2", help="Run full Phase 1 headless_v2 feature matrix")
+    p_suite_v2.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD_DIR)
+    p_suite_v2.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR)
+    p_suite_v2.add_argument("--retail-dir", type=Path, default=DEFAULT_RETAIL_DIR)
+    p_suite_v2.add_argument("--out-root", type=Path, default=DEFAULT_RUNS_DIR / "headless_v2_feature_matrix")
+    p_suite_v2.add_argument("--timeout", type=float, default=150.0)
+    p_suite_v2.add_argument("--skip-stage", action="store_true")
+
     args = parser.parse_args(argv)
 
     if args.subcommand == "stage":
@@ -988,6 +1006,20 @@ def main(argv: list[str] | None = None) -> int:
             timeout_sec=args.timeout,
         )
         return 0 if suite_summary["passed"] else 1
+
+    if args.subcommand == "suite-v2":
+        scripts_dir = Path(__file__).resolve().parent
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        import ap_feature_matrix
+
+        matrix_result = ap_feature_matrix.run_feature_matrix(
+            out_root=args.out_root,
+            runtime_dir=args.runtime_dir,
+            timeout_sec=args.timeout,
+            skip_stage=True,  # already staged above unless --skip-stage was passed
+        )
+        return 0 if matrix_result.get("passed") else 1
 
     return 2
 

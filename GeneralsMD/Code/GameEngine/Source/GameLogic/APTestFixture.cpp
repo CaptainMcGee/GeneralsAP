@@ -70,6 +70,7 @@
 #include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
+#include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
@@ -527,6 +528,15 @@ namespace
 			return false;
 		const Object* container = obj->getContainedBy();
 		return container != nullptr && container->isKindOf(KINDOF_STRUCTURE);
+	}
+
+	bool isActivelyFerryingWorker(Object* obj)
+	{
+		if (obj == nullptr || obj->isEffectivelyDead())
+			return false;
+		AIUpdateInterface* ai = obj->getAIUpdateInterface();
+		SupplyTruckAIInterface* st = ai ? ai->getSupplyTruckAIInterface() : nullptr;
+		return st != nullptr && (st->isCurrentlyFerryingSupplies() || st->isForcedIntoWantingState());
 	}
 
 	bool isArmedMobileCombatUnit(Object* obj, const std::string& tname)
@@ -1530,6 +1540,8 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 				for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
 				{
 					if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local || !obj->isKindOf(KINDOF_DOZER))
+						continue;
+					if (isActivelyFerryingWorker(obj))
 						continue;
 					AIUpdateInterface* ai = obj->getAIUpdateInterface();
 					DozerAIInterface* dozerAi = ai ? ai->getDozerAIInterface() : nullptr;
@@ -3963,6 +3975,9 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		"tagDisabledSubdued", "tagDisabledEmp",
 		"checkAlive", "checkAirborne", "checkNotDisabled", "checkChildrenNotDisabled", "damageRatioCheck",
 		"specialPowerOnCooldown", "positionRevealed",
+		"tagHasUpgrade", "tagLacksUpgrade", "hasRadar", "radarInterferenceActive", "productionDelayActive",
+		"localTemplateCountEquals", "templatePurchaseCostEquals", "capturePreparationFramesEquals",
+		"workerSupplyBoostEquals", "supplyIncomeMin",
 		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "checkKillsMin", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
 	};
 
@@ -4547,6 +4562,166 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		if (m_bridgeUnlockCount != eqUnlocks)
 			failures.push_back("bridgeUnlocksEquals expected " + std::to_string(eqUnlocks) + " got " + std::to_string(m_bridgeUnlockCount));
 	}
+	if (hasKey(action, "tagHasUpgrade"))
+	{
+		const JsonValue* node = action.get("tagHasUpgrade");
+		std::vector<const JsonValue*> specs;
+		if (node->type == JsonValue::JSON_OBJECT)
+			specs.push_back(node);
+		else if (node->type == JsonValue::JSON_ARRAY)
+			for (size_t i = 0; i < node->arrayValue.size(); ++i)
+				specs.push_back(&node->arrayValue[i]);
+		for (size_t i = 0; i < specs.size(); ++i)
+		{
+			const std::string tag = optString(*specs[i], "tag", "");
+			const std::string upgName = optString(*specs[i], "upgrade", "");
+			Object* o = findTaggedObject(tag);
+			const UpgradeTemplate* upg = TheUpgradeCenter ? TheUpgradeCenter->findUpgrade(AsciiString(upgName.c_str())) : nullptr;
+			if (o == nullptr || o->isEffectivelyDead())
+				failures.push_back("tagHasUpgrade tag '" + tag + "' not alive");
+			else if (upg == nullptr)
+				failures.push_back("tagHasUpgrade unknown upgrade '" + upgName + "'");
+			else if (!o->hasUpgrade(upg))
+				failures.push_back("tagHasUpgrade '" + tag + "' lacks upgrade '" + upgName + "'");
+		}
+	}
+	if (hasKey(action, "tagLacksUpgrade"))
+	{
+		const JsonValue* node = action.get("tagLacksUpgrade");
+		std::vector<const JsonValue*> specs;
+		if (node->type == JsonValue::JSON_OBJECT)
+			specs.push_back(node);
+		else if (node->type == JsonValue::JSON_ARRAY)
+			for (size_t i = 0; i < node->arrayValue.size(); ++i)
+				specs.push_back(&node->arrayValue[i]);
+		for (size_t i = 0; i < specs.size(); ++i)
+		{
+			const std::string tag = optString(*specs[i], "tag", "");
+			const std::string upgName = optString(*specs[i], "upgrade", "");
+			Object* o = findTaggedObject(tag);
+			const UpgradeTemplate* upg = TheUpgradeCenter ? TheUpgradeCenter->findUpgrade(AsciiString(upgName.c_str())) : nullptr;
+			if (o == nullptr || o->isEffectivelyDead())
+				failures.push_back("tagLacksUpgrade tag '" + tag + "' not alive");
+			else if (upg == nullptr)
+				failures.push_back("tagLacksUpgrade unknown upgrade '" + upgName + "'");
+			else if (o->hasUpgrade(upg))
+				failures.push_back("tagLacksUpgrade '" + tag + "' unexpectedly has upgrade '" + upgName + "'");
+		}
+	}
+	if (hasKey(action, "hasRadar"))
+	{
+		const bool want = optBool(action, "hasRadar", true);
+		const bool got = (local != nullptr && local->hasRadar() == TRUE);
+		if (got != want)
+			failures.push_back(std::string("hasRadar expected ") + (want ? "true" : "false") + " got " + (got ? "true" : "false"));
+	}
+	if (hasKey(action, "radarInterferenceActive"))
+	{
+		const bool want = optBool(action, "radarInterferenceActive", true);
+		const bool got = (TheArchipelagoState != nullptr && local != nullptr && TheArchipelagoState->isRadarInterferenceActive(local) == TRUE);
+		if (got != want)
+			failures.push_back(std::string("radarInterferenceActive expected ") + (want ? "true" : "false") + " got " + (got ? "true" : "false"));
+	}
+	if (hasKey(action, "productionDelayActive"))
+	{
+		const bool want = optBool(action, "productionDelayActive", true);
+		const bool got = (TheArchipelagoState != nullptr && local != nullptr && TheArchipelagoState->isProductionDelayTrapActive(local) == TRUE);
+		if (got != want)
+			failures.push_back(std::string("productionDelayActive expected ") + (want ? "true" : "false") + " got " + (got ? "true" : "false"));
+	}
+	if (hasKey(action, "localTemplateCountEquals") && TheGameLogic != nullptr && local != nullptr)
+	{
+		const JsonValue* mapNode = action.get("localTemplateCountEquals");
+		if (mapNode->type == JsonValue::JSON_OBJECT)
+		{
+			for (auto it = mapNode->objectValue.begin(); it != mapNode->objectValue.end(); ++it)
+			{
+				const std::string wantTmpl = it->first;
+				const int wantCount = (it->second.type == JsonValue::JSON_NUMBER) ? static_cast<int>(it->second.numberValue) : 0;
+				int gotCount = 0;
+				for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+				{
+					if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local || obj->getTemplate() == nullptr)
+						continue;
+					if (obj->getTemplate()->getName().compareNoCase(wantTmpl.c_str()) == 0)
+						++gotCount;
+				}
+				if (gotCount != wantCount)
+					failures.push_back("localTemplateCountEquals '" + wantTmpl + "' expected " + std::to_string(wantCount) + " got " + std::to_string(gotCount));
+			}
+		}
+	}
+	if (hasKey(action, "templatePurchaseCostEquals") && TheThingFactory != nullptr && local != nullptr)
+	{
+		const JsonValue* mapNode = action.get("templatePurchaseCostEquals");
+		if (mapNode->type == JsonValue::JSON_OBJECT)
+		{
+			for (auto it = mapNode->objectValue.begin(); it != mapNode->objectValue.end(); ++it)
+			{
+				const std::string tmplName = it->first;
+				const int wantCost = (it->second.type == JsonValue::JSON_NUMBER) ? static_cast<int>(it->second.numberValue) : 0;
+				const ThingTemplate* t = TheThingFactory->findTemplate(AsciiString(tmplName.c_str()));
+				if (t == nullptr)
+					failures.push_back("templatePurchaseCostEquals unknown template '" + tmplName + "'");
+				else
+				{
+					const int gotCost = t->calcPurchaseCostToBuild(local);
+					if (gotCost != wantCost)
+						failures.push_back("templatePurchaseCostEquals '" + tmplName + "' expected " + std::to_string(wantCost) + " got " + std::to_string(gotCost));
+				}
+			}
+		}
+	}
+	if (hasKey(action, "capturePreparationFramesEquals"))
+	{
+		const JsonValue* spec = action.get("capturePreparationFramesEquals");
+		if (spec->type == JsonValue::JSON_OBJECT)
+		{
+			const std::string tag = optString(*spec, "tag", "");
+			const UnsignedInt nativeFrames = static_cast<UnsignedInt>(std::max(0, optInt(*spec, "nativeFrames", 300)));
+			const UnsignedInt wantFrames = static_cast<UnsignedInt>(std::max(0, optInt(*spec, "expectedFrames", 300)));
+			Object* o = findTaggedObject(tag);
+			if (o == nullptr || o->isEffectivelyDead())
+				failures.push_back("capturePreparationFramesEquals tag '" + tag + "' not alive");
+			else if (TheArchipelagoState == nullptr)
+				failures.push_back("capturePreparationFramesEquals TheArchipelagoState is null");
+			else
+			{
+				const UnsignedInt gotFrames = TheArchipelagoState->getCapturePreparationFrames(o, SPECIAL_INFANTRY_CAPTURE_BUILDING, nativeFrames);
+				if (gotFrames != wantFrames)
+					failures.push_back("capturePreparationFramesEquals '" + tag + "' expected " + std::to_string(wantFrames) + " got " + std::to_string(gotFrames));
+			}
+		}
+	}
+	if (hasKey(action, "workerSupplyBoostEquals"))
+	{
+		const JsonValue* spec = action.get("workerSupplyBoostEquals");
+		if (spec->type == JsonValue::JSON_OBJECT)
+		{
+			const std::string tag = optString(*spec, "tag", "");
+			const int wantBoost = optInt(*spec, "expectedBoost", 0);
+			Object* o = findTaggedObject(tag);
+			AIUpdateInterface* ai = o ? o->getAIUpdateInterface() : nullptr;
+			SupplyTruckAIInterface* st = ai ? ai->getSupplyTruckAIInterface() : nullptr;
+			if (o == nullptr || o->isEffectivelyDead())
+				failures.push_back("workerSupplyBoostEquals tag '" + tag + "' not alive");
+			else if (st == nullptr)
+				failures.push_back("workerSupplyBoostEquals tag '" + tag + "' lacks SupplyTruckAIInterface");
+			else
+			{
+				const int gotBoost = st->getUpgradedSupplyBoost();
+				if (gotBoost != wantBoost)
+					failures.push_back("workerSupplyBoostEquals '" + tag + "' expected " + std::to_string(wantBoost) + " got " + std::to_string(gotBoost));
+			}
+		}
+	}
+	if (hasKey(action, "supplyIncomeMin"))
+	{
+		const int minIncome = optInt(action, "supplyIncomeMin", 1);
+		const int gotIncome = (local && local->getScoreKeeper()) ? local->getScoreKeeper()->getTotalMoneyEarned() : 0;
+		if (gotIncome < minIncome)
+			failures.push_back("supplyIncomeMin expected >=" + std::to_string(minIncome) + " got " + std::to_string(gotIncome));
+	}
 	if (hasKey(action, "isVictorious"))
 	{
 		const bool wantVic = optBool(action, "isVictorious", true);
@@ -4900,6 +5075,7 @@ Object* APTestFixture::findLocalDozer() const
 	if (local == nullptr || TheGameLogic == nullptr)
 		return nullptr;
 	Object* firstDozer = nullptr;
+	Object* firstIdleAny = nullptr;
 	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
 	{
 		if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local || !obj->isKindOf(KINDOF_DOZER))
@@ -4908,10 +5084,16 @@ Object* APTestFixture::findLocalDozer() const
 			firstDozer = obj;
 		AIUpdateInterface* ai = obj->getAIUpdateInterface();
 		DozerAIInterface* dozerAi = ai ? ai->getDozerAIInterface() : nullptr;
-		if (dozerAi != nullptr && dozerAi->getCurrentTask() == DOZER_TASK_INVALID)
-			return obj;
+		const bool dozerIdle = (dozerAi == nullptr || dozerAi->getCurrentTask() == DOZER_TASK_INVALID);
+		if (dozerIdle)
+		{
+			if (!isActivelyFerryingWorker(obj))
+				return obj;
+			if (firstIdleAny == nullptr)
+				firstIdleAny = obj;
+		}
 	}
-	return firstDozer;
+	return firstIdleAny != nullptr ? firstIdleAny : firstDozer;
 }
 
 Object* APTestFixture::findLocalCommandCenter() const
@@ -5257,6 +5439,8 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 	const Int moneySpent = (local && local->getScoreKeeper()) ? local->getScoreKeeper()->getTotalMoneySpent() : 0;
 
 	Int supplyBoxesRemaining = 0;
+	Int homeSupplyBoxesRemaining = 0;
+	Real bestHomeDockDistSq = 500.0f * 500.0f;
 	const Int boxValue = TheGlobalData ? TheGlobalData->m_baseValuePerSupplyBox : 75;
 	Int armyCount = 0;
 	Int armyTotalCost = 0;
@@ -5356,8 +5540,23 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 			{
 				if (SupplyWarehouseDockUpdate* dock = static_cast<SupplyWarehouseDockUpdate*>(obj->findUpdateModule(supplyDockKey)))
 				{
-					if (dock->getBoxesStored() > 0)
-						supplyBoxesRemaining += dock->getBoxesStored();
+					const Int boxes = dock->getBoxesStored();
+					if (boxes > 0)
+						supplyBoxesRemaining += boxes;
+					Player* dCtrl = obj->getControllingPlayer();
+					const Bool isNonCombatantDockOwner = (dCtrl == nullptr || dCtrl == neutral || dCtrl->getSide().isEmpty() || dCtrl->getSide().compareNoCase("Civilian") == 0);
+					const Coord3D* dPos = obj->getPosition();
+					if (haveBaseAnchor && isNonCombatantDockOwner && dPos != nullptr)
+					{
+						const Real dx = dPos->x - baseAnchor.x;
+						const Real dy = dPos->y - baseAnchor.y;
+						const Real distSq = dx * dx + dy * dy;
+						if (distSq <= bestHomeDockDistSq)
+						{
+							bestHomeDockDistSq = distSq;
+							homeSupplyBoxesRemaining = boxes > 0 ? boxes : 0;
+						}
+					}
 				}
 			}
 
@@ -5477,10 +5676,17 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 				else if (obj->isKindOf(KINDOF_DOZER))
 				{
 					++builderCount;
-					AIUpdateInterface* dAiIf = obj->getAIUpdateInterface();
-					DozerAIInterface* dozerAi = dAiIf ? dAiIf->getDozerAIInterface() : nullptr;
-					if (dozerAi == nullptr || dozerAi->getCurrentTask() == DOZER_TASK_INVALID)
-						++idleBuilderCount;
+					if (isActivelyFerryingWorker(obj))
+					{
+						++harvesterCount;
+					}
+					else
+					{
+						AIUpdateInterface* dAiIf = obj->getAIUpdateInterface();
+						DozerAIInterface* dozerAi = dAiIf ? dAiIf->getDozerAIInterface() : nullptr;
+						if (dozerAi == nullptr || dozerAi->getCurrentTask() == DOZER_TASK_INVALID)
+							++idleBuilderCount;
+					}
 				}
 				else if (obj->isKindOf(KINDOF_HARVESTER))
 				{
@@ -5842,7 +6048,11 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"supplyIncomeTotal\":" << moneyEarned
 		<< ",\"moneySpentTotal\":" << moneySpent
 		<< ",\"supplyBoxesRemaining\":" << supplyBoxesRemaining
+		<< ",\"homeSupplyBoxesRemaining\":" << homeSupplyBoxesRemaining
 		<< ",\"supplyValueRemaining\":" << (supplyBoxesRemaining * boxValue)
+		<< ",\"hasRadar\":" << ((local && local->hasRadar()) ? "true" : "false")
+		<< ",\"radarInterferenceActive\":" << ((TheArchipelagoState && local && TheArchipelagoState->isRadarInterferenceActive(local)) ? "true" : "false")
+		<< ",\"productionDelayActive\":" << ((TheArchipelagoState && local && TheArchipelagoState->isProductionDelayTrapActive(local)) ? "true" : "false")
 		<< ",\"armyCount\":" << armyCount
 		<< ",\"armyTotalCost\":" << armyTotalCost
 		<< ",\"mobileCombatCount\":" << mobileCombatCount

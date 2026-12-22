@@ -1824,6 +1824,13 @@ Bool ArchipelagoState::isRadarInterferenceActive( const Player *player ) const
 	return trapsReady(player)&&APSequentialTraps::active(m_traps)==1;
 }
 
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+Bool ArchipelagoState::isProductionDelayTrapActive( const Player *player ) const
+{
+	return trapsReady(player)&&APSequentialTraps::active(m_traps)==0;
+}
+#endif
+
 Bool ArchipelagoState::shouldAdvanceProduction( const Player *player ) const
 {
 	return !trapsReady(player)||APSequentialTraps::active(m_traps)!=0

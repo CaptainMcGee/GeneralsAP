@@ -131,6 +131,9 @@ public:
 	Bool supportRewardsReady( const Player *player ) const;
 	Bool trapsReady( const Player *player ) const;
 	Bool isRadarInterferenceActive( const Player *player ) const;
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	Bool isProductionDelayTrapActive( const Player *player ) const;
+#endif
 	Bool shouldAdvanceProduction( const Player *player ) const;
 	void updateSequentialTraps();
 	Int getUnitDiscountPercent( const Player *player, const ThingTemplate *unit ) const;
