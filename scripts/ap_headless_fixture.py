@@ -690,6 +690,7 @@ def run_scenario(
     runtime_dir: Path = DEFAULT_RUNTIME_DIR,
     out_dir: Path | None = None,
     timeout_sec: float = 150.0,
+    user_data_dir: Path | None = None,
 ) -> dict[str, Any]:
     scenario_path = scenario_path.resolve()
     if not scenario_path.is_file():
@@ -706,7 +707,10 @@ def run_scenario(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    user_data_dir = out_dir / "UserData"
+    if user_data_dir is None:
+        user_data_dir = out_dir / "UserData"
+    else:
+        user_data_dir = user_data_dir.resolve()
     (user_data_dir / "Save").mkdir(parents=True, exist_ok=True)
     (user_data_dir / "Archipelago").mkdir(parents=True, exist_ok=True)
 
@@ -715,6 +719,11 @@ def run_scenario(
     if isinstance(runner_setup, dict) and runner_setup.get("mode") == "seeded":
         default_gen = _parse_general_index(scenario_doc.get("playerGeneral", 2))
         staged_bridge_info = _stage_seeded_bridge_files(user_data_dir, runner_setup, default_gen)
+    elif isinstance(runner_setup, dict) and runner_setup.get("mode") == "live_external":
+        staged_bridge_info = {
+            "mode": "live_external",
+            "userDataDir": str(user_data_dir),
+        }
 
     init_state_spec = scenario_doc.get("initialArchipelagoStateFile")
     if isinstance(init_state_spec, str) and init_state_spec.strip():
