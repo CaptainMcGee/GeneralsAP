@@ -1347,6 +1347,24 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 		if (TheWritableGlobalData->m_borderlessWindow)
 			TheWritableGlobalData->m_windowed = TRUE;
 	}
+	if (!TheWritableGlobalData->m_headless
+		&& TheWritableGlobalData->m_borderlessWindow
+		&& optionPref.find("Resolution") == optionPref.end())
+	{
+		POINT pt = { 0, 0 };
+		::GetCursorPos(&pt);
+		MONITORINFO mi = { sizeof(MONITORINFO) };
+		if (::GetMonitorInfo(::MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi))
+		{
+			const Int monW = mi.rcMonitor.right - mi.rcMonitor.left;
+			const Int monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+			if (monW >= 800 && monH >= 600)
+			{
+				TheWritableGlobalData->m_xResolution = monW;
+				TheWritableGlobalData->m_yResolution = monH;
+			}
+		}
+	}
 	if (!TheWritableGlobalData->m_disableZoomLimitCliOverride)
 	{
 		TheWritableGlobalData->m_disableZoomLimit = optionPref.getZoomLimitDisabled();

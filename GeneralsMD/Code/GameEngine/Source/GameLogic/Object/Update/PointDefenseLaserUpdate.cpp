@@ -290,8 +290,9 @@ Object* PointDefenseLaserUpdate::scanClosestTarget()
 
 	for( Object *other = iter->first(); other; other = iter->next() )
 	{
-#if !RETAIL_COMPATIBLE_CRC
+#if !RETAIL_COMPATIBLE_CRC || defined(RTS_ZEROHOUR)
 		// TheSuperHackers @bugfix Stubbjax 19/12/2026 Prevent attempting to target dead units.
+		// GeneralsAP: enabled in Zero Hour AP builds (single-player mod does not require retail 1.04 MP CRC).
 		if (other->isEffectivelyDead())
 		{
 			continue;

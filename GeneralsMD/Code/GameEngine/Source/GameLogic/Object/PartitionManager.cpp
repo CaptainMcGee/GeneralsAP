@@ -3848,8 +3848,9 @@ Bool PartitionManager::tryPosition( const Coord3D *center,
 			if( them == options->ignoreObject )
 				continue;  // continue in the object iterator for loop
 
-#if !RETAIL_COMPATIBLE_CRC
+#if !RETAIL_COMPATIBLE_CRC || defined(RTS_ZEROHOUR)
 			// TheSuperHackers @bugfix Stubbjax 20/12/2026 Prevent mines from interfering with docking.
+			// GeneralsAP: enabled in Zero Hour AP builds (single-player mod does not require retail 1.04 MP CRC).
 			if (them->isAnyKindOf(options->ignoreKindOfMask))
 				continue;
 #endif

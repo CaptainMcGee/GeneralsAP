@@ -61,7 +61,9 @@ OptionPreferences::~OptionPreferences()
 
 Bool OptionPreferences::loadFromIniFile()
 {
-	if (rts::ClientInstance::isInitialized() && rts::ClientInstance::getInstanceId() > 1u)
+	if ((!TheGlobalData || !TheGlobalData->m_headless)
+		&& rts::ClientInstance::isInitialized()
+		&& rts::ClientInstance::getInstanceId() > 1u)
 	{
 		AsciiString fname;
 		fname.format("Options_Instance%.2u.ini", rts::ClientInstance::getInstanceId());
