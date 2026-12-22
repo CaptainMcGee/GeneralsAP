@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "comment": "Hot-reloadable visual theme for GeneralsAP In-Game Logic Map (F5 or save to reload). Zero Hour Classic Remastered (v9): airy translucent smoked console glass across panels, sub-cards, gates, and rows so background colors stay subtle and the 3D battlefield breathes through; machined gunmetal-steel bezels; lifted non-highlighted Trebuchet MS Bold + Generals typography so inactive/locked labels stay crisp and comfortable to read.",
+  "comment": "Hot-reloadable visual theme for GeneralsAP In-Game Logic Map (F5 or save to reload). Zero Hour Classic Remastered (v10): Trebuchet MS Bold titles/headings paired with crisp Tahoma body/labels/meta for sharp GDI rendering at 600p-1080p+, stronger smoked panel opacity so F9 overlays stay readable over the control bar, machined gunmetal bezels.",
   "meta": {
-    "themeName": "Zero Hour Classic Remastered (v9)",
-    "author": "GeneralsAP Zero Hour translucency & legibility pass 2026-12-08"
+    "themeName": "Zero Hour Classic Remastered (v10)",
+    "author": "GeneralsAP typography & clarity pass 2026-12-22"
   },
   "labels": {
     "title": "AP LOGIC MAP",
@@ -13,16 +13,16 @@
     "waterBarrierLabel": "WATER CROSS"
   },
   "typography": {
-    "fontFamily": "Trebuchet MS",
+    "fontFamily": "Tahoma",
     "titleFontFamily": "Trebuchet MS",
+    "headingFontFamily": "Trebuchet MS",
     "fontScale": 1.0,
     "minFontPx": 16,
     "titlePt1080": 32,
-    "headingPt1080": 27,
+    "headingPt1080": 26,
     "bodyPt1080": 22,
     "smallPt1080": 19,
-    "microPt1080": 17,
-    "headingFontFamily": "Trebuchet MS"
+    "microPt1080": 18
   },
   "layout": {
     "outerMarginPx1080": 28,
@@ -67,19 +67,19 @@
       10,
       13,
       18,
-      148
+      198
     ],
     "panelBgAlt": [
       12,
       16,
       22,
-      118
+      172
     ],
     "panelHeaderBg": [
       9,
       12,
       17,
-      168
+      208
     ],
     "panelBorder": [
       102,
@@ -208,10 +208,10 @@
       255
     ],
     "stateClearedConfirmed": [
-      106,
-      118,
-      130,
-      210
+      138,
+      154,
+      170,
+      245
     ],
     "stateClearedSaved": [
       84,

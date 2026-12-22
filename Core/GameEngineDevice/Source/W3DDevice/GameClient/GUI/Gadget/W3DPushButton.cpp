@@ -83,17 +83,26 @@ static void drawArchipelagoLock(Int x, Int y, Int width, Int height)
 	if (size > 24) size = 24;
 	x += width - size - 2;
 	y += 2;
-	const Color back = GameMakeColor(0, 0, 0, 210);
-	const Color ink = GameMakeColor(245, 245, 230, 255);
+	const Color rim = GameMakeColor(180, 196, 216, 220);
+	const Color back = GameMakeColor(10, 14, 20, 228);
+	const Color ink = GameMakeColor(246, 246, 232, 255);
+	// Light rim keeps the dark badge legible over greyed/restricted command buttons.
+	TheDisplay->drawFillRect(x - 1, y - 1, size + 2, size + 2, rim);
 	TheDisplay->drawFillRect(x, y, size, size, back);
-	const Int left = x + size / 3, right = x + size - size / 3;
-	const Int top = y + size / 5, body = y + size / 2;
-	TheDisplay->drawLine(left, body, left, top + 2, 2, ink);
-	TheDisplay->drawLine(left, top + 2, left + 2, top, 2, ink);
-	TheDisplay->drawLine(left + 2, top, right - 2, top, 2, ink);
-	TheDisplay->drawLine(right - 2, top, right, top + 2, 2, ink);
-	TheDisplay->drawLine(right, top + 2, right, body, 2, ink);
-	TheDisplay->drawFillRect(x + size / 4, body, size - 2 * (size / 4), size / 3, ink);
+	const Int left = x + size / 4;
+	const Int right = x + size - size / 4;
+	const Int top = y + size / 6;
+	const Int bodyY = y + size / 2;
+	const Int bodyH = (size / 3 > 3) ? (size / 3) : 3;
+	// Clamp arch bevel so the top bar never inverts at 9-11 px badge sizes.
+	const Int bevel = ((right - left) >= 8) ? 2 : 1;
+	const Int stroke = (size >= 16) ? 2 : 1;
+	TheDisplay->drawLine(left, bodyY, left, top + bevel, stroke, ink);
+	TheDisplay->drawLine(left, top + bevel, left + bevel, top, stroke, ink);
+	TheDisplay->drawLine(left + bevel, top, right - bevel, top, stroke, ink);
+	TheDisplay->drawLine(right - bevel, top, right, top + bevel, stroke, ink);
+	TheDisplay->drawLine(right, top + bevel, right, bodyY, stroke, ink);
+	TheDisplay->drawFillRect(x + size / 5, bodyY, size - 2 * (size / 5), bodyH, ink);
 }
 
 // drawButtonText =============================================================

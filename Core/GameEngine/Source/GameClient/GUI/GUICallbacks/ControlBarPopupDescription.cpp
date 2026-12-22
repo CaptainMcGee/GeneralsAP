@@ -450,7 +450,14 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 				AsciiString lockGroup = TheArchipelagoState->getLockGroupDisplayNameForTemplate( thingTemplate->getName() );
 				UnicodeString lockNote;
 				if( lockGroup.isNotEmpty() )
-					lockNote.format( L"Locked by Archipelago (%hs)", lockGroup.str() );
+				{
+					// Avoid nested parens like "(Barracks (Auto Unlocked))".
+					std::string cleanGroup = lockGroup.str();
+					size_t pPos = cleanGroup.find(" (");
+					if (pPos != std::string::npos)
+						cleanGroup.resize(pPos);
+					lockNote.format( L"Locked by Archipelago: %hs", cleanGroup.c_str() );
+				}
 				else
 					lockNote = L"Locked by Archipelago";
 				if( !descrip.isEmpty() )
@@ -544,7 +551,13 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 					AsciiString lockGroup = TheArchipelagoState->getLockGroupDisplayNameForTemplate( upgradeTemplate->getUpgradeName() );
 					UnicodeString lockNote;
 					if( lockGroup.isNotEmpty() )
-						lockNote.format( L"Locked by Archipelago (%hs)", lockGroup.str() );
+					{
+						std::string cleanGroup = lockGroup.str();
+						size_t pPos = cleanGroup.find(" (");
+						if (pPos != std::string::npos)
+							cleanGroup.resize(pPos);
+						lockNote.format( L"Locked by Archipelago: %hs", cleanGroup.c_str() );
+					}
 					else
 						lockNote = L"Locked by Archipelago";
 					if( !descrip.isEmpty() )
@@ -562,7 +575,14 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 #if defined(RTS_ZEROHOUR)
 			if (commandButton->getCommandType() == GUI_COMMAND_PURCHASE_SCIENCE && TheArchipelagoState && !TheArchipelagoState->mayPurchaseScience(player, st))
 			{
-				cost = L"Received through Archipelago, not purchased with General's Points.";
+				// Keep the cost line short and put the explanation in the wrapping description box.
+				const Bool owned = TheArchipelagoState->isScienceAvailableForPlayer(player, st);
+				cost = L"Archipelago Item";
+				if (!descrip.isEmpty())
+					descrip.concat(L"\n");
+				descrip.concat(owned
+					? L"Granted by Archipelago (no General's Points needed)."
+					: L"Locked: receive this promotion through Archipelago.");
 			}
 			else
 #endif
