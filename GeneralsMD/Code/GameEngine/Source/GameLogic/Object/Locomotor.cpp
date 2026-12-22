@@ -732,6 +732,7 @@ LocomotorTemplate *LocomotorStore::newOverride( LocomotorTemplate *locoTemplate 
 Locomotor::Locomotor(const LocomotorTemplate* tmpl)
 {
 	m_template = tmpl;
+	m_speedMultiplier = 1.0f;
 	m_brakingFactor = 1.0f;
 	m_maxLift = BIGNUM;
 	m_maxSpeed = BIGNUM;
@@ -759,6 +760,7 @@ Locomotor::Locomotor(const Locomotor& that)
 	m_angleOffset = 0.0f;
 	m_maintainPos.zero();
 	m_template = that.m_template;
+	m_speedMultiplier = that.m_speedMultiplier;
 	m_brakingFactor = that.m_brakingFactor;
 	m_maxLift = that.m_maxLift;
 	m_maxSpeed = that.m_maxSpeed;
@@ -782,6 +784,7 @@ Locomotor& Locomotor::operator=(const Locomotor& that)
 	if (this != &that)
 	{
 		m_template = that.m_template;
+		m_speedMultiplier = that.m_speedMultiplier;
 		m_brakingFactor = that.m_brakingFactor;
 		m_maxLift = that.m_maxLift;
 		m_maxSpeed = that.m_maxSpeed;
@@ -923,9 +926,9 @@ Real Locomotor::getMaxAcceleration(BodyDamageType condition) const
 	Real accel;
 
 	if( IS_CONDITION_BETTER( condition, TheGlobalData->m_movementPenaltyDamageState ) )
-		accel = m_template->m_acceleration;
+		accel = m_template->m_acceleration * m_speedMultiplier;
 	else
-		accel = m_template->m_accelerationDamaged;
+		accel = m_template->m_accelerationDamaged * m_speedMultiplier;
 
 	if (accel > m_maxAccel)
 		accel = m_maxAccel;

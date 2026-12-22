@@ -2560,7 +2560,7 @@ void AIPlayer::buildSpecificAITeam( TeamPrototype *teamProto, Bool priorityBuild
 			if (team->m_team->getPrototype()->getTemplateInfo()->m_executeActions) {
 				const Script *script = TheScriptEngine->findScriptByName(team->m_team->getPrototype()->getTemplateInfo()->m_productionCondition);
 				if (script && script->getAction()) {
-					TheScriptEngine->friend_executeAction(script->getAction(), team->m_team);
+					TheScriptEngine->friend_executeAction(script->getAction(), team->m_team, script->getName());
 				}
 			}
 		} else {
@@ -2929,8 +2929,8 @@ void AIPlayer::checkQueuedTeams()
 			if (anyIdle) {
 				if (team->m_team->getPrototype()->getTemplateInfo()->m_executeActions) {
 					const Script *script = TheScriptEngine->findScriptByName(team->m_team->getPrototype()->getTemplateInfo()->m_productionCondition);
-					if (script) {
-						TheScriptEngine->friend_executeAction(script->getAction(), team->m_team);
+					if (script && script->getAction()) {
+						TheScriptEngine->friend_executeAction(script->getAction(), team->m_team, script->getName());
 					}
 				}
 			}

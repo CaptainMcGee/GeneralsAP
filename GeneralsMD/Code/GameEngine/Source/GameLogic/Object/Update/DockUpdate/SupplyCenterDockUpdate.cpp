@@ -129,6 +129,11 @@ Bool SupplyCenterDockUpdate::action( Object* docker, Object *drone )
 		Money *ownerPlayerMoney = ownerPlayer->getMoney();
 		ownerPlayerMoney->deposit(value);
 		ownerPlayer->getScoreKeeper()->addMoneyEarned(value);
+		if (TheArchipelagoState)
+		{
+			TheArchipelagoState->recordTankOpening("supply_delivery", ownerPlayer, (Int)value);
+			TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_DEPOSIT, getObject(), docker, nullptr, 0, value);
+		}
 
 
 		if( data->m_grantTemporaryStealthFrames > 0 )

@@ -160,6 +160,12 @@ inline HWND getThreadHWND()
 
 static int MessageBoxWrapper( LPCSTR lpText, LPCSTR lpCaption, UINT uType )
 {
+	if (ignoringAsserts())
+	{
+		fprintf(stderr, "[Headless MessageBox suppressed] %s: %s\n", lpCaption ? lpCaption : "", lpText ? lpText : "");
+		fflush(stderr);
+		return IDIGNORE;
+	}
 	HWND threadHWND = getThreadHWND();
 	return ::MessageBox(threadHWND, lpText, lpCaption, uType);
 }

@@ -1045,6 +1045,11 @@ void ChallengeLoadScreen::init( GameInfo *game )
 		// TheSuperHackers @bugfix Originally this movie render loop stopped rendering when the game window was inactive.
 		// This either skipped the movie or caused decompression artifacts. Now the video just keeps playing until it done.
 
+#if defined(RTS_DEBUG)
+		if ( TheGlobalData && TheGlobalData->m_skipCutscenesForDebug )
+			m_videoStream->frameGoto( m_videoStream->frameCount() ); // skip to end
+#endif
+
 		Int progressUpdateCount = m_videoStream->frameCount() / FRAME_FUDGE_ADD;
 		Int shiftedPercent = -FRAME_FUDGE_ADD + 1;
 		while (m_videoStream->frameIndex() < m_videoStream->frameCount() - 1 )
@@ -1109,7 +1114,11 @@ void ChallengeLoadScreen::init( GameInfo *game )
 
 		activatePiecesMinSpec(generalPlayer, generalOpponent);
 
+#if defined(RTS_DEBUG)
+		Int delay = ( TheGlobalData && TheGlobalData->m_skipCutscenesForDebug ) ? 0 : mission->m_voiceLength * 1000;
+#else
 		Int delay = mission->m_voiceLength * 1000;
+#endif
 		Int begin = timeGetTime();
 		Int currTime = begin;
 		Int fudgeFactor = 0;

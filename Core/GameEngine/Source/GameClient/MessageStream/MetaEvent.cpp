@@ -302,6 +302,9 @@ static const LookupListRec GameMessageMetaTypeNames[] =
 	{ "DEMO_TEST_SURRENDER",											GameMessage::MSG_META_DEMO_TEST_SURRENDER },
 #endif
 	{ "DEMO_TOGGLE_AVI",													GameMessage::MSG_META_DEMO_TOGGLE_AVI },
+#if defined(RTS_DEBUG)
+	{ "DEMO_SKIP_CUTSCENES",											GameMessage::MSG_META_DEMO_SKIP_CUTSCENES },
+#endif
 	{ "DEMO_PLAY_CAMEO_MOVIE",										GameMessage::MSG_META_DEMO_PLAY_CAMEO_MOVIE },
 	{ "DEMO_TOGGLE_ZOOM_LOCK",										GameMessage::MSG_META_DEMO_TOGGLE_ZOOM_LOCK },
 	{ "DEMO_TOGGLE_SPECIAL_POWER_DELAYS",					GameMessage::MSG_META_DEMO_TOGGLE_SPECIAL_POWER_DELAYS },
