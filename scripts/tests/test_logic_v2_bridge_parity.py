@@ -129,12 +129,21 @@ def _make_fake_policy(case: dict, pmr_mod):
     cap = case["cashCap"]
     rew_en = has_cash and case["cashRewardsEnabled"]
     umode = case["unitUnlockMode"]
+    sep = case.get("supplyEconomyPolicy")
+    se_en = sep is not None
+    se_ver = int(sep.get("schemaVersion", 1)) if se_en else 1
     pol = pmr_mod.RewardPolicy(
         unit_unlock_mode=umode,
         initial_cash=init_c if init_c in (-1, 3000, 3500, 4000, 5000, 7500) else 5000,
         starting_money_enabled=rew_en,
         starting_money_step=step if step in (500, 1000) else 500,
         starting_money_cap=min(cap, 6000),
+        supply_economy_enabled=se_en,
+        supply_economy_version=se_ver,
+        supply_yield_step=int(sep.get("yieldStepPercent", 5)) if se_ver == 2 else 5,
+        supply_yield_cap=int(sep.get("yieldCapPercent", 30)) if se_ver == 2 else 30,
+        supply_reserve_step=int(sep.get("reserveBoxes", 40)) if se_ver == 2 else 40,
+        supply_reserve_cap=int(sep.get("reserveCapBoxes", 80)) if se_ver == 2 else 80,
     )
     if cap != pol.starting_money_cap:
         object.__setattr__(pol, "starting_money_cap", cap)
@@ -151,7 +160,7 @@ def _make_fake_world(case: dict, pmr_mod):
     w.options = types.SimpleNamespace(
         logic_comfort=FakeOption(case["comfort"]),
         general_promotions=FakeOption(promo_map[case["promotionMode"]]),
-        reward_mode=FakeOption(1 if case["initialCash"] >= 0 or case["unitUnlockMode"] != "grouped" else 0),
+        reward_mode=FakeOption(1 if case["initialCash"] >= 0 or case["unitUnlockMode"] != "grouped" or case.get("supplyEconomyPolicy") is not None else 0),
     )
     sc = case.get("scope")
     if sc is not None:
@@ -159,7 +168,7 @@ def _make_fake_world(case: dict, pmr_mod):
         w.scope_policy = lambda: scope_dict
     else:
         w.scope_policy = lambda: None
-    w._test_policy = _make_fake_policy(case, pmr_mod) if (case["initialCash"] >= 0 or case["unitUnlockMode"] != "grouped") else None
+    w._test_policy = _make_fake_policy(case, pmr_mod) if (case["initialCash"] >= 0 or case["unitUnlockMode"] != "grouped" or case.get("supplyEconomyPolicy") is not None) else None
     return w
 
 
@@ -288,6 +297,10 @@ def main() -> int:
 
         if rng.random() < 0.7:
             items["Progressive Starting Money"] = rng.randint(0, 14)
+        if rng.random() < 0.6:
+            items["Progressive Supply Income"] = rng.randint(0, 6)
+        if rng.random() < 0.6:
+            items["Progressive Supply Reserve"] = rng.randint(0, 3)
 
         for m in medal_items:
             if rng.random() < (0.95 if density > 0.7 else density):
@@ -298,6 +311,12 @@ def main() -> int:
         cash_step = rng.choice([500, 1000])
         cash_cap = rng.choice([4000, 6000, 10000])
         cash_enabled = rng.random() < 0.9
+        supply_econ_pol = rng.choice([
+            None,
+            {"schemaVersion": 1, "yieldStepPercent": 10, "yieldCopies": 2, "reserveBoxes": 40, "reserveCopies": 2},
+            {"schemaVersion": 2, "yieldStepPercent": 5, "yieldCapPercent": 30, "reserveBoxes": 40, "reserveCapBoxes": 80},
+            {"schemaVersion": 2, "yieldStepPercent": 10, "yieldCapPercent": 20, "reserveBoxes": 40, "reserveCapBoxes": 40},
+        ])
 
         sample_maps = rng.sample(all_map_keys, k=3)
         mission_queries = [
@@ -327,6 +346,7 @@ def main() -> int:
                 "cashStep": cash_step,
                 "cashCap": cash_cap,
                 "cashRewardsEnabled": cash_enabled,
+                "supplyEconomyPolicy": supply_econ_pol,
                 "hasMissionEntry": False,
                 "entryMode": "shared",
                 "enabledGenerals": enabled,
@@ -554,6 +574,97 @@ def main() -> int:
         }
     )
 
+    # 5) Locked v2.3 parity suite: tank mobile producer, nuke & China air_force exemptions,
+    #    superweapon $0 Hold + Win Supply Reserve credit, v4 per_general economy & HelixGattling/ChainGuns/LaserMissiles/BuggyAmmo
+    cases.append(
+        {
+            "unitUnlockMode": "grouped",
+            "promotionMode": "earned",
+            "comfort": "standard",
+            "scope": _make_scope_dict("all_generals", "grouped", "per_general"),
+            "initialCash": 5000,
+            "cashStep": 500,
+            "cashCap": 10000,
+            "cashRewardsEnabled": True,
+            "supplyEconomyPolicy": {"schemaVersion": 2, "yieldStepPercent": 5, "yieldCapPercent": 30, "reserveBoxes": 40, "reserveCapBoxes": 80},
+            "hasMissionEntry": False,
+            "entryMode": "shared",
+            "enabledGenerals": [0, 1, 3, 4, 5, 6, 7, 8],
+            "items": {
+                "Shared Base Defenses": 1,
+                "Shared Rocket Infantry": 1,
+                "Shared Airfields": 1,
+                "Shared Helicopters": 1,
+                "Shared Planes": 1,
+                "Shared War Factories and Arms Dealers": 1,
+                "Shared Tanks": 1,
+                "Shared Machine Gun Vehicles": 1,
+                "Capture Building (Air Force General)": 1,
+                "Supply Lines (Air Force General)": 1,
+                "Worker Shoes (Toxin General)": 1,
+                "Helix Gattling Cannon (Tank General)": 1,
+                "Helix Gattling Cannon (Nuke General)": 1,
+                "Chain Guns (Infantry General)": 1,
+                "Chain Guns (Nuke General)": 1,
+                "Chain Guns (Tank General)": 1,
+                "Laser Missiles (Laser General)": 1,
+                "Buggy Ammo (Demolition General)": 1,
+                "Progressive Supply Income": 4,
+                "Progressive Supply Reserve": 2,
+            },
+            "missionQueries": [
+                {"mapKey": "tank", "general": "air_force"},
+                {"mapKey": "tank", "general": "toxin"},
+                {"mapKey": "air_force", "general": "tank"},
+                {"mapKey": "air_force", "general": "air_force"},
+                {"mapKey": "nuke", "general": "toxin"},
+                {"mapKey": "superweapon", "general": "air_force"},
+                {"mapKey": "superweapon", "general": "toxin"},
+                {"mapKey": "boss", "general": "air_force"},
+                {"mapKey": "stealth", "general": "tank"},
+                {"mapKey": "stealth", "general": "nuke"},
+            ],
+            "campQueries": [],
+        }
+    )
+    cases.append(
+        {
+            "unitUnlockMode": "grouped",
+            "promotionMode": "earned",
+            "comfort": "comfortable",
+            "scope": _make_scope_dict("all_generals", "grouped", "shared"),
+            "initialCash": 5000,
+            "cashStep": 500,
+            "cashCap": 10000,
+            "cashRewardsEnabled": True,
+            "supplyEconomyPolicy": {"schemaVersion": 1, "yieldStepPercent": 10, "yieldCopies": 2, "reserveBoxes": 40, "reserveCopies": 2},
+            "hasMissionEntry": False,
+            "entryMode": "shared",
+            "enabledGenerals": [0, 3, 6],
+            "items": {
+                "Shared War Factories and Arms Dealers": 1,
+                "Shared Tanks": 1,
+                "Shared Machine Gun Vehicles": 1,
+                "Shared Artillery": 1,
+                "Shared Rocket Infantry": 1,
+                "Shared Airfields": 1,
+                "Capture Building": 1,
+                "Supply Lines": 1,
+                "Worker Shoes": 1,
+                "Progressive Supply Income": 2,
+                "Progressive Supply Reserve": 2,
+            },
+            "missionQueries": [
+                {"mapKey": "nuke", "general": "toxin"},
+                {"mapKey": "air_force", "general": "tank"},
+                {"mapKey": "air_force", "general": "air_force"},
+                {"mapKey": "tank", "general": "toxin"},
+                {"mapKey": "superweapon", "general": "air_force"},
+            ],
+            "campQueries": [],
+        }
+    )
+
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
         json.dump({"cases": cases}, tf)
         tmp_path = tf.name
@@ -608,7 +719,9 @@ def main() -> int:
                     or (
                         py_ev["legal"]
                         and (
-                            py_mo != list(cs_ev["missingOpening"])
+                            int(py_ev.get("holdEconomyCredit", 0)) != int(cs_ev.get("holdEconomyCredit", 0))
+                            or int(py_ev.get("winEconomyCredit", 0)) != int(cs_ev.get("winEconomyCredit", 0))
+                            or py_mo != list(cs_ev["missingOpening"])
                             or py_mh != list(cs_ev["missingHold"])
                             or py_mw != list(cs_ev["missingWin"])
                         )
@@ -619,8 +732,10 @@ def main() -> int:
                             f"MISSION case={ci} mode={case['unitUnlockMode']} scope={case['scope']} "
                             f"promo={case['promotionMode']} comfort={case['comfort']} cash={case['initialCash']} {mk}:{gk}\n"
                             f"  PY: legal={py_ev['legal']} O={py_ev['opening']} H={py_ev['hold']} W={py_ev['win']} "
+                            f"hCr={py_ev.get('holdEconomyCredit', 0)} wCr={py_ev.get('winEconomyCredit', 0)} "
                             f"mO={py_mo} mH={py_mh} mW={py_mw}\n"
                             f"  CS: legal={cs_ev['legal']} O={cs_ev['opening']} H={cs_ev['hold']} W={cs_ev['win']} "
+                            f"hCr={cs_ev.get('holdEconomyCredit', 0)} wCr={cs_ev.get('winEconomyCredit', 0)} "
                             f"mO={cs_ev['missingOpening']} mH={cs_ev['missingHold']} mW={cs_ev['missingWin']}"
                         )
 

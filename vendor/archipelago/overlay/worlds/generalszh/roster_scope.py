@@ -161,6 +161,170 @@ def mission_items(pack,policy,selected):
     return result
 
 
+# INI-verified v4-only and v4-expanded PLAYER upgrade target witnesses.
+# Kept outside free_upgrades.py / roster_catalog.py so catalogHash and v1-v3 contracts stay intact.
+V4_PLAYER_TARGETS: dict[str, dict[str, tuple[str, ...]]] = {
+    'AirF_Upgrade_StealthComanche': {
+        'air_force': ('AirF_AmericaVehicleComanche',),
+    },
+    'Chem_Upgrade_GLAAnthraxGamma': {
+        'toxin': (
+            'Chem_GLAInfantryRebel',
+            'Chem_GLAInfantryTerrorist',
+            'Chem_GLAInfantryTunnelDefender',
+            'Chem_GLATankScorpion',
+            'Chem_GLAVehicleBombTruck',
+            'Chem_GLAVehicleCombatBike',
+            'Chem_GLAVehicleRocketBuggy',
+            'Chem_GLAVehicleScudLauncher',
+            'Chem_GLAVehicleToxinTruck',
+        ),
+    },
+    'Demo_Upgrade_SuicideBomb': {
+        'demolition': (
+            'Demo_GLAInfantryJarmenKell',
+            'Demo_GLAInfantryRebel',
+            'Demo_GLAInfantryTerrorist',
+            'Demo_GLAInfantryTunnelDefender',
+            'Demo_GLAInfantryWorker',
+            'Demo_GLATankMarauder',
+            'Demo_GLATankScorpion',
+            'Demo_GLAVehicleBattleBus',
+            'Demo_GLAVehicleBombTruck',
+            'Demo_GLAVehicleCombatBike',
+            'Demo_GLAVehicleQuadCannon',
+            'Demo_GLAVehicleRadarVan',
+            'Demo_GLAVehicleRocketBuggy',
+            'Demo_GLAVehicleScudLauncher',
+            'Demo_GLAVehicleToxinTruck',
+        ),
+    },
+    'Tank_Upgrade_ChinaTankAutoLoader': {
+        'tank': ('Tank_ChinaTankBattleMaster', 'Tank_ChinaTankEmperor'),
+    },
+    'Upgrade_AmericaBunkerBusters': {
+        'air_force': ('AirF_AmericaJetStealthFighter',),
+        'laser': ('Lazr_AmericaJetStealthFighter',),
+        'superweapon': ('SupW_AmericaJetStealthFighter',),
+    },
+    'Upgrade_AmericaChemicalSuits': {
+        'air_force': (
+            'AirF_AmericaInfantryColonelBurton',
+            'AirF_AmericaInfantryMissileDefender',
+            'AirF_AmericaInfantryPathfinder',
+            'AirF_AmericaInfantryRanger',
+        ),
+        'laser': (
+            'Lazr_AmericaInfantryColonelBurton',
+            'Lazr_AmericaInfantryMissileDefender',
+            'Lazr_AmericaInfantryPathfinder',
+            'Lazr_AmericaInfantryRanger',
+        ),
+        'superweapon': (
+            'SupW_AmericaInfantryColonelBurton',
+            'SupW_AmericaInfantryMissileDefender',
+            'SupW_AmericaInfantryPathfinder',
+            'SupW_AmericaInfantryRanger',
+        ),
+    },
+    'Upgrade_AmericaCountermeasures': {
+        'air_force': (
+            'AirF_AmericaJetAurora',
+            'AirF_AmericaJetRaptor',
+            'AirF_AmericaJetStealthFighter',
+            'AirF_AmericaVehicleChinook',
+            'AirF_AmericaVehicleComanche',
+        ),
+        'laser': (
+            'Lazr_AmericaJetAurora',
+            'Lazr_AmericaJetRaptor',
+            'Lazr_AmericaJetStealthFighter',
+            'Lazr_AmericaVehicleChinook',
+            'Lazr_AmericaVehicleComanche',
+        ),
+        'superweapon': (
+            'SupW_AmericaJetAurora',
+            'SupW_AmericaJetRaptor',
+            'SupW_AmericaJetStealthFighter',
+            'SupW_AmericaVehicleChinook',
+            'SupW_AmericaVehicleComanche',
+        ),
+    },
+    'Upgrade_AmericaLaserMissiles': {
+        'air_force': ('AirF_AmericaJetRaptor', 'AirF_AmericaJetStealthFighter'),
+        'laser': ('Lazr_AmericaJetRaptor', 'Lazr_AmericaJetStealthFighter'),
+        'superweapon': ('SupW_AmericaJetRaptor', 'SupW_AmericaJetStealthFighter'),
+    },
+    'Upgrade_AmericaSupplyLines': {
+        'air_force': ('AirF_AmericaVehicleChinook',),
+        'laser': ('Lazr_AmericaVehicleChinook',),
+        'superweapon': ('SupW_AmericaVehicleChinook',),
+    },
+    'Upgrade_ChinaAircraftArmor': {
+        'tank': ('Tank_ChinaJetMIG',),
+        'infantry': ('Infa_ChinaJetMIG',),
+        'nuke': ('Nuke_ChinaJetMIG',),
+    },
+    'Upgrade_ChinaChainGuns': {
+        'infantry': ('Infa_ChinaInfantryMiniGunner',),
+        'nuke': ('Nuke_ChinaTankGattling', 'Nuke_ChinaTankOverlordGattlingCannon', 'Nuke_ChinaVehicleHelix'),
+        'tank': ('Tank_ChinaTankGattling', 'Tank_ChinaTankOverlordGattlingCannon', 'Tank_ChinaVehicleHelix'),
+    },
+    'Upgrade_ChinaIsotopeStability': {
+        'nuke': ('Nuke_ChinaTankBattleMaster', 'Nuke_ChinaTankOverlord'),
+    },
+    'Upgrade_ChinaNeutronShells': {
+        'infantry': ('Infa_ChinaVehicleNukeLauncher',),
+        'nuke': ('Nuke_ChinaVehicleNukeLauncher',),
+    },
+    'Upgrade_ChinaSubliminalMessaging': {
+        'tank': ('Tank_ChinaTankEmperor', 'Tank_ChinaVehicleHelix'),
+        'infantry': ('Infa_ChinaVehicleListeningOutpost', 'Infa_ChinaVehicleTroopCrawler'),
+        'nuke': ('Nuke_ChinaTankOverlord', 'Nuke_ChinaTankOverlordPropagandaTower', 'Nuke_ChinaVehicleHelix'),
+    },
+    'Upgrade_ChinaTacticalNukeMig': {
+        'nuke': ('Nuke_ChinaJetMIG',),
+    },
+    'Upgrade_Fanaticism': {
+        'infantry': ('Infa_ChinaInfantryMiniGunner',),
+    },
+    'Upgrade_GLABuggyAmmo': {
+        'toxin': ('Chem_GLAVehicleRocketBuggy',),
+        'demolition': ('Demo_GLAVehicleCombatBike', 'Demo_GLAVehicleRocketBuggy'),
+        'stealth': ('Slth_GLAVehicleCombatBike', 'Slth_GLAVehicleRocketBuggy'),
+    },
+    'Upgrade_GLAWorkerShoes': {
+        'toxin': ('Chem_GLAInfantryWorker',),
+        'demolition': ('Demo_GLAInfantryWorker',),
+        'stealth': ('Slth_GLAInfantryWorker',),
+    },
+}
+
+
+def player_upgrade_targets(native: str, general: str) -> tuple[str, ...]:
+    from .free_upgrades import BY_NATIVE, COMBAT_TEMPLATES
+    targets: set[str] = set()
+    row = BY_NATIVE.get(native)
+    if row is not None:
+        targets.update(COMBAT_TEMPLATES.get(row.key, {}).get(general, ()))
+    targets.update(V4_PLAYER_TARGETS.get(native, {}).get(general, ()))
+    return tuple(sorted(targets))
+
+
+def all_player_upgrade_targets() -> dict[str, dict[str, list[str]]]:
+    natives = sorted({e['native'] for e in CATALOG['effects'] if not e['object']})
+    out: dict[str, dict[str, list[str]]] = {}
+    for native in natives:
+        by_gen: dict[str, list[str]] = {}
+        for general in GENERAL_KEYS:
+            targets = player_upgrade_targets(native, general)
+            if targets:
+                by_gen[general] = list(targets)
+        if by_gen:
+            out[native] = by_gen
+    return out
+
+
 def can_field_upgrade(has,player,unit,route,native,policy,count=None,unit_access=None):
     from .foundry_source import GENERAL_ROUTES,general_key,unit_buildable
     from .free_upgrades import COMBAT_TEMPLATES,GROUP_EFFECTS
@@ -182,7 +346,5 @@ def can_field_upgrade(has,player,unit,route,native,policy,count=None,unit_access
     # A native PLAYER token may affect projectiles/children rather than the root.
     # Do not claim it is a counter for an arbitrary unit without a target witness.
     if not effect['object']:
-        from .free_upgrades import BY_NATIVE,COMBAT_TEMPLATES
-        row=BY_NATIVE.get(native)
-        if not row or unit.get('sourceBuildFacts',{}).get('engineLabel') not in COMBAT_TEMPLATES[row.key].get(general,()):return False
+        if unit.get('sourceBuildFacts',{}).get('engineLabel') not in player_upgrade_targets(native,general):return False
     return bool((unit_access or unit_buildable)(has if unit_access else route_has(has,policy,route),player,unit,route))

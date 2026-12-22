@@ -45,14 +45,18 @@ class TestApBalanceSweepHardening(unittest.TestCase):
         self.assertTrue(kits["06c_ap_hold_exact_eco"]["applyHoldEconomyCredit"])
         self.assertEqual(kits["06c_ap_hold_exact_eco"]["defaultSupplyYieldCopies"], 4)
 
-        # Hold economy credit helper matches ap_logic_v2 constants dynamically.
+        # Hold/Win economy credit helper matches ap_logic_v2 constants dynamically.
         self.assertEqual(sweep._hold_economy_credit_for_kit("tank", supply_yield_copies=4, has_free_capture=True), 600)
         self.assertEqual(sweep._hold_economy_credit_for_kit("laser", supply_yield_copies=4, has_free_capture=True), 600)
-        self.assertEqual(sweep._hold_economy_credit_for_kit("superweapon", supply_yield_copies=4, has_free_capture=True), 400)
+        self.assertEqual(sweep._hold_economy_credit_for_kit("superweapon", supply_yield_copies=4, has_free_capture=True), 0)
+        self.assertEqual(sweep._hold_economy_credit_for_kit("superweapon", supply_yield_copies=4, has_free_capture=True, supply_reserve_copies=2, stage="win"), 500)
         self.assertEqual(sweep._hold_economy_credit_for_kit("nuke", supply_yield_copies=4, has_free_capture=True), 1000)
         self.assertEqual(sweep._hold_economy_credit_for_kit("boss", supply_yield_copies=4, has_free_capture=True), 1000)
         self.assertEqual(sweep._hold_economy_credit_for_kit("air_force", supply_yield_copies=4, has_free_capture=True), 1000)
         self.assertEqual(sweep._hold_economy_credit_for_kit("toxin", supply_yield_copies=4, has_free_capture=True), 1000)
+        self.assertEqual(sweep._hold_economy_credit_for_kit("tank", has_supply_lines=True, faction="usa"), 300)
+        self.assertEqual(sweep._hold_economy_credit_for_kit("tank", has_worker_shoes=True, faction="gla"), 150)
+        self.assertEqual(sweep._hold_economy_credit_for_kit("tank", supply_yield_copies=4, has_free_capture=True, stage="opening"), 0)
 
         # Superweapon/Boss Hold kits include SecondaryIncome prerequisites for all 3 factions.
         for gen_key, req_extra in (
@@ -480,19 +484,25 @@ class TestApBalanceSweepHardening(unittest.TestCase):
                     is_victory=False,
                 )
                 if ev["logicLegal"]:
-                    self.assertTrue(ev["logicExpectedHold"], f"{gk} vs {mk} mobile Hold failed: {ev['logicMissing']}")
-                    self.assertEqual(ev["logicVerdictClass"], "TRUE_POSITIVE")
+                    turret_exempt = (mk == "nuke") or (mk == "air_force" and gprof["faction"] == "china") or (gprof["faction"] == "china" and mk in ("superweapon", "boss"))
+                    if turret_exempt:
+                        self.assertTrue(ev["logicExpectedHold"], f"{gk} vs {mk} mobile Hold failed: {ev['logicMissing']}")
+                        self.assertEqual(ev["logicVerdictClass"], "TRUE_POSITIVE")
+                    else:
+                        self.assertFalse(ev["logicExpectedHold"], f"{gk} vs {mk} should require BaseDefenses")
+                        self.assertIn("BaseDefenses", ev["logicMissing"]["hold"])
+                        self.assertEqual(ev["logicVerdictClass"], "LOGIC_FALSE_NEGATIVE")
                 else:
                     self.assertEqual(ev["logicVerdictClass"], "N/A (mirror)")
 
     def test_logic_v2_confusion_matrix_verdicts(self) -> None:
-        # 1. Legal Hold expected=True, actual wiped -> LOGIC_FALSE_POSITIVE (softlock signal!)
+        # 1. Legal Hold expected=True (with BaseDefenses), actual wiped -> LOGIC_FALSE_POSITIVE (softlock signal!)
         gprof = sweep.GENERAL_PROFILES["stealth"]
-        groups, _ = sweep._ap_hold_mobile_exact_groups(gprof, "laser")
+        groups = sweep._ap_hold_exact_groups(gprof, "laser")
         fp = sweep._evaluate_run_logic_v2(
             general_key="stealth",
             map_key="laser",
-            mode="mobile_only",
+            mode="hold_tech",
             groups=groups,
             granted_upgrade_keys=["capture_building", "ap_bullets", "ap_rockets"],
             grant_promotions=[],

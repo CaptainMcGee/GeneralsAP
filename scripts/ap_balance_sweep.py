@@ -47,6 +47,7 @@ from worlds.generalszh import ap_logic_v2  # noqa: E402
 from worlds.generalszh import free_upgrades as ap_free_upgrades  # noqa: E402
 from worlds.generalszh import item_groups as ap_item_groups  # noqa: E402
 from worlds.generalszh import reinforcements as ap_reinforcements  # noqa: E402
+from worlds.generalszh import roster_catalog as ap_roster_catalog  # noqa: E402
 from worlds.generalszh.constants import build_slot_data_shell  # noqa: E402
 from worlds.generalszh.foundry_source import GENERAL_ROUTES as AP_GENERAL_ROUTES, Route as APRoute  # noqa: E402
 from worlds.generalszh.optional_promotion_catalog import CATALOG as OPTIONAL_PROMO_CATALOG  # noqa: E402
@@ -93,6 +94,17 @@ FREE_UPGRADE_ITEM_NAMES: dict[str, str] = {
     str(row.key): str(row.item_name)
     for row in (*ap_free_upgrades.UPGRADES, *ap_free_upgrades.GROUP_EFFECTS)
 }
+_V4_SHARED_UPGRADES_BY_ID: dict[int, dict[str, Any]] = {
+    int(row["id"]): row
+    for row in ap_roster_catalog.CATALOG.get("upgrades", [])
+    if row.get("scope") == "shared"
+}
+_V4_SHARED_GENS_BY_ID: dict[int, set[int]] = {}
+for _eff in ap_roster_catalog.CATALOG.get("effects", []):
+    if _eff.get("scope") == "shared":
+        _V4_SHARED_GENS_BY_ID.setdefault(int(_eff["itemId"]), set()).add(int(_eff["general"]))
+for _uid, _urow in _V4_SHARED_UPGRADES_BY_ID.items():
+    FREE_UPGRADE_ITEM_NAMES[f"{_urow['key']}.level1"] = str(_urow["name"])
 
 # Verified 9 playable general profiles (exact templates checked against individual_unit_catalog.py,
 # always_unlocked.json, and Data/INI/Archipelago.ini).
@@ -864,6 +876,71 @@ def _map_clusters_v3(map_key: str, profile_obj: dict[str, Any]) -> list[dict[str
     return out
 
 
+def _map_clusters_v4(
+    map_key: str,
+    profile_obj: dict[str, Any],
+    *,
+    target_count: int = 6,
+) -> tuple[list[dict[str, Any]], list[str], list[int]]:
+    """Build valid Foundry v4 clusters (exact campsPerMission count) and return padded completion keys.
+
+    Extra padding clusters beyond testing_catalog's base camps are returned as
+    (padded_runtime_keys, padded_location_ids) so callers can pre-mark them completed in
+    Bridge-Inbound.json and keep active map spawns 100% identical to v3 sweeps.
+    """
+    from worlds.generalszh.constants import cluster_runtime_key, cluster_unit_location_id
+
+    clusters = _map_clusters_v3(map_key, profile_obj)
+    if len(clusters) >= target_count:
+        return clusters[:target_count], [], []
+
+    med_scaling = profile_obj["scaling"]["gameDifficulty"]["medium"]
+    used_indices = {int(c["clusterKey"][1:]) for c in clusters}
+    template_cluster = clusters[0]
+    pad_template = template_cluster["units"][0]["defenderTemplate"]
+    padded_keys: list[str] = []
+    padded_locs: list[int] = []
+    next_ci = 0
+    while len(clusters) < target_count:
+        while next_ci in used_indices:
+            next_ci += 1
+        used_indices.add(next_ci)
+        ck = f"c{next_ci:02d}"
+        rk = cluster_runtime_key(map_key, next_ci, 1)
+        loc_id = cluster_unit_location_id(map_key, next_ci, 1)
+        padded_keys.append(rk)
+        padded_locs.append(loc_id)
+        clusters.append(
+            {
+                "clusterKey": ck,
+                "label": f"{map_key} v4 padding camp {ck}",
+                "tier": "easy",
+                "clusterClass": "anti_rifle_infantry",
+                "primaryRequirement": "anti_rifle_infantry",
+                "requiredWeaknesses": ["anti_rifle_infantry"],
+                "yellowRequirement": None,
+                "requiredMissionGate": "none",
+                "center": copy.deepcopy(template_cluster["center"]),
+                "defendRadius": 375.0,
+                "maxChaseRadius": 500.0,
+                "tierScaling": copy.deepcopy(med_scaling["easy"]),
+                "units": [
+                    {
+                        "unitKey": "u01",
+                        "rootId": f"{ck}.u01",
+                        "runtimeKey": rk,
+                        "apLocationId": loc_id,
+                        "defenderTemplate": pad_template,
+                        "displayName": pad_template,
+                        "upgrades": [],
+                        "weaponSetFlags": [],
+                    }
+                ],
+            }
+        )
+    return clusters, padded_keys, padded_locs
+
+
 def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -1021,22 +1098,84 @@ FREE_V3_UPGRADE_BY_KEY.update({
     "overlord_gattling": (270100328, {3, 5}),
 })
 
+# Additional v4-only shared free upgrades (require free-v4-shared rosterScopePolicy).
+V4_EXTRA_UPGRADE_BY_KEY: dict[str, tuple[int, set[int]]] = {
+    "stealth_comanche": (270100330, {0}),
+    "anthrax_gamma": (270100331, {6}),
+    "demolition_upgrade": (270100332, {7}),
+    "helix_nuke_bomb": (270100333, {5}),
+    "advanced_control_rods": (270100334, {0, 1, 2}),
+    "bunker_busters": (270100335, {0, 1, 2}),
+    "chemical_suits": (270100336, {0, 1, 2}),
+    "hellfire_drones": (270100337, {0, 1, 2}),
+    "supply_lines": (270100340, {0, 1, 2}),
+    "helix_bunker": (270100342, {3, 4, 5}),
+    "helix_gattling": (270100343, {3, 5}),
+    "helix_tower": (270100344, {3, 5}),
+    "isotope_stability": (270100345, {5}),
+    "tactical_nuke_mig": (270100348, {5}),
+    "fortified_structures": (270100352, {6, 7, 8}),
+    "worker_shoes": (270100353, {6, 7, 8}),
+    "helix_napalm_bomb": (270100354, {3, 4}),
+}
+
+
+def _resolve_upgrade_spec(ukey: str, *, use_v4: bool) -> tuple[str, int, set[int]]:
+    """Resolve short or v4-canonical upgrade key into (receipt_group_id, apItemId, applicable_generals)."""
+    if ukey in FREE_V3_UPGRADE_BY_KEY:
+        uid, gens = FREE_V3_UPGRADE_BY_KEY[ukey]
+        if not use_v4:
+            return ukey, uid, set(gens)
+        row = _V4_SHARED_UPGRADES_BY_ID.get(uid)
+        if row is None:
+            raise ValueError(f"Upgrade {ukey!r} (id={uid}) missing from v4 shared catalog")
+        return f"{row['key']}.level1", uid, set(_V4_SHARED_GENS_BY_ID.get(uid, gens))
+    if ukey in V4_EXTRA_UPGRADE_BY_KEY:
+        uid, gens = V4_EXTRA_UPGRADE_BY_KEY[ukey]
+        row = _V4_SHARED_UPGRADES_BY_ID.get(uid)
+        if row is None:
+            raise ValueError(f"v4 upgrade {ukey!r} (id={uid}) missing from v4 shared catalog")
+        return f"{row['key']}.level1", uid, set(_V4_SHARED_GENS_BY_ID.get(uid, gens))
+    # Also accept direct canonical v4 keys (research.shared.all.<Family>.level1).
+    for uid, row in _V4_SHARED_UPGRADES_BY_ID.items():
+        if ukey == f"{row['key']}.level1" or ukey == row["key"]:
+            return f"{row['key']}.level1", uid, set(_V4_SHARED_GENS_BY_ID.get(uid, set()))
+    raise ValueError(f"Unknown free upgrade key: {ukey!r}")
+
 
 def _hold_economy_credit_for_kit(
     map_key: str,
     *,
-    supply_yield_copies: int,
-    has_free_capture: bool,
+    supply_yield_copies: int = 0,
+    has_free_capture: bool = False,
+    supply_reserve_copies: int = 0,
+    has_supply_lines: bool = False,
+    has_worker_shoes: bool = False,
+    faction: str = "",
+    stage: str = "hold",
 ) -> int:
-    """Compute bounded Hold economy substitute credit directly from ap_logic_v2 constants."""
+    """Compute bounded Hold/Win economy substitute credit directly from ap_logic_v2 constants."""
+    if stage == "opening":
+        return 0
     credit = 0
-    if map_key != "superweapon" and supply_yield_copies > 0:
+    if map_key != "superweapon":
+        if supply_yield_copies > 0:
+            credit += min(
+                int(ap_logic_v2.SUPPLY_YIELD_HOLD_CREDIT_MAX),
+                int(supply_yield_copies) * int(ap_logic_v2.SUPPLY_YIELD_HOLD_CREDIT_PER_COPY),
+            )
+        if has_free_capture and int(ap_logic_v2.PLAYER_SIDE_OIL_COUNTS.get(map_key, 0)) >= 2:
+            credit += int(ap_logic_v2.FREE_CAPTURE_OIL_HOLD_CREDIT)
+        fac = faction.lower()
+        if has_supply_lines and fac == "usa":
+            credit += int(ap_logic_v2.SUPPLY_LINES_HOLD_CREDIT)
+        elif has_worker_shoes and fac == "gla":
+            credit += int(ap_logic_v2.WORKER_SHOES_HOLD_CREDIT)
+    if (stage == "win" or map_key == "boss") and supply_reserve_copies > 0:
         credit += min(
-            int(ap_logic_v2.SUPPLY_YIELD_HOLD_CREDIT_MAX),
-            int(supply_yield_copies) * int(ap_logic_v2.SUPPLY_YIELD_HOLD_CREDIT_PER_COPY),
+            int(ap_logic_v2.SUPPLY_RESERVE_WIN_CREDIT_MAX),
+            int(supply_reserve_copies) * int(ap_logic_v2.SUPPLY_RESERVE_WIN_CREDIT_PER_COPY),
         )
-    if has_free_capture and int(ap_logic_v2.PLAYER_SIDE_OIL_COUNTS.get(map_key, 0)) >= 2:
-        credit += int(ap_logic_v2.FREE_CAPTURE_OIL_HOLD_CREDIT)
     return min(int(ap_logic_v2.HOLD_ECONOMY_CREDIT_CAP), credit)
 
 
@@ -1068,6 +1207,9 @@ def build_bridge_payloads(
     explicit_free_upgs = [k.strip() for k in (free_upgrade_keys or []) if k.strip()]
     has_explicit_free_upgs = bool(explicit_free_upgs)
     extra_free_upgs = [k.strip() for k in (extra_free_upgrade_keys or []) if k.strip()]
+    use_v4_upgrades = any(
+        k not in FREE_V3_UPGRADE_BY_KEY for k in (*explicit_free_upgs, *extra_free_upgs)
+    )
     use_v3 = (
         (promotion_mode == "shuffled_optional")
         or (initial_cash is not None)
@@ -1077,12 +1219,15 @@ def build_bridge_payloads(
         or has_explicit_free_upgs
         or bool(extra_free_upgs)
         or bool(force_v3_free_upgrades)
+        or use_v4_upgrades
     )
     money_policy: dict[str, Any] | None = None
     work_policy: dict[str, Any] | None = None
     supply_policy: dict[str, Any] | None = None
     support_policy: dict[str, Any] | None = None
     reinf_policy: dict[str, Any] | None = None
+    v4_padded_checks: list[str] = []
+    v4_padded_locs: list[int] = []
 
     if use_v3:
         starters = _starter_triplet(gen_id)
@@ -1101,8 +1246,31 @@ def build_bridge_payloads(
         slot_payload["starterGenerals"] = starters
         promo_schema = 2 if promotion_mode == "shuffled_optional" else 1
         slot_payload["promotionPolicy"] = {"schemaVersion": promo_schema, "mode": promotion_mode}
-        slot_payload["upgradePolicy"] = {"schemaVersion": 3, "delivery": "free"}
-        slot_payload["maps"][map_key]["clusters"] = _map_clusters_v3(map_key, profile_obj)
+        if use_v4_upgrades:
+            cat_hash = str(ap_roster_catalog.CATALOG["catalogHash"])
+            slot_payload["rosterScopePolicy"] = {
+                "schemaVersion": 1,
+                "roster": "one_per_faction",
+                "units": "grouped",
+                "upgrades": "shared",
+                "campsPerMission": 6,
+                "catalogHash": cat_hash,
+            }
+            slot_payload["upgradePolicy"] = {
+                "schemaVersion": 4,
+                "delivery": "free",
+                "scope": "shared",
+                "catalogHash": cat_hash,
+            }
+            for mk in ALL_MAP_KEYS:
+                mk_clusters, pad_keys, pad_locs = _map_clusters_v4(mk, profile_obj, target_count=6)
+                slot_payload["maps"][mk]["clusters"] = mk_clusters
+                if mk == map_key:
+                    v4_padded_checks = pad_keys
+                    v4_padded_locs = pad_locs
+        else:
+            slot_payload["upgradePolicy"] = {"schemaVersion": 3, "delivery": "free"}
+            slot_payload["maps"][map_key]["clusters"] = _map_clusters_v3(map_key, profile_obj)
         if initial_cash is not None:
             ic = int(initial_cash)
             money_policy = {
@@ -1141,6 +1309,8 @@ def build_bridge_payloads(
             slot_payload["unitSupportPolicy"] = support_policy
             if not has_supply_econ and initial_cash is None:
                 slot_payload["logicModel"] = "generalszh-foundry-unit-support-v1"
+        if use_v4_upgrades:
+            slot_payload["logicModel"] = "generalszh-foundry-roster-scope-v1"
         if has_reinf:
             reinf_policy = ap_reinforcements.policy(starters, budget=0)
             slot_payload["reinforcementPolicy"] = reinf_policy
@@ -1181,36 +1351,31 @@ def build_bridge_payloads(
             # Explicit free upgrade list isolates individual transformative upgrades
             # without auto-expanding unrelated Upgrade_Vehicles entries.
             for ukey in explicit_free_upgs:
-                spec = FREE_V3_UPGRADE_BY_KEY.get(ukey)
-                if spec is None:
-                    raise ValueError(f"Unknown free upgrade key: {ukey!r}")
-                u_item_id, gens = spec
-                if gen_id in gens and ukey not in seen_upg_keys:
-                    seen_upg_keys.add(ukey)
+                rec_gid, u_item_id, gens = _resolve_upgrade_spec(ukey, use_v4=use_v4_upgrades)
+                if gen_id in gens and rec_gid not in seen_upg_keys:
+                    seen_upg_keys.add(rec_gid)
                     seq += 1
                     received_items.append(
-                        {"sequence": seq, "kind": "grant_upgrade", "groupId": ukey, "apItemId": u_item_id}
+                        {"sequence": seq, "kind": "grant_upgrade", "groupId": rec_gid, "apItemId": u_item_id}
                     )
         else:
             for gid in unlocked_groups:
-                for ukey, u_item_id, gens in FREE_V3_UPGRADE_RECEIPTS.get(gid, []):
-                    if gen_id in gens and ukey not in seen_upg_keys:
-                        seen_upg_keys.add(ukey)
+                for ukey, _, _ in FREE_V3_UPGRADE_RECEIPTS.get(gid, []):
+                    rec_gid, u_item_id, gens = _resolve_upgrade_spec(ukey, use_v4=use_v4_upgrades)
+                    if gen_id in gens and rec_gid not in seen_upg_keys:
+                        seen_upg_keys.add(rec_gid)
                         seq += 1
                         received_items.append(
-                            {"sequence": seq, "kind": "grant_upgrade", "groupId": ukey, "apItemId": u_item_id}
+                            {"sequence": seq, "kind": "grant_upgrade", "groupId": rec_gid, "apItemId": u_item_id}
                         )
-            for ukey in extra_free_upgs:
-                spec = FREE_V3_UPGRADE_BY_KEY.get(ukey)
-                if spec is None:
-                    raise ValueError(f"Unknown free upgrade key: {ukey!r}")
-                u_item_id, gens = spec
-                if gen_id in gens and ukey not in seen_upg_keys:
-                    seen_upg_keys.add(ukey)
-                    seq += 1
-                    received_items.append(
-                        {"sequence": seq, "kind": "grant_upgrade", "groupId": ukey, "apItemId": u_item_id}
-                    )
+        for ukey in extra_free_upgs:
+            rec_gid, u_item_id, gens = _resolve_upgrade_spec(ukey, use_v4=use_v4_upgrades)
+            if gen_id in gens and rec_gid not in seen_upg_keys:
+                seen_upg_keys.add(rec_gid)
+                seq += 1
+                received_items.append(
+                    {"sequence": seq, "kind": "grant_upgrade", "groupId": rec_gid, "apItemId": u_item_id}
+                )
     for pkey in (grant_promotions or []):
         seq += 1
         rec: dict[str, Any] = {"sequence": seq, "kind": "grant_promotion", "groupId": pkey}
@@ -1256,11 +1421,11 @@ def build_bridge_payloads(
         "unlockedUnits": [],
         "unlockedBuildings": [],
         "unlockedGroupIds": list(unlocked_groups),
-        "completedChecks": [],
+        "completedChecks": list(v4_padded_checks),
         "unlockedGenerals": list(starters),
         "startingGenerals": list(starters),
         "seedStarterGenerals": list(starters),
-        "completedLocations": [],
+        "completedLocations": list(v4_padded_locs),
         "capturedBuildingState": [],
         "supplyPileState": [],
         "sessionOptions": {
@@ -1273,7 +1438,7 @@ def build_bridge_payloads(
     }
     if use_v3:
         inbound_payload["promotionMode"] = promotion_mode
-        inbound_payload["upgradeMode"] = "free-v3"
+        inbound_payload["upgradeMode"] = "free-v4-shared" if use_v4_upgrades else "free-v3"
     if money_policy is not None:
         inbound_payload["startingMoneyPolicy"] = copy.deepcopy(money_policy)
     if work_policy is not None:
@@ -2532,6 +2697,7 @@ def _run_macro_kit(
     capture_copies: int = 0,
     reinforcement_keys: list[str] | None = None,
     free_upgrade_keys: list[str] | None = None,
+    extra_free_upgrade_keys: list[str] | None = None,
     extra_groups: list[str] | None = None,
     force_v3_free_upgrades: bool = False,
 ) -> dict[str, Any]:
@@ -2556,6 +2722,12 @@ def _run_macro_kit(
     scenario_path = map_out / "scenarios" / f"{kit_id}.json"
     scenario_path.parent.mkdir(parents=True, exist_ok=True)
 
+    merged_extra_free_upgs = list(
+        dict.fromkeys(
+            list(eff_kit.get("extraFreeUpgradeKeys") or [])
+            + [k.strip() for k in (extra_free_upgrade_keys or []) if k.strip()]
+        )
+    )
     promo_mode = eff_kit.get("promotionMode", "earned")
     slot_payload, inbound_payload = build_bridge_payloads(
         gen_prof=gen_prof,
@@ -2572,7 +2744,7 @@ def _run_macro_kit(
         capture_copies=capture_copies,
         reinforcement_keys=reinforcement_keys,
         free_upgrade_keys=free_upgrade_keys,
-        extra_free_upgrade_keys=eff_kit.get("extraFreeUpgradeKeys"),
+        extra_free_upgrade_keys=merged_extra_free_upgs,
         force_v3_free_upgrades=bool(eff_kit.get("forceV3FreeUpgrades", False)),
     )
     upgrade_mode = str(inbound_payload.get("upgradeMode", "legacy"))
@@ -2730,6 +2902,7 @@ def _run_macro_kit(
         "captureCopies": int(capture_copies),
         "reinforcementKeys": list(reinforcement_keys or []),
         "freeUpgradeKeys": list(free_upgrade_keys or []),
+        "extraFreeUpgradeKeys": merged_extra_free_upgs,
         "extraGroups": list(extra_groups or []),
         "forceV3FreeUpgrades": bool(eff_kit.get("forceV3FreeUpgrades", False)),
     }
@@ -3395,7 +3568,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--discount-copies", type=int, default=0, help="Inject Infantry/Vehicle/Aircraft Discount copies (0..2, 5%% each)")
     parser.add_argument("--capture-copies", type=int, default=0, help="Inject Capture Training copies (0..4, 5%% each)")
     parser.add_argument("--reinforcement-keys", default="", help="Comma-separated reinforcement keys from reinforcement_catalog.py")
-    parser.add_argument("--free-upgrades", default="", help="Comma-separated free-v3 upgrade keys (isolates exact upgrades without expanding Upgrade_Vehicles)")
+    parser.add_argument("--free-upgrades", default="", help="Comma-separated free upgrade keys (isolates exact upgrades without expanding Upgrade_Vehicles)")
+    parser.add_argument("--extra-free-upgrades", default="", help="Comma-separated extra free upgrade keys (including v4 keys like supply_lines,worker_shoes) appended to kit defaults")
     parser.add_argument("--extra-groups", default="", help="Comma-separated extra AP groupIds to inject alongside kit groups")
     parser.add_argument("--force-free-v3-upgrades", action="store_true", default=False, help="Enable free-v3 upgrade receipts for unlocked upgrade groups")
     parser.add_argument("--initial-cash-override", type=int, default=None, help="Explicit starting cash override (takes precedence over --cash-mode)")
@@ -3489,6 +3663,9 @@ def main(argv: list[str] | None = None) -> int:
                                 _mk,
                                 supply_yield_copies=eff_sy,
                                 has_free_capture=True,
+                                supply_reserve_copies=int(args.supply_reserve_copies),
+                                faction=gen_prof["faction"],
+                                stage="win" if is_win else "hold",
                             )
                             ic = max(int(ap_logic_v2.cash_floor(_mk, "opening", "standard")), base_floor - credit)
                         else:
@@ -3512,6 +3689,7 @@ def main(argv: list[str] | None = None) -> int:
                         capture_copies=int(args.capture_copies),
                         reinforcement_keys=[x.strip() for x in args.reinforcement_keys.split(",") if x.strip()],
                         free_upgrade_keys=[x.strip() for x in args.free_upgrades.split(",") if x.strip()],
+                        extra_free_upgrade_keys=[x.strip() for x in args.extra_free_upgrades.split(",") if x.strip()],
                         extra_groups=[x.strip() for x in args.extra_groups.split(",") if x.strip()],
                         force_v3_free_upgrades=bool(args.force_free_v3_upgrades),
                     )

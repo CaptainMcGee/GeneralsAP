@@ -189,6 +189,19 @@ HOLD_ECONOMY_CREDIT_CAP = 1000
 SUPPLY_YIELD_HOLD_CREDIT_PER_COPY = 150
 SUPPLY_YIELD_HOLD_CREDIT_MAX = 600
 FREE_CAPTURE_OIL_HOLD_CREDIT = 400
+SUPPLY_LINES_HOLD_CREDIT = 300
+WORKER_SHOES_HOLD_CREDIT = 150
+SUPPLY_RESERVE_WIN_CREDIT_PER_COPY = 250
+SUPPLY_RESERVE_WIN_CREDIT_MAX = 500
+ECONOMY_CREDIT_UPGRADE_NAMES = frozenset({"Capture Building", "Supply Lines", "Worker Shoes"})
+_V2_EXCLUDED_UPGRADE_FAMILIES = frozenset({"Upgrade_AmericaSentryDroneGun"})
+_V2_EXCLUDED_UPGRADE_NAMES = frozenset({"Sentry Drone Gun"})
+_STATE_SIG_EXCLUDED = frozenset({
+    "Victory",
+    "Progressive Starting Money",
+    "Progressive Supply Income",
+    "Progressive Supply Reserve",
+})
 COMFORT_NAMES = ("standard", "tight", "comfortable")
 COMFORT_CASH_DELTA = {"standard": 0, "tight": -1000, "comfortable": 1500}
 
@@ -300,26 +313,50 @@ def _hold_economy_credit(
     has_fn,
     player: int,
     map_key: str,
+    *,
+    stage: str = "hold",
+    route: Route | None = None,
+    scope_policy: dict | None = None,
 ) -> int:
     """Bounded Hold/Win cash substitute credit for empirically verified AP economy items.
 
-    - Never applied to `opening` (only `hold` / `win`).
-    - `Progressive Supply Reserve`: $0 (0% dock dryout across all 24 (map, faction) pairs inside 15m).
-    - `Shared_AltMoneyBuildings`: $0 (net-negative before T_crit on every faction & map).
-    - `Progressive Supply Income`: +$150/copy (cap $600) on non-superweapon maps ($0 on superweapon,
-      where T_crit is 3.0-4.7m due to the 22s opening dock strike).
-    - Free `Capture Building`: +$400 when map has >= 2 player-side Oil Derricks ($0 on tank=0, laser=1).
+    - Never applied to `opening` (only `hold` / `win`), and $0 when `initial_cash == -1`.
+    - `superweapon` Hold receives $0 slow-economy credit (fixes Capture Building leak).
+    - Non-`superweapon` Hold & Win (capped at $1,000 total):
+      - `Progressive Supply Income`: +$150/copy (cap $600, up to 4 copies).
+      - `Capture Building` (scoped): +$400 when `PLAYER_SIDE_OIL_COUNTS[map_key] >= 2`.
+      - `Supply Lines` (USA only, scoped): +$300.
+      - `Worker Shoes` (GLA only, scoped): +$150.
+    - `Progressive Supply Reserve`: $0 on non-boss Hold, +$250/copy (cap $500) on Win & boss Hold.
     """
-    if policy is None or policy.initial_cash == -1:
+    if stage == "opening" or policy is None or policy.initial_cash == -1:
         return 0
+    from .roster_scope import route_has
+
+    scoped_has = route_has(has_fn, scope_policy, route) if has_fn is not None and route is not None else has_fn
     credit = 0
-    if map_key != "superweapon" and count_fn is not None and policy.copy_count("supply_yield") > 0:
-        sy_copies = int(count_fn(REWARD_ITEMS["supply_yield"][0], player))
-        if sy_copies > 0:
-            credit += min(SUPPLY_YIELD_HOLD_CREDIT_MAX, sy_copies * SUPPLY_YIELD_HOLD_CREDIT_PER_COPY)
-    if PLAYER_SIDE_OIL_COUNTS.get(map_key, 0) >= 2 and has_fn is not None:
-        if has_fn("Capture Building", player):
-            credit += FREE_CAPTURE_OIL_HOLD_CREDIT
+    if map_key != "superweapon":
+        if count_fn is not None:
+            max_sy = policy.copy_count("supply_yield")
+            if max_sy > 0:
+                sy_copies = min(int(count_fn(REWARD_ITEMS["supply_yield"][0], player)), max_sy)
+                if sy_copies > 0:
+                    credit += min(SUPPLY_YIELD_HOLD_CREDIT_MAX, sy_copies * SUPPLY_YIELD_HOLD_CREDIT_PER_COPY)
+        if PLAYER_SIDE_OIL_COUNTS.get(map_key, 0) >= 2 and scoped_has is not None:
+            if scoped_has("Capture Building", player):
+                credit += FREE_CAPTURE_OIL_HOLD_CREDIT
+        if route is not None and route.faction == "USA" and scoped_has is not None:
+            if scoped_has("Supply Lines", player):
+                credit += SUPPLY_LINES_HOLD_CREDIT
+        elif route is not None and route.faction == "GLA" and scoped_has is not None:
+            if scoped_has("Worker Shoes", player):
+                credit += WORKER_SHOES_HOLD_CREDIT
+    if (stage == "win" or map_key == "boss") and count_fn is not None:
+        max_sr = policy.copy_count("supply_reserve")
+        if max_sr > 0:
+            sr_copies = min(int(count_fn(REWARD_ITEMS["supply_reserve"][0], player)), max_sr)
+            if sr_copies > 0:
+                credit += min(SUPPLY_RESERVE_WIN_CREDIT_MAX, sr_copies * SUPPLY_RESERVE_WIN_CREDIT_PER_COPY)
     return min(HOLD_ECONOMY_CREDIT_CAP, credit)
 
 
@@ -352,6 +389,7 @@ def buildable_kit(
             "hasBaseDetect": False,
             "hasMobileDetect": False,
             "hasBaseDefenses": False,
+            "hasMobileProducer": False,
             "hasTechTier": False,
             "hasSecondaryIncome": False,
             "hasWaterCross": False,
@@ -459,6 +497,13 @@ def buildable_kit(
             has_mobile_detect = True
             has_fast_aa = True
             aa_unit_types.add("OverlordGattling")
+        if "VehicleHelix" in tpl and (
+            "Upgrade_ChinaHelixGattlingCannon" in unlocked_upgs
+            or can_field_upgrade(has_fn, player, unit, eval_route, "Upgrade_ChinaHelixGattlingCannon", scope_policy=scope_policy, count=count_fn, unit_access=can_field)
+        ):
+            has_mobile_detect = True
+            has_fast_aa = True
+            aa_unit_types.add("HelixGattling")
 
         # Combined-arms role detection
         if any(k in tpl for k in ROCKET_INF_KEYWORDS):
@@ -554,6 +599,7 @@ def buildable_kit(
         (has_fast_aa and (has_base_def or len(aa_unit_types) >= 2))
         or (has_base_def and has_rocket_inf and (has_humvee or has_heli or has_planes))
     )
+    has_mobile_producer = has_war_factory if eval_route.faction == "GLA" else (has_war_factory or has_airfield)
     has_base_detect = has_base_def or has_mobile_detect
 
     pillars: set[str] = set()
@@ -597,6 +643,7 @@ def buildable_kit(
         "hasBaseDetect": has_base_detect,
         "hasMobileDetect": has_mobile_detect,
         "hasBaseDefenses": has_base_def,
+        "hasMobileProducer": has_mobile_producer,
         "hasTechTier": has_tech,
         "hasSecondaryIncome": has_secondary_income,
         "hasWaterCross": has_water_cross_win,
@@ -618,8 +665,7 @@ def _state_sig(state, player: int):
                 (k, v)
                 for k, v in prog[player].items()
                 if v
-                and k != "Victory"
-                and k != "Progressive Starting Money"
+                and k not in _STATE_SIG_EXCLUDED
                 and not k.startswith(("Mission Entry:", "Playable General:", "Victory Medal:"))
             )
         )
@@ -653,8 +699,16 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
     pmode = promotion_mode(world)
     sig = _state_sig(state, world.player)
     cash = _effective_cash(policy, state.count, world.player)
-    hold_credit = _hold_economy_credit(policy, state.count, ap_state_has(state), world.player, map_key)
+    hold_credit = _hold_economy_credit(
+        policy, state.count, ap_state_has(state), world.player, map_key,
+        stage="hold", route=route, scope_policy=scope,
+    )
+    win_credit = _hold_economy_credit(
+        policy, state.count, ap_state_has(state), world.player, map_key,
+        stage="win", route=route, scope_policy=scope,
+    )
     hold_cash = cash + hold_credit
+    win_cash = cash + win_credit
 
     kit_hold = buildable_kit(
         bundle, policy, scope, ap_state_has(state), state.count, world.player, route,
@@ -686,6 +740,8 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
             miss_hold.append("AntiInf_Light")
         if not kit_hold["hasLightAA"]:
             miss_hold.append("LightAA")
+        if not kit_hold["hasMobileProducer"]:
+            miss_hold.append("MobileProducer")
     elif map_key == "air_force":
         if not kit_hold["hasHeavyAA"]:
             miss_hold.append("HeavyAA")
@@ -727,8 +783,6 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
             miss_hold.append("HeavyAA")
         if not kit_hold["hasAntiInfLight"]:
             miss_hold.append("AntiInf_Light")
-        if not (kit_hold["hasBaseDefenses"] or kit_hold["hasAntiArmorHold"]):
-            miss_hold.append("BaseDefenses|AntiArmor_Hold")
         if comfort != "tight" and not kit_hold["hasSecondaryIncome"]:
             miss_hold.append("SecondaryIncome")
     elif map_key == "boss":
@@ -745,7 +799,10 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
         if not kit_hold["hasSecondaryIncome"]:
             miss_hold.append("SecondaryIncome")
 
-    if comfort == "comfortable" and map_key in ("nuke", "superweapon", "boss") and not kit_hold["hasBaseDefenses"]:
+    needs_base_def = (map_key != "nuke") and not (map_key == "air_force" and route.faction == "China")
+    if needs_base_def and not kit_hold["hasBaseDefenses"]:
+        miss_hold.append("BaseDefenses")
+    if comfort == "comfortable" and map_key == "nuke" and not kit_hold["hasBaseDefenses"]:
         miss_hold.append("BaseDefenses(comfortable)")
     ok_hold = not miss_hold
 
@@ -753,7 +810,7 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
     if not ok_hold:
         miss_win.append("hold")
     w_cash = cash_floor(map_key, "win", comfort)
-    if hold_cash < w_cash:
+    if win_cash < w_cash:
         miss_win.append(f"cash>={w_cash}")
     pillars = kit_win["baseBreakerPillars"]
     if map_key != "boss" and not pillars:
@@ -787,6 +844,7 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
         "comfort": comfort,
         "cash": cash,
         "holdEconomyCredit": hold_credit,
+        "winEconomyCredit": win_credit,
         "opening": ok_open,
         "hold": ok_hold,
         "win": ok_win,
@@ -912,9 +970,13 @@ def _pool_components_v2(
     if policy.unit_unlock_mode == "grouped":
         groups.update(("Shared_RocketInfantry", "Shared_Tanks", "Shared_MachineGunVehicles", "Shared_Artillery"))
 
+    from .individual_unit_catalog import ATTACHMENT_ROOTS
+
     for unit in bundle["authoredSource"]["unitBuildRules"]:
         facts = unit.get("sourceBuildFacts", {})
         if facts.get("status") != "verified":
+            continue
+        if facts.get("engineLabel") in ATTACHMENT_ROOTS:
             continue
         starting = set(facts["startingItemIds"])
         own = set(unit.get("sourceUnlockGroupIds", [])) if policy.unit_unlock_mode != "grouped" or facts["alwaysUnlocked"] else set()
@@ -981,9 +1043,19 @@ def _pool_components_v2(
     if scope_policy:
         from .roster_scope import upgrade_items
 
-        all_upgrades = [r["name"] for r in upgrade_items(selected_ids, scope_policy["upgrades"]) for _ in range(r["copies"])]
+        all_upgrades = [
+            r["name"]
+            for r in upgrade_items(selected_ids, scope_policy["upgrades"])
+            if r.get("family") not in _V2_EXCLUDED_UPGRADE_FAMILIES
+            for _ in range(r["copies"])
+        ]
     else:
-        all_upgrades = list(select_upgrades(selected_ids, bundle["authoredSource"]))
+        all_upgrades = [
+            u
+            for u in select_upgrades(selected_ids, bundle["authoredSource"])
+            if u not in _V2_EXCLUDED_UPGRADE_NAMES
+            and not any(u.startswith(ex + " (") for ex in _V2_EXCLUDED_UPGRADE_NAMES)
+        ]
 
     prog_upgrades = [
         u for u in all_upgrades
@@ -1213,16 +1285,34 @@ def plan_pool_v2(
 
     # Auto-derive exact AP ItemClassification from role in active v2 logic!
     prog_set = set(core) | set(prog_upgrades)
+    all_names = set(pool) | set(before)
+    trap_names = {n for n, _ in TRAP_ITEMS.values()}
+    deprio_eco_set = {
+        name
+        for name in all_names
+        if name in ECONOMY_CREDIT_UPGRADE_NAMES
+        or any(name.startswith(p + " (") for p in ECONOMY_CREDIT_UPGRADE_NAMES)
+    }
     classes: dict[str, str] = {}
     sm_name = REWARD_ITEMS["starting_money"][0]
+    sy_name = REWARD_ITEMS["supply_yield"][0]
+    sr_name = REWARD_ITEMS["supply_reserve"][0]
     progression_counts: dict[str, int] = {}
     if sm_name in prog_set:
         progression_counts[sm_name] = sm_prog_in_pool
-    for name in set(pool) | set(before):
-        if name in {n for n, _ in TRAP_ITEMS.values()}:
+    if sy_name in all_names and eff_policy.copy_count("supply_yield") > 0:
+        deprio_eco_set.add(sy_name)
+        progression_counts[sy_name] = max(0, min(4, eff_policy.copy_count("supply_yield")) - before[sy_name])
+    if sr_name in all_names and eff_policy.copy_count("supply_reserve") > 0:
+        deprio_eco_set.add(sr_name)
+        progression_counts[sr_name] = max(0, min(2, eff_policy.copy_count("supply_reserve")) - before[sr_name])
+    for name in all_names:
+        if name in trap_names:
             classes[name] = "trap"
         elif name in prog_set:
             classes[name] = "progression"
+        elif name in deprio_eco_set:
+            classes[name] = "progression_deprioritized_skip_balancing"
         else:
             classes[name] = "useful"
 

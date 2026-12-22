@@ -22,6 +22,17 @@ internal sealed class LogicV2Evaluator
         public Dictionary<string, Dictionary<string, int>> CashFloors { get; init; } = new(StringComparer.Ordinal);
         public Dictionary<string, int> ComfortCashDelta { get; init; } = new(StringComparer.Ordinal);
         public HashSet<string> ProgressionUpgradeNames { get; init; } = new(StringComparer.Ordinal);
+        public HashSet<string> EconomyCreditUpgradeNames { get; init; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> PlayerSideOilCounts { get; init; } = new(StringComparer.Ordinal);
+        public int EcoCreditCap { get; set; } = 1000;
+        public int EcoSupplyYieldPerCopy { get; set; } = 150;
+        public int EcoSupplyYieldMax { get; set; } = 600;
+        public int EcoSupplyReservePerCopy { get; set; } = 250;
+        public int EcoSupplyReserveMax { get; set; } = 500;
+        public int EcoCaptureBuilding { get; set; } = 400;
+        public int EcoSupplyLines { get; set; } = 300;
+        public int EcoWorkerShoes { get; set; } = 150;
+        public Dictionary<string, Dictionary<string, HashSet<string>>> V4PlayerTargets { get; init; } = new(StringComparer.Ordinal);
         public Dictionary<string, string[]> Keywords { get; init; } = new(StringComparer.Ordinal);
         public Dictionary<string, int> BaseConfigToFp { get; init; } = new(StringComparer.Ordinal);
         public Dictionary<string, List<(string[] Upgrades, int Fp)>> UpgradedByTpl { get; init; } = new(StringComparer.Ordinal);
@@ -129,6 +140,7 @@ internal sealed class LogicV2Evaluator
         public bool HasBaseDetect;
         public bool HasMobileDetect;
         public bool HasBaseDefenses;
+        public bool HasMobileProducer;
         public bool HasTechTier;
         public bool HasSecondaryIncome;
         public bool HasWaterCross;
@@ -143,6 +155,8 @@ internal sealed class LogicV2Evaluator
         public string MapKey = "";
         public string Comfort = "standard";
         public int Cash;
+        public int HoldEconomyCredit;
+        public int WinEconomyCredit;
         public bool Opening;
         public bool Hold;
         public bool Win;
@@ -162,6 +176,9 @@ internal sealed class LogicV2Evaluator
         public int CashStep = 500;
         public int CashCap = 10000;
         public bool CashRewardsEnabled = true;
+        public bool SupplyEconomyEnabled;
+        public int SupplyYieldMaxCopies;
+        public int SupplyReserveMaxCopies;
         public ScopePolicy? Scope;
         public bool HasMissionEntry;
         public string EntryMode = "shared";
@@ -216,6 +233,33 @@ internal sealed class LogicV2Evaluator
             c.ComfortCashDelta[k] = v!.GetValue<int>();
         foreach (var n in root["progressionUpgradeNames"]!.AsArray())
             c.ProgressionUpgradeNames.Add(n!.GetValue<string>());
+        if (root["economyCreditUpgradeNames"] is JsonArray ecoNames)
+            foreach (var n in ecoNames)
+                c.EconomyCreditUpgradeNames.Add(n!.GetValue<string>());
+        if (root["playerSideOilCounts"] is JsonObject oilObj)
+            foreach (var (k, v) in oilObj)
+                c.PlayerSideOilCounts[k] = v!.GetValue<int>();
+        if (root["economyCredit"] is JsonObject ecoObj)
+        {
+            c.EcoCreditCap = ecoObj["cap"]?.GetValue<int>() ?? c.EcoCreditCap;
+            c.EcoSupplyYieldPerCopy = ecoObj["supplyYieldPerCopy"]?.GetValue<int>() ?? c.EcoSupplyYieldPerCopy;
+            c.EcoSupplyYieldMax = ecoObj["supplyYieldMax"]?.GetValue<int>() ?? c.EcoSupplyYieldMax;
+            c.EcoSupplyReservePerCopy = ecoObj["supplyReservePerCopy"]?.GetValue<int>() ?? c.EcoSupplyReservePerCopy;
+            c.EcoSupplyReserveMax = ecoObj["supplyReserveMax"]?.GetValue<int>() ?? c.EcoSupplyReserveMax;
+            c.EcoCaptureBuilding = ecoObj["captureBuilding"]?.GetValue<int>() ?? c.EcoCaptureBuilding;
+            c.EcoSupplyLines = ecoObj["supplyLines"]?.GetValue<int>() ?? c.EcoSupplyLines;
+            c.EcoWorkerShoes = ecoObj["workerShoes"]?.GetValue<int>() ?? c.EcoWorkerShoes;
+        }
+        if (root["v4PlayerTargets"] is JsonObject v4pt)
+        {
+            foreach (var (nat, byGenNode) in v4pt)
+            {
+                Dictionary<string, HashSet<string>> byGen = new(StringComparer.Ordinal);
+                foreach (var (gk, tplArr) in byGenNode!.AsObject())
+                    byGen[gk] = tplArr!.AsArray().Select(x => x!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+                c.V4PlayerTargets[nat] = byGen;
+            }
+        }
         if (root["glaSneakAttackItems"] is JsonObject gsa)
             foreach (var (k, v) in gsa)
                 c.GlaSneakAttackItems[k] = v!.GetValue<string>();
@@ -400,6 +444,39 @@ internal sealed class LogicV2Evaluator
         return policy.InitialCash + gain;
     }
 
+    public int HoldEconomyCredit(SlotPolicy policy, IReadOnlyDictionary<string, int> counts, string mapKey, string genKey, string stage = "hold")
+    {
+        if (stage == "opening" || policy.InitialCash == -1) return 0;
+        int genIndex = Array.IndexOf(_cat.GeneralKeys, genKey);
+        string faction = _cat.GeneralRoutes.TryGetValue(genKey, out var rt) ? rt.Faction : "";
+        int credit = 0;
+        if (mapKey != "superweapon")
+        {
+            if (policy.SupplyEconomyEnabled && policy.SupplyYieldMaxCopies > 0)
+            {
+                int syCopies = Math.Min(counts.GetValueOrDefault("Progressive Supply Income", 0), policy.SupplyYieldMaxCopies);
+                if (syCopies > 0)
+                    credit += Math.Min(_cat.EcoSupplyYieldMax, syCopies * _cat.EcoSupplyYieldPerCopy);
+            }
+            if (_cat.PlayerSideOilCounts.GetValueOrDefault(mapKey, 0) >= 2
+                && ScopedHas("Capture Building", policy.Scope, genIndex, counts))
+            {
+                credit += _cat.EcoCaptureBuilding;
+            }
+            if (faction == "USA" && ScopedHas("Supply Lines", policy.Scope, genIndex, counts))
+                credit += _cat.EcoSupplyLines;
+            else if (faction == "GLA" && ScopedHas("Worker Shoes", policy.Scope, genIndex, counts))
+                credit += _cat.EcoWorkerShoes;
+        }
+        if ((stage == "win" || mapKey == "boss") && policy.SupplyEconomyEnabled && policy.SupplyReserveMaxCopies > 0)
+        {
+            int srCopies = Math.Min(counts.GetValueOrDefault("Progressive Supply Reserve", 0), policy.SupplyReserveMaxCopies);
+            if (srCopies > 0)
+                credit += Math.Min(_cat.EcoSupplyReserveMax, srCopies * _cat.EcoSupplyReservePerCopy);
+        }
+        return Math.Min(_cat.EcoCreditCap, credit);
+    }
+
     public bool NativeGeneralCanEnter(string mapKey, string genKey) =>
         _cat.CashFloors.ContainsKey(mapKey) && _cat.GeneralRoutes.ContainsKey(genKey) && (mapKey == "boss" || mapKey != genKey);
 
@@ -556,8 +633,8 @@ internal sealed class LogicV2Evaluator
             }
             else
             {
-                if (!_cat.FreeUpgradesByNative.TryGetValue(nativeUpgrade, out var frow)
-                    || !frow.Targets.TryGetValue(genKey, out var tset)
+                if (!_cat.V4PlayerTargets.TryGetValue(nativeUpgrade, out var byGen)
+                    || !byGen.TryGetValue(genKey, out var tset)
                     || !tset.Contains(u.EngineLabel))
                     return false;
             }
@@ -654,6 +731,14 @@ internal sealed class LogicV2Evaluator
                     hasFastAA = true;
                     aaUnitTypes.Add("OverlordGattling");
                 }
+                if (tpl.Contains("VehicleHelix", StringComparison.Ordinal) && (
+                    unlockedUpgs.Contains("Upgrade_ChinaHelixGattlingCannon")
+                    || CanFieldUpgrade(u, "Upgrade_ChinaHelixGattlingCannon", policy, genIndex, genKey, route.Faction, route.GeneralKey, counts, sciHas)))
+                {
+                    hasMobileDetect = true;
+                    hasFastAA = true;
+                    aaUnitTypes.Add("HelixGattling");
+                }
 
                 if (ContainsAny(tpl, _cat.Keywords["rocketInf"])) hasRocketInf = true;
                 if (tpl.Contains("VehicleHumvee", StringComparison.Ordinal))
@@ -743,6 +828,7 @@ internal sealed class LogicV2Evaluator
         kit.HasBaseDetect = hasBaseDef || hasMobileDetect;
         kit.HasMobileDetect = hasMobileDetect;
         kit.HasBaseDefenses = hasBaseDef;
+        kit.HasMobileProducer = route.Faction == "GLA" ? hasWarFactory : (hasWarFactory || hasAirfield);
         kit.HasTechTier = hasTech;
         kit.HasSecondaryIncome = hasSecondaryIncome;
 
@@ -781,7 +867,13 @@ internal sealed class LogicV2Evaluator
         }
         ev.Legal = true;
         int cash = EffectiveCash(policy, counts);
+        int holdCredit = HoldEconomyCredit(policy, counts, mapKey, genKey, "hold");
+        int winCredit = HoldEconomyCredit(policy, counts, mapKey, genKey, "win");
+        int holdCash = cash + holdCredit;
+        int winCash = cash + winCredit;
         ev.Cash = cash;
+        ev.HoldEconomyCredit = holdCredit;
+        ev.WinEconomyCredit = winCredit;
         KitResult kitHold = BuildableKit(policy, counts, genKey, allowEarnedScience: false);
         KitResult kitWin = BuildableKit(policy, counts, genKey, allowEarnedScience: true);
         ev.KitHold = kitHold;
@@ -794,7 +886,7 @@ internal sealed class LogicV2Evaluator
 
         if (!ev.Opening) ev.MissingHold.Add("opening");
         int hCash = CashFloor(mapKey, "hold", comfort);
-        if (cash < hCash) ev.MissingHold.Add($"cash>={hCash}");
+        if (holdCash < hCash) ev.MissingHold.Add($"cash>={hCash}");
 
         switch (mapKey)
         {
@@ -802,6 +894,7 @@ internal sealed class LogicV2Evaluator
                 if (!kitHold.HasAntiArmorHold) ev.MissingHold.Add("AntiArmor_Hold");
                 if (!kitHold.HasAntiInfLight) ev.MissingHold.Add("AntiInf_Light");
                 if (!kitHold.HasLightAA) ev.MissingHold.Add("LightAA");
+                if (!kitHold.HasMobileProducer) ev.MissingHold.Add("MobileProducer");
                 break;
             case "air_force":
                 if (!kitHold.HasHeavyAA) ev.MissingHold.Add("HeavyAA");
@@ -831,7 +924,6 @@ internal sealed class LogicV2Evaluator
             case "superweapon":
                 if (!kitHold.HasHeavyAA) ev.MissingHold.Add("HeavyAA");
                 if (!kitHold.HasAntiInfLight) ev.MissingHold.Add("AntiInf_Light");
-                if (!(kitHold.HasBaseDefenses || kitHold.HasAntiArmorHold)) ev.MissingHold.Add("BaseDefenses|AntiArmor_Hold");
                 if (comfort != "tight" && !kitHold.HasSecondaryIncome) ev.MissingHold.Add("SecondaryIncome");
                 break;
             case "boss":
@@ -843,13 +935,17 @@ internal sealed class LogicV2Evaluator
                 if (!kitHold.HasSecondaryIncome) ev.MissingHold.Add("SecondaryIncome");
                 break;
         }
-        if (comfort == "comfortable" && mapKey is "nuke" or "superweapon" or "boss" && !kitHold.HasBaseDefenses)
+        string routeFaction = _cat.GeneralRoutes[genKey].Faction;
+        bool needsBaseDef = mapKey != "nuke" && !(mapKey == "air_force" && routeFaction == "China");
+        if (needsBaseDef && !kitHold.HasBaseDefenses)
+            ev.MissingHold.Add("BaseDefenses");
+        if (comfort == "comfortable" && mapKey == "nuke" && !kitHold.HasBaseDefenses)
             ev.MissingHold.Add("BaseDefenses(comfortable)");
         ev.Hold = ev.MissingHold.Count == 0;
 
         if (!ev.Hold) ev.MissingWin.Add("hold");
         int wCash = CashFloor(mapKey, "win", comfort);
-        if (cash < wCash) ev.MissingWin.Add($"cash>={wCash}");
+        if (winCash < wCash) ev.MissingWin.Add($"cash>={wCash}");
         var pillars = kitWin.BaseBreakerPillars;
         if (mapKey != "boss" && pillars.Count == 0) ev.MissingWin.Add("BaseBreaker(>=1)");
         if (mapKey == "air_force" && !kitWin.HasAntiArmorHold) ev.MissingWin.Add("AntiArmor_Hold");
@@ -939,6 +1035,27 @@ internal sealed class LogicV2Evaluator
         return defenderFps.All(dfp => BestCounter(kit.Fps, dfp, tIdx, strict).Answers);
     }
 
+    private static void ApplySupplyEconomyPolicy(SlotPolicy policy, JsonObject? sep)
+    {
+        if (sep is null) return;
+        int ver = sep["schemaVersion"]?.GetValue<int>() ?? 1;
+        policy.SupplyEconomyEnabled = true;
+        if (ver == 2)
+        {
+            int yStep = sep["yieldStepPercent"]?.GetValue<int>() ?? 0;
+            int yCap = sep["yieldCapPercent"]?.GetValue<int>() ?? 0;
+            int rStep = sep["reserveBoxes"]?.GetValue<int>() ?? 0;
+            int rCap = sep["reserveCapBoxes"]?.GetValue<int>() ?? 0;
+            policy.SupplyYieldMaxCopies = yStep > 0 ? (yCap + yStep - 1) / yStep : 0;
+            policy.SupplyReserveMaxCopies = rStep > 0 ? (rCap + rStep - 1) / rStep : 0;
+        }
+        else
+        {
+            policy.SupplyYieldMaxCopies = sep["yieldCopies"]?.GetValue<int>() ?? 2;
+            policy.SupplyReserveMaxCopies = sep["reserveCopies"]?.GetValue<int>() ?? 2;
+        }
+    }
+
     public static SlotPolicy ParseSlotPolicy(JsonObject slot)
     {
         SlotPolicy p = new();
@@ -955,6 +1072,7 @@ internal sealed class LogicV2Evaluator
             p.CashCap = mp["cap"]?.GetValue<int>() ?? 10000;
             p.CashRewardsEnabled = mp["rewardsEnabled"]?.GetValue<bool>() ?? true;
         }
+        ApplySupplyEconomyPolicy(p, slot["supplyEconomyPolicy"] as JsonObject);
         if (slot["rosterScopePolicy"] is JsonObject sp)
         {
             p.Scope = new ScopePolicy
@@ -1003,9 +1121,11 @@ internal sealed class LogicV2Evaluator
             "MobileDetect" => faction switch
             {
                 "USA" => "Mobile Detector (Scout Drones / Pathfinder / Sentry)",
-                "China" => "Mobile Detector (Outpost / Crawler / Lotus / Overlord Gat)",
+                "China" => "Mobile Detector (Outpost / Crawler / Lotus / Overlord Gat / Helix Gat)",
                 _ => "Mobile Detector (Radar Van)",
             },
+            "BaseDefenses" => "Base Defenses",
+            "MobileProducer" => faction == "GLA" ? "Arms Dealer" : "War Factory or Airfield",
             "BaseDefenses|AntiArmor_Hold" => "Base Defenses or Anti-Armor",
             "BaseDefenses(comfortable)" => "Base Defenses (comfortable preset)",
             "TechTier" => faction == "China"
@@ -1115,6 +1235,8 @@ internal sealed class LogicV2Evaluator
         int cashCopiesMax = policy.CashStep > 0 && policy.InitialCash >= 0 && policy.CashRewardsEnabled
             ? Math.Max(0, (policy.CashCap + policy.CashStep - 1) / policy.CashStep)
             : 0;
+        int syCopiesOwned = effectiveCounts.GetValueOrDefault("Progressive Supply Income", 0);
+        int srCopiesOwned = effectiveCounts.GetValueOrDefault("Progressive Supply Reserve", 0);
 
         List<string> medalsOwned = _cat.VictoryMedals
             .Where(kv => effectiveCounts.GetValueOrDefault(kv.Value, 0) > 0)
@@ -1180,6 +1302,9 @@ internal sealed class LogicV2Evaluator
                     ["win"] = ev.Win,
                     ["hasWaterCross"] = ev.KitWin?.HasWaterCross ?? false,
                     ["hasWaterCrossCamp"] = ev.KitWin?.HasWaterCrossCamp ?? false,
+                    ["hasMobileProducer"] = ev.KitHold?.HasMobileProducer ?? false,
+                    ["holdEconomyCredit"] = ev.HoldEconomyCredit,
+                    ["winEconomyCredit"] = ev.WinEconomyCredit,
                     ["pillars"] = new JsonArray((ev.KitWin?.BaseBreakerPillars.OrderBy(x => x).Select(x => (JsonNode)x).ToArray()) ?? []),
                     ["cashFloors"] = new JsonObject
                     {
@@ -1188,8 +1313,8 @@ internal sealed class LogicV2Evaluator
                         ["win"] = CashFloor(mk, "win", activeComfort),
                     },
                     ["missingOpening"] = new JsonArray(ev.MissingOpening.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash)).ToArray()),
-                    ["missingHold"] = new JsonArray(ev.MissingHold.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash)).ToArray()),
-                    ["missingWin"] = new JsonArray(ev.MissingWin.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash)).ToArray()),
+                    ["missingHold"] = new JsonArray(ev.MissingHold.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash + ev.HoldEconomyCredit)).ToArray()),
+                    ["missingWin"] = new JsonArray(ev.MissingWin.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash + ev.WinEconomyCredit)).ToArray()),
                 };
             }
 
@@ -1519,6 +1644,11 @@ internal sealed class LogicV2Evaluator
                 ["cashStep"] = policy.CashStep,
                 ["cashCopiesOwned"] = cashCopiesOwned,
                 ["cashCopiesMax"] = cashCopiesMax,
+                ["supplyEconomyEnabled"] = policy.SupplyEconomyEnabled,
+                ["supplyYieldCopiesOwned"] = syCopiesOwned,
+                ["supplyYieldCopiesMax"] = policy.SupplyYieldMaxCopies,
+                ["supplyReserveCopiesOwned"] = srCopiesOwned,
+                ["supplyReserveCopiesMax"] = policy.SupplyReserveMaxCopies,
                 ["hintPoints"] = hintPoints,
                 ["hintCost"] = hintCost,
                 ["medalsOwned"] = new JsonArray(medalsOwned.Select(m => (JsonNode)m).ToArray()),
@@ -1684,7 +1814,8 @@ internal sealed class LogicV2Evaluator
         Dictionary<string, int> probe = new(baseCounts, StringComparer.Ordinal);
         foreach (var (itemName, cat, _) in trackable)
         {
-            if (itemName != "Progressive Starting Money" && baseCounts.GetValueOrDefault(itemName, 0) > 0)
+            if (itemName is not ("Progressive Starting Money" or "Progressive Supply Income" or "Progressive Supply Reserve")
+                && baseCounts.GetValueOrDefault(itemName, 0) > 0)
                 continue;
             int prev = probe.GetValueOrDefault(itemName, 0);
             probe[itemName] = prev + 1;
@@ -1764,22 +1895,34 @@ internal sealed class LogicV2Evaluator
             }
         }
 
-        // Key progression combat upgrades
+        // Key progression combat upgrades & economy-credit upgrades
         if (policy.Scope is { Upgrades: "per_general" })
         {
             foreach (string gk in enabledGenKeys)
             {
                 int gi = Array.IndexOf(_cat.GeneralKeys, gk);
                 foreach (var r in _cat.RosterUpgrades.Where(x => x.Scope == "per_general" && x.General == gi))
-                    if (_cat.ProgressionUpgradeNames.Any(p => r.Name.StartsWith(p + " (", StringComparison.Ordinal)))
+                    if (_cat.ProgressionUpgradeNames.Any(p => r.Name.StartsWith(p + " (", StringComparison.Ordinal))
+                        || _cat.EconomyCreditUpgradeNames.Any(p => r.Name.StartsWith(p + " (", StringComparison.Ordinal)))
                         Add(r.Name, "upgrade", r.Name);
             }
         }
         else
         {
             foreach (var fu in _cat.AllFreeUpgrades)
-                if (_cat.ProgressionUpgradeNames.Contains(fu.ItemName) && fu.Generals.Any(enabledGenKeys.Contains))
+                if ((_cat.ProgressionUpgradeNames.Contains(fu.ItemName) || _cat.EconomyCreditUpgradeNames.Contains(fu.ItemName))
+                    && fu.Generals.Any(enabledGenKeys.Contains))
                     Add(fu.ItemName, "upgrade", fu.ItemName);
+            HashSet<int> enabledGenIdx = enabledGenKeys
+                .Select(g => Array.IndexOf(_cat.GeneralKeys, g))
+                .Where(i => i >= 0)
+                .ToHashSet();
+            foreach (var r in _cat.RosterUpgrades.Where(x => x.Scope == "shared"))
+            {
+                if ((_cat.ProgressionUpgradeNames.Contains(r.Name) || _cat.EconomyCreditUpgradeNames.Contains(r.Name))
+                    && _cat.RosterEffects.Any(e => e.Scope == "shared" && e.ItemId == r.Id && enabledGenIdx.Contains(e.General)))
+                    Add(r.Name, "upgrade", r.Name);
+            }
         }
 
         // Progression promotions (GLA Sneak Attack in shuffled_optional, or unit-unlock promotions in shuffled)
@@ -1820,9 +1963,13 @@ internal sealed class LogicV2Evaluator
             if (_cat.VictoryMedals.TryGetValue(mk, out string? medal))
                 Add(medal, "medal", $"Medal: {mk}");
 
-        // Starting money
+        // Starting money & supply economy
         if (policy.InitialCash >= 0 && policy.CashRewardsEnabled)
             Add("Progressive Starting Money", "economy", "+$500 Cash");
+        if (policy.SupplyEconomyEnabled && policy.SupplyYieldMaxCopies > 0)
+            Add("Progressive Supply Income", "economy", "Supply Income");
+        if (policy.SupplyEconomyEnabled && policy.SupplyReserveMaxCopies > 0)
+            Add("Progressive Supply Reserve", "economy", "Supply Reserve");
 
         return list;
     }
@@ -1851,6 +1998,7 @@ internal sealed class LogicV2Evaluator
                 EntryMode = c["entryMode"]?.GetValue<string>() ?? "shared",
                 EnabledGenerals = c["enabledGenerals"]!.AsArray().Select(x => x!.GetValue<int>()).ToArray(),
             };
+            ApplySupplyEconomyPolicy(pol, c["supplyEconomyPolicy"] as JsonObject);
             if (c["scope"] is JsonObject so)
             {
                 pol.Scope = new ScopePolicy
@@ -1877,6 +2025,8 @@ internal sealed class LogicV2Evaluator
                     ["opening"] = ev.Opening,
                     ["hold"] = ev.Hold,
                     ["win"] = ev.Win,
+                    ["holdEconomyCredit"] = ev.HoldEconomyCredit,
+                    ["winEconomyCredit"] = ev.WinEconomyCredit,
                     ["missingOpening"] = new JsonArray(ev.MissingOpening.Select(x => (JsonNode)x).ToArray()),
                     ["missingHold"] = new JsonArray(ev.MissingHold.Select(x => (JsonNode)x).ToArray()),
                     ["missingWin"] = new JsonArray(ev.MissingWin.Select(x => (JsonNode)x).ToArray()),

@@ -13,10 +13,13 @@ BUNDLE_PATH = REPO / "build/archipelago/release-implementation-20261204-a/curren
 
 
 def _load_overlay():
-    if str(REPO / "build/archipelago/archipelago-worktree") not in sys.path:
-        sys.path.insert(0, str(REPO / "build/archipelago/archipelago-worktree"))
+    ap_root = REPO / "build/archipelago/archipelago-worktree"
+    if not ap_root.exists():
+        ap_root = REPO / "vendor/archipelago/upstream"
+    if str(ap_root) not in sys.path:
+        sys.path.insert(0, str(ap_root))
     pkg = types.ModuleType("worlds")
-    pkg.__path__ = [str(REPO / "vendor/archipelago/overlay/worlds"), str(REPO / "build/archipelago/archipelago-worktree/worlds")]
+    pkg.__path__ = [str(REPO / "vendor/archipelago/overlay/worlds"), str(ap_root / "worlds")]
     sys.modules["worlds"] = pkg
     import worlds.generic  # noqa: F401
     from worlds.generalszh import ap_logic_v2
@@ -94,8 +97,12 @@ class ApLogicV2Tests(unittest.TestCase):
         self.assertFalse(self.v2.hold_access(world, self.bundle, "tank", route, FakeState(["Shared Rocket Infantry"])))
         self.assertFalse(self.v2.hold_access(world, self.bundle, "tank", route, FakeState(["Shared Base Defenses"])))
 
-        # Proper combined-arms Hold kit (War Factory + Tanks + Quad Cannon)
-        s_hold = FakeState(["Shared War Factories and Arms Dealers", "Shared Tanks", "Shared Machine Gun Vehicles"])
+        # Proper combined-arms Hold kit (Base Defenses + War Factory + Tanks + Quad Cannon)
+        s_turretless = FakeState(["Shared War Factories and Arms Dealers", "Shared Tanks", "Shared Machine Gun Vehicles"])
+        self.assertFalse(self.v2.hold_access(world, self.bundle, "tank", route, s_turretless))
+        self.assertIn("BaseDefenses", self.v2.explain_mission(world, self.bundle, "tank", route, s_turretless)["missing"]["hold"])
+
+        s_hold = FakeState(["Shared Base Defenses", "Shared War Factories and Arms Dealers", "Shared Tanks", "Shared Machine Gun Vehicles"])
         self.assertTrue(self.v2.hold_access(world, self.bundle, "tank", route, s_hold))
         self.assertFalse(self.v2.win_access(world, self.bundle, "tank", route, s_hold))
 
@@ -147,13 +154,17 @@ class ApLogicV2Tests(unittest.TestCase):
         # - Opening never receives slow-economy credits.
         w_eco = FakeWorld(self.bundle, cash=5000, comfort=0)
         w_eco._reward_configuration_locked = True
-        w_eco._locked_reward_policy = self.RewardPolicy(initial_cash=5000, supply_economy_enabled=True, supply_economy_version=2)
+        w_eco._locked_reward_policy = self.RewardPolicy(
+            initial_cash=5000, starting_money_cap=10000,
+            production_enabled=False, vehicle_discount_enabled=False,
+            supply_economy_enabled=True, supply_economy_version=2,
+        )
         st_cap_only = FakeState([*full_gla, "Capture Building"])
         self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "tank", route, st_cap_only)["holdEconomyCredit"], 0)
         self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "nuke", route, st_cap_only)["holdEconomyCredit"], 400)
         st_sy = FakeState([*full_gla, *(["Progressive Supply Income"] * 6), "Capture Building"])
         self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "nuke", route, st_sy)["holdEconomyCredit"], 1000)
-        self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "superweapon", route, st_sy)["holdEconomyCredit"], 400)
+        self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "superweapon", route, st_sy)["holdEconomyCredit"], 0)
         self.assertEqual(self.v2.explain_mission(w_eco, self.bundle, "tank", route, st_sy)["holdEconomyCredit"], 600)
 
         # 31-location single-map slice fits tight preset ($7.5k Boss floor = 5 Starting Money copies);
@@ -208,6 +219,306 @@ class ApLogicV2Tests(unittest.TestCase):
         self.assertTrue(self.v2.hold_access(world, self.bundle, "superweapon", tox_route, FakeState(gla_land)))
         self.assertFalse(self.v2.win_access(world, self.bundle, "superweapon", tox_route, FakeState(gla_land)))
         self.assertTrue(self.v2.win_access(world, self.bundle, "superweapon", tox_route, FakeState([*gla_land, "Superweapon Buildings"])))
+
+    def test_base_defenses_exemptions_and_tank_mobile_producer(self):
+        w_std = FakeWorld(self.bundle, cash=-1, comfort=0)
+        w_comf = FakeWorld(self.bundle, cash=-1, comfort=2)
+        usa_route = self.Route(*self.GENERAL_ROUTES["air_force"])
+        china_route = self.Route(*self.GENERAL_ROUTES["tank"])
+        gla_route = self.Route(*self.GENERAL_ROUTES["toxin"])
+
+        # Nuke exempt from BaseDefenses in standard, required in comfortable
+        nuke_no_def_gla = FakeState([
+            "Shared War Factories and Arms Dealers", "Shared Tanks",
+            "Shared Machine Gun Vehicles", "Shared Strategy Buildings", "Shared Artillery",
+        ])
+        self.assertTrue(self.v2.hold_access(w_std, self.bundle, "nuke", gla_route, nuke_no_def_gla))
+        self.assertFalse(self.v2.hold_access(w_comf, self.bundle, "nuke", gla_route, nuke_no_def_gla))
+        self.assertIn("BaseDefenses(comfortable)", self.v2.explain_mission(w_comf, self.bundle, "nuke", gla_route, nuke_no_def_gla)["missing"]["hold"])
+
+        # China exempt from BaseDefenses on air_force (Listening Outpost provides mobile BaseDetect without Propaganda Center)
+        china_no_def_af = FakeState([
+            "Shared War Factories and Arms Dealers", "Shared Machine Gun Vehicles",
+            "Shared Tanks", "Shared Rocket Infantry", "Shared Infantry Vehicles",
+        ])
+        self.assertTrue(self.v2.hold_access(w_std, self.bundle, "air_force", china_route, china_no_def_af))
+        usa_laser_route = self.Route(*self.GENERAL_ROUTES["laser"])
+        usa_no_def_af = FakeState([
+            "Shared War Factories and Arms Dealers", "Shared Strategy Buildings",
+            "Shared Machine Gun Vehicles", "Shared Tanks", "Shared Rocket Infantry", "Scout Drones",
+        ])
+        self.assertFalse(self.v2.hold_access(w_std, self.bundle, "air_force", usa_laser_route, usa_no_def_af))
+        self.assertIn("BaseDefenses", self.v2.explain_mission(w_std, self.bundle, "air_force", usa_laser_route, usa_no_def_af)["missing"]["hold"])
+
+        # Tank Hold requires hasMobileProducer even WITH BaseDefenses (WarFactory/Airfield for USA/China, ArmsDealer for GLA)
+        base_def_and_inf = FakeState(["Shared Base Defenses", "Shared Rocket Infantry", "Shared Airfields"])
+        ev_gla_tank = self.v2.explain_mission(w_std, self.bundle, "tank", gla_route, base_def_and_inf)
+        self.assertFalse(ev_gla_tank["hold"])
+        self.assertIn("MobileProducer", ev_gla_tank["missing"]["hold"])
+
+        # USA with BaseDefenses + Airfield + Comanche (no WarFactory) satisfies MobileProducer on tank
+        usa_air_tank = FakeState(["Shared Base Defenses", "Shared Airfields", "Shared Helicopters", "Shared Rocket Infantry"])
+        self.assertTrue(self.v2.hold_access(w_std, self.bundle, "tank", usa_route, usa_air_tank))
+
+    def test_helix_gattling_and_v4_player_upgrades(self):
+        from worlds.generalszh import roster_scope
+        from worlds.generalszh.roster_catalog import CATALOG
+
+        scope_shared = roster_scope.validate(dict(
+            schemaVersion=1, roster="all_nine", units="grouped", upgrades="shared",
+            campsPerMission=6, catalogHash=CATALOG["catalogHash"],
+        ))
+        scope_pg = roster_scope.validate(dict(
+            schemaVersion=1, roster="all_nine", units="grouped", upgrades="per_general",
+            campsPerMission=6, catalogHash=CATALOG["catalogHash"],
+        ))
+        pol = self.RewardPolicy(initial_cash=-1)
+        tank_route = self.Route(*self.GENERAL_ROUTES["tank"])
+        nuke_route = self.Route(*self.GENERAL_ROUTES["nuke"])
+        infa_route = self.Route(*self.GENERAL_ROUTES["infantry"])
+        lazr_route = self.Route(*self.GENERAL_ROUTES["laser"])
+        supw_route = self.Route(*self.GENERAL_ROUTES["superweapon"])
+        airf_route = self.Route(*self.GENERAL_ROUTES["air_force"])
+        demo_route = self.Route(*self.GENERAL_ROUTES["demolition"])
+        slth_route = self.Route(*self.GENERAL_ROUTES["stealth"])
+        tox_route = self.Route(*self.GENERAL_ROUTES["toxin"])
+
+        # Helix + Helix Gattling Cannon grants mobile detect + fast AA (Tank & Nuke in v4)
+        st_no_gat = FakeState(["Shared Airfields", "Shared Helicopters"])
+        st_gat = FakeState(["Shared Airfields", "Shared Helicopters", "Helix Gattling Cannon"])
+        st_nuke_gat = FakeState(["Shared Airfields", "Shared Helicopters", "Helix Gattling Cannon (Nuke General)"])
+        k_no_gat = self.v2.buildable_kit(self.bundle, pol, scope_shared, self.v2.ap_state_has(st_no_gat), st_no_gat.count, 1, tank_route)
+        k_gat = self.v2.buildable_kit(self.bundle, pol, scope_shared, self.v2.ap_state_has(st_gat), st_gat.count, 1, tank_route)
+        self.assertFalse(k_no_gat["hasMobileDetect"])
+        self.assertTrue(k_gat["hasMobileDetect"])
+        self.assertIn("Tank_ChinaVehicleHelix", k_gat["templates"])
+        k_nuke_gat = self.v2.buildable_kit(self.bundle, pol, scope_pg, self.v2.ap_state_has(st_nuke_gat), st_nuke_gat.count, 1, nuke_route)
+        self.assertTrue(k_nuke_gat["hasMobileDetect"])
+
+        # Verify v4 scoped PLAYER upgrade target routes (expanded & v4-only)
+        unit_by_tpl = {u["sourceBuildFacts"]["engineLabel"]: u for u in self.bundle["authoredSource"]["unitBuildRules"] if u.get("sourceBuildFacts", {}).get("status") == "verified"}
+        checks = [
+            ("Infa_ChinaInfantryMiniGunner", infa_route, "Upgrade_ChinaChainGuns", "Chain Guns"),
+            ("Nuke_ChinaVehicleHelix", nuke_route, "Upgrade_ChinaChainGuns", "Chain Guns"),
+            ("Tank_ChinaVehicleHelix", tank_route, "Upgrade_ChinaChainGuns", "Chain Guns"),
+            ("Lazr_AmericaJetRaptor", lazr_route, "Upgrade_AmericaLaserMissiles", "Laser Missiles"),
+            ("SupW_AmericaJetRaptor", supw_route, "Upgrade_AmericaLaserMissiles", "Laser Missiles"),
+            ("AirF_AmericaVehicleComanche", airf_route, "AirF_Upgrade_StealthComanche", "Stealth Comanche"),
+            ("Chem_GLAInfantryWorker", tox_route, "Upgrade_GLAWorkerShoes", "Worker Shoes"),
+            ("AirF_AmericaVehicleChinook", airf_route, "Upgrade_AmericaSupplyLines", "Supply Lines"),
+            ("Demo_GLAVehicleCombatBike", demo_route, "Upgrade_GLABuggyAmmo", "Buggy Ammo"),
+            ("Slth_GLAVehicleCombatBike", slth_route, "Upgrade_GLABuggyAmmo", "Buggy Ammo"),
+        ]
+        for tpl, rt, native, item in checks:
+            self.assertIn(tpl, unit_by_tpl, tpl)
+            st_check = FakeState([
+                item,
+                "Shared War Factories and Arms Dealers",
+                "Shared Airfields",
+                "Shared Strategy Buildings",
+                "Shared Base Defenses",
+                "Shared Helicopters",
+                "Shared Planes",
+                "Shared Infantry Vehicles",
+            ])
+            ok = roster_scope.can_field_upgrade(self.v2.ap_state_has(st_check), 1, unit_by_tpl[tpl], rt, native, scope_shared)
+            self.assertTrue(ok, f"Expected v4 PLAYER upgrade {native} on {tpl}")
+
+    def test_bounded_economy_credits_and_supply_reserve(self):
+        from worlds.generalszh import roster_scope
+        from worlds.generalszh.roster_catalog import CATALOG
+
+        scope_pg = roster_scope.validate(dict(
+            schemaVersion=1, roster="one_per_faction", units="grouped", upgrades="per_general",
+            campsPerMission=6, catalogHash=CATALOG["catalogHash"],
+        ))
+        pol = self.RewardPolicy(
+            initial_cash=5000,
+            supply_economy_enabled=True,
+            supply_economy_version=2,
+            supply_yield_step=5,
+            supply_yield_cap=30,
+            supply_reserve_step=40,
+            supply_reserve_cap=80,
+        )
+        usa_route = self.Route(*self.GENERAL_ROUTES["air_force"])
+        gla_route = self.Route(*self.GENERAL_ROUTES["toxin"])
+        china_route = self.Route(*self.GENERAL_ROUTES["tank"])
+
+        # Opening never receives credit; initial_cash == -1 receives $0
+        all_eco = FakeState([
+            "Capture Building", "Supply Lines", "Worker Shoes",
+            *(["Progressive Supply Income"] * 6),
+            *(["Progressive Supply Reserve"] * 2),
+        ])
+        self.assertEqual(self.v2._hold_economy_credit(pol, all_eco.count, all_eco.has, 1, "nuke", stage="opening", route=usa_route), 0)
+        self.assertEqual(self.v2._hold_economy_credit(self.RewardPolicy(initial_cash=-1), all_eco.count, all_eco.has, 1, "nuke", stage="win", route=usa_route), 0)
+
+        # superweapon Hold: $0 even with Capture Building + Supply Income + Supply Lines + Worker Shoes
+        self.assertEqual(self.v2._hold_economy_credit(pol, all_eco.count, all_eco.has, 1, "superweapon", stage="hold", route=usa_route), 0)
+        # superweapon Win: only Supply Reserve applies (+$250/copy, cap $500)
+        self.assertEqual(self.v2._hold_economy_credit(pol, all_eco.count, all_eco.has, 1, "superweapon", stage="win", route=usa_route), 500)
+
+        # Supply Lines (USA only) + Worker Shoes (GLA only) + scoped per_general
+        sl_only = FakeState(["Supply Lines (Air Force General)"])
+        ws_only = FakeState(["Worker Shoes (Toxin General)"])
+        cap_only = FakeState(["Capture Building (Air Force General)"])
+        self.assertEqual(self.v2._hold_economy_credit(pol, sl_only.count, sl_only.has, 1, "tank", stage="hold", route=usa_route, scope_policy=scope_pg), 300)
+        self.assertEqual(self.v2._hold_economy_credit(pol, sl_only.count, sl_only.has, 1, "tank", stage="hold", route=china_route, scope_policy=scope_pg), 0)
+        self.assertEqual(self.v2._hold_economy_credit(pol, ws_only.count, ws_only.has, 1, "tank", stage="hold", route=gla_route, scope_policy=scope_pg), 150)
+        self.assertEqual(self.v2._hold_economy_credit(pol, ws_only.count, ws_only.has, 1, "tank", stage="hold", route=usa_route, scope_policy=scope_pg), 0)
+        self.assertEqual(self.v2._hold_economy_credit(pol, cap_only.count, cap_only.has, 1, "nuke", stage="hold", route=usa_route, scope_policy=scope_pg), 400)
+        self.assertEqual(self.v2._hold_economy_credit(pol, cap_only.count, cap_only.has, 1, "nuke", stage="hold", route=gla_route, scope_policy=scope_pg), 0)
+
+        # Supply Reserve: $0 on non-boss Hold, +$250/copy on Win and boss Hold
+        sr1 = FakeState(["Progressive Supply Reserve"])
+        sr2 = FakeState(["Progressive Supply Reserve", "Progressive Supply Reserve"])
+        self.assertEqual(self.v2._hold_economy_credit(pol, sr2.count, sr2.has, 1, "tank", stage="hold", route=usa_route), 0)
+        self.assertEqual(self.v2._hold_economy_credit(pol, sr1.count, sr1.has, 1, "tank", stage="win", route=usa_route), 250)
+        self.assertEqual(self.v2._hold_economy_credit(pol, sr2.count, sr2.has, 1, "tank", stage="win", route=usa_route), 500)
+        self.assertEqual(self.v2._hold_economy_credit(pol, sr2.count, sr2.has, 1, "boss", stage="hold", route=usa_route), 500)
+
+        # Total cap $1,000
+        self.assertEqual(self.v2._hold_economy_credit(pol, all_eco.count, all_eco.has, 1, "nuke", stage="win", route=usa_route), 1000)
+
+    def test_collection_state_deprioritized_eco_and_state_sig_exclusion(self):
+        from BaseClasses import CollectionState, ItemClassification, MultiWorld
+        from worlds.generalszh import items as zh_items, mission_entries, roster_scope
+        from worlds.generalszh.roster_catalog import CATALOG
+
+        cand_path = REPO / "build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json"
+        b8 = json.loads(cand_path.read_text(encoding="utf-8"))
+        scope_shared = roster_scope.validate(dict(
+            schemaVersion=1, roster="all_nine", units="grouped", upgrades="shared",
+            campsPerMission=6, catalogHash=CATALOG["catalogHash"],
+        ))
+        pol = self.RewardPolicy(
+            initial_cash=4000, supply_economy_enabled=True, supply_economy_version=2,
+            supply_yield_step=5, supply_yield_cap=30, supply_reserve_step=40, supply_reserve_cap=80,
+            starting_money_cap=10000,
+        )
+        scaled = self.v2.scale_bundle_to_pool_v2(b8, pol, tuple(range(9)), scope_policy=scope_shared)
+        pool, report = self.v2.plan_pool_v2(scaled, pol, tuple(range(9)), scope_policy=scope_shared)
+
+        expected_deprio = "progression_deprioritized_skip_balancing"
+        for eco_name in ("Capture Building", "Supply Lines", "Worker Shoes", "Progressive Supply Income", "Progressive Supply Reserve"):
+            if eco_name in report["classifications"]:
+                self.assertEqual(report["classifications"][eco_name], expected_deprio, eco_name)
+        self.assertEqual(report["progressionCounts"]["Progressive Supply Income"], 4)
+        self.assertEqual(report["progressionCounts"]["Progressive Supply Reserve"], 2)
+
+        # Verify create_all_items enforces bitwise progression limit (4 prog_deprio_skip + 2 useful for Supply Income)
+        from worlds.AutoWorld import World as APWorld
+        mw = MultiWorld(1)
+        mw.get_player_name = lambda p: "P1"
+        w = FakeWorld(scaled, starters=tuple(range(9)), cash=4000)
+        w.game = zh_items.GAME_NAME
+        w.multiworld = mw
+        w.collect_item = lambda state, item, remove=False: APWorld.collect_item(w, state, item, remove)
+        w.collect = lambda state, item: APWorld.collect(w, state, item)
+        mw.worlds[1] = w
+        w.require_reward_pool = lambda: (pool, report)
+        w.planned_reward_pool_report = lambda: report
+        w.create_item = lambda name: zh_items.create_item(w, name)
+        zh_items.create_all_items(w)
+
+        sy_items = [it for it in mw.itempool if it.name == "Progressive Supply Income"]
+        self.assertEqual(len(sy_items), 6)
+        self.assertEqual(sum(1 for it in sy_items if bool(it.classification & ItemClassification.progression)), 4)
+        self.assertEqual(sum(1 for it in sy_items if it.classification == ItemClassification.useful), 2)
+
+        # Verify real CollectionState.collect() tracks deprioritized items and _state_sig ignores Supply Income/Reserve
+        st = CollectionState(mw)
+        st.collect(sy_items[0], prevent_sweep=True)
+        self.assertEqual(st.count("Progressive Supply Income", 1), 1)
+        sr_item = next(it for it in mw.itempool if it.name == "Progressive Supply Reserve")
+        st.collect(sr_item, prevent_sweep=True)
+        self.assertEqual(st.count("Progressive Supply Reserve", 1), 1)
+        self.assertEqual(self.v2._state_sig(st, 1), ())
+
+        # Verify mission_entries.start_predicate matches deprioritized economy items in start_inventory
+        mw2 = MultiWorld(1)
+        mw2.get_player_name = lambda p: "P1"
+        w2 = FakeWorld(scaled, starters=tuple(range(9)), cash=5000)
+        w2.game = zh_items.GAME_NAME
+        w2.multiworld = mw2
+        mw2.worlds[1] = w2
+        w2.options.start_inventory = types.SimpleNamespace(value={
+            "Progressive Supply Income": 4,
+            "Progressive Supply Reserve": 2,
+            "Capture Building": 1,
+            "Supply Lines": 1,
+            "Worker Shoes": 1,
+        })
+        pred = mission_entries.start_predicate(w2, "shared")
+        self.assertTrue(callable(pred))
+
+    def test_dead_vehicle_upgrades_and_sentry_drone_gun_stripped_and_31loc_fit(self):
+        from worlds.generalszh import roster_scope
+        from worlds.generalszh.roster_catalog import CATALOG
+
+        # Roster catalog counts and hash stay untouched
+        self.assertEqual(sum(r["copies"] for r in roster_scope.upgrade_items(tuple(range(9)), "shared")), 56)
+        self.assertEqual(sum(r["copies"] for r in roster_scope.upgrade_items(tuple(range(9)), "per_general")), 138)
+
+        # 1-map 31-loc tight fits cleanly with zero filler across earned & shuffled_optional for (0,3,6) and (0,5,6)
+        for pmode in ("earned", "shuffled_optional"):
+            for starters in ((0, 3, 6), (0, 5, 6), (1, 4, 8)):
+                pool, report = self.v2.plan_pool_v2(
+                    self.bundle, self.RewardPolicy(initial_cash=5000), starters, pmode, comfort="tight",
+                )
+                self.assertEqual(len(pool), 31)
+                self.assertNotIn("Vehicle Upgrades", report["counts"])
+                self.assertNotIn("Sentry Drone Gun", report["counts"])
+                self.assertNotIn("Supply Cache", report["counts"])
+
+        # Shared & per_general v2 pools strip Sentry Drone Gun
+        cand_path = REPO / "build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json"
+        b8 = json.loads(cand_path.read_text(encoding="utf-8"))
+        for upg_scope in ("shared", "per_general"):
+            sc = roster_scope.validate(dict(
+                schemaVersion=1, roster="all_nine", units="grouped", upgrades=upg_scope,
+                campsPerMission=6, catalogHash=CATALOG["catalogHash"],
+            ))
+            pol = self.RewardPolicy(initial_cash=4000, supply_economy_enabled=True, supply_economy_version=2, starting_money_cap=10000)
+            scaled = self.v2.scale_bundle_to_pool_v2(b8, pol, tuple(range(9)), scope_policy=sc)
+            _, rep = self.v2.plan_pool_v2(scaled, pol, tuple(range(9)), scope_policy=sc)
+            self.assertFalse(any("Sentry Drone Gun" in k for k in rep["counts"]), upg_scope)
+            self.assertNotIn("Vehicle Upgrades", rep["counts"], upg_scope)
+
+    def test_monotonicity_and_core_only_solvability_all_9x8(self):
+        from worlds.generalszh.production import GENERAL_KEYS
+
+        cand_path = REPO / "build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json"
+        b8 = json.loads(cand_path.read_text(encoding="utf-8"))
+        pol = self.RewardPolicy(
+            initial_cash=5000, production_enabled=False, vehicle_discount_enabled=False,
+            supply_economy_enabled=True, supply_economy_version=2, starting_money_cap=10000,
+        )
+        for pmode in ("earned", "shuffled_optional"):
+            world = FakeWorld(b8, starters=tuple(range(9)), cash=5000, promo=2 if pmode == "shuffled_optional" else 0)
+            world.options.starting_money_cap = types.SimpleNamespace(value=10000)
+            world.options.supply_economy = types.SimpleNamespace(value=1)
+            world.options.supply_yield_step = types.SimpleNamespace(value=5)
+            world.options.supply_yield_cap = types.SimpleNamespace(value=30)
+            world.options.supply_reserve_step = types.SimpleNamespace(value=40)
+            world.options.supply_reserve_cap = types.SimpleNamespace(value=80)
+            world._reward_configuration_locked = True
+            world._locked_reward_policy = pol
+            _, _, _, core, _, _, _, _ = self.v2._pool_components_v2(b8, pol, tuple(range(9)), promo_mode=pmode)
+            s_core = FakeState(core)
+            for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss"):
+                for gk in GENERAL_KEYS:
+                    route = self.Route(*self.GENERAL_ROUTES[gk])
+                    ev_empty = self.v2.explain_mission(world, b8, mk, route, FakeState())
+                    ev_core = self.v2.explain_mission(world, b8, mk, route, s_core)
+                    for ev in (ev_empty, ev_core):
+                        if ev["win"]:
+                            self.assertTrue(ev["hold"], f"{pmode} {mk}:{gk}")
+                        if ev["hold"]:
+                            self.assertTrue(ev["opening"], f"{pmode} {mk}:{gk}")
+                    if ev_core["legal"]:
+                        self.assertTrue(ev_core["win"], f"core-only failed {pmode} {mk}:{gk}: {ev_core['missing']}")
 
     def test_zero_supply_cache_and_economy_priority_on_scale(self):
         from worlds.generalszh import foundry_content, roster_scope

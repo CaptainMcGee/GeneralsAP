@@ -104,6 +104,11 @@ def create_item(world: GeneralsZHWorld, name: str) -> GeneralsZHItem:
     policy = selected_policy(world)
     class_map = {
         'progression': ItemClassification.progression,
+        'progression_deprioritized_skip_balancing': getattr(
+            ItemClassification,
+            'progression_deprioritized_skip_balancing',
+            ItemClassification.progression,
+        ),
         'useful': ItemClassification.useful,
         'trap': ItemClassification.trap,
         'filler': ItemClassification.filler,
@@ -154,7 +159,7 @@ def create_all_items(world: GeneralsZHWorld) -> None:
         created = []
         for name in pool:
             item = world.create_item(name)
-            if name in prog_limits and item.classification == ItemClassification.progression:
+            if name in prog_limits and bool(item.classification & ItemClassification.progression):
                 used = emitted_prog.get(name, 0)
                 if used >= prog_limits[name]:
                     item.classification = ItemClassification.useful

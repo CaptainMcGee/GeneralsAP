@@ -44,6 +44,7 @@ from worlds.generalszh import shared_unit_catalog as suc
 from worlds.generalszh import item_groups as ig
 from worlds.generalszh import promotions as pr
 from worlds.generalszh import roster_catalog as rc
+from worlds.generalszh import roster_scope as rs
 from worlds.generalszh.constants import MAIN_MAP_KEYS, MAP_SLOTS, VICTORY_MEDAL_ITEM_NAMES
 from worlds.generalszh.foundry_source import GENERAL_ROUTES, general_key
 from worlds.generalszh.production import GENERAL_KEYS
@@ -209,8 +210,21 @@ def main() -> int:
         "cashFloors": lv2.MAP_CASH_FLOORS,
         "comfortCashDelta": lv2.COMFORT_CASH_DELTA,
         "progressionUpgradeNames": sorted(lv2.PROGRESSION_UPGRADE_NAMES),
+        "economyCreditUpgradeNames": sorted(lv2.ECONOMY_CREDIT_UPGRADE_NAMES),
+        "playerSideOilCounts": dict(lv2.PLAYER_SIDE_OIL_COUNTS),
+        "economyCredit": {
+            "cap": lv2.HOLD_ECONOMY_CREDIT_CAP,
+            "supplyYieldPerCopy": lv2.SUPPLY_YIELD_HOLD_CREDIT_PER_COPY,
+            "supplyYieldMax": lv2.SUPPLY_YIELD_HOLD_CREDIT_MAX,
+            "supplyReservePerCopy": lv2.SUPPLY_RESERVE_WIN_CREDIT_PER_COPY,
+            "supplyReserveMax": lv2.SUPPLY_RESERVE_WIN_CREDIT_MAX,
+            "captureBuilding": lv2.FREE_CAPTURE_OIL_HOLD_CREDIT,
+            "supplyLines": lv2.SUPPLY_LINES_HOLD_CREDIT,
+            "workerShoes": lv2.WORKER_SHOES_HOLD_CREDIT,
+        },
         "glaSneakAttackItems": dict(lv2.GLA_SNEAK_ATTACK_ITEM),
         "attachmentRoots": sorted(iuc.ATTACHMENT_ROOTS.keys()),
+        "v4PlayerTargets": rs.all_player_upgrade_targets(),
         "keywords": {
             "mobileDetector": list(lv2.MOBILE_DETECTOR_KEYWORDS),
             "scoutDroneCarrier": list(lv2.SCOUT_DRONE_CARRIER_KEYWORDS),

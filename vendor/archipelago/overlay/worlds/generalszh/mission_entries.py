@@ -58,7 +58,7 @@ def make_policy(mode, enabled, rng, *, reachable=None, allow_external_start=Fals
 def start_predicate(world, entry_mode='shared'):
     """Use installed-rule evaluators before committing one seeded initial pair."""
     from BaseClasses import CollectionState, ItemClassification
-    from .ap_logic_v2 import GLA_SNEAK_ATTACK_ITEM, PROGRESSION_UPGRADE_NAMES
+    from .ap_logic_v2 import ECONOMY_CREDIT_UPGRADE_NAMES, GLA_SNEAK_ATTACK_ITEM, PROGRESSION_UPGRADE_NAMES
     from .foundry_source import Route
     from .items import DEFAULT_ITEM_CLASSIFICATIONS
     from .promotions import can_use_science, promotion_mode
@@ -70,11 +70,13 @@ def start_predicate(world, entry_mode='shared'):
         if not count:
             continue
         is_prog = (
-            DEFAULT_ITEM_CLASSIFICATIONS.get(name) == ItemClassification.progression
-            or name == 'Progressive Starting Money'
+            bool(DEFAULT_ITEM_CLASSIFICATIONS.get(name, ItemClassification.filler) & ItemClassification.progression)
+            or name in ('Progressive Starting Money', 'Progressive Supply Income', 'Progressive Supply Reserve')
             or name in sneak_items
             or name in PROGRESSION_UPGRADE_NAMES
             or any(name.startswith(p + ' (') for p in PROGRESSION_UPGRADE_NAMES)
+            or name in ECONOMY_CREDIT_UPGRADE_NAMES
+            or any(name.startswith(p + ' (') for p in ECONOMY_CREDIT_UPGRADE_NAMES)
         )
         if is_prog:
             baseline.prog_items[world.player][name] = max(baseline.count(name, world.player), count)
