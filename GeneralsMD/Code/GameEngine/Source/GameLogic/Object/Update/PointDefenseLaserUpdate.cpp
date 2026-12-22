@@ -290,6 +290,13 @@ Object* PointDefenseLaserUpdate::scanClosestTarget()
 
 	for( Object *other = iter->first(); other; other = iter->next() )
 	{
+#if !RETAIL_COMPATIBLE_CRC
+		// TheSuperHackers @bugfix Stubbjax 19/12/2026 Prevent attempting to target dead units.
+		if (other->isEffectivelyDead())
+		{
+			continue;
+		}
+#endif
 		if( immediateRetarget && ( other->isEffectivelyDead() || other->isDestroyed() ) )
 			continue;
 		if( other->isAnyKindOf( data->m_primaryTargetKindOf ) )
