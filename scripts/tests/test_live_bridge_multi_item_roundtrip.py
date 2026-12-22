@@ -123,9 +123,16 @@ def _ws_send_text(conn: socket.socket, text: str) -> None:
 
 
 class _MultiItemMockAPServer:
-    def __init__(self, slot_data: dict, received_batch: list[list[int]]):
+    def __init__(
+        self,
+        slot_data: dict,
+        received_batch: list[list[int]],
+        reply_items_by_loc: dict[int, list[int]] | None = None,
+    ):
         self.slot_data = slot_data
         self.received_batch = received_batch
+        self.reply_items_by_loc = reply_items_by_loc or {}
+        self.next_item_index = len(received_batch)
         self.location_checks_received: list[list[int]] = []
         self.all_loc_ids = self._collect_all_loc_ids(slot_data)
         self.item_name_to_id = {
@@ -296,7 +303,18 @@ class _MultiItemMockAPServer:
         elif cmd == "LocationChecks":
             locs = [int(x) for x in pkt.get("locations", [])]
             self.location_checks_received.append(locs)
-            self._send(conn, [{"cmd": "RoomUpdate", "checked_locations": locs}])
+            reply_packets: list[dict] = [{"cmd": "RoomUpdate", "checked_locations": locs}]
+            granted = [self.reply_items_by_loc[loc] for loc in locs if loc in self.reply_items_by_loc]
+            if granted:
+                reply_packets.append(
+                    {
+                        "cmd": "ReceivedItems",
+                        "index": self.next_item_index,
+                        "items": granted,
+                    }
+                )
+                self.next_item_index += len(granted)
+            self._send(conn, reply_packets)
 
 
 def _wait_json(path: Path, predicate, timeout_s: float = 10.0) -> dict:
@@ -532,6 +550,89 @@ class TestLiveBridgeMultiItemRoundTrip(unittest.TestCase):
         self.assertEqual(receipt["observedTopLevelWindows"], 0)
         self.assertTrue(receipt["engineImportPassed"])
         self.assertIn(receipt["targetLocationId"], receipt["acknowledgedLocations"])
+
+    def test_once_mode_drains_room_update_and_received_items_single_shot(self) -> None:
+        slot_data = copy.deepcopy(json.loads(SLOT_DATA_PATH.read_text(encoding="utf-8")))
+        profile_hash, profile_obj = fixture._load_compiled_foundry_combat_profile()
+        slot_data["combatProfileHash"] = profile_hash
+        slot_data["combatProfile"] = profile_obj
+        slot_data["seedId"] = "headless-v2-once-ack-drain"
+        slot_data["sessionNonce"] = "headless-v2-once-ack-nonce-1"
+
+        slot_name = slot_data["slotName"]
+        tank_unit0 = slot_data["maps"]["tank"]["clusters"][0]["units"][0]
+        target_loc_id = int(tank_unit0["apLocationId"])
+        target_runtime_key = str(tank_unit0["runtimeKey"])
+
+        initial_batch = [
+            [270190006, -2, 0, 1],  # Playable General: toxin
+            [270190103, -2, 0, 1],  # Mission Entry: tank
+        ]
+        reply_items = {
+            target_loc_id: [270100016, target_loc_id, 1, 1],  # Shared Airfields
+        }
+        server = _MultiItemMockAPServer(slot_data, initial_batch, reply_items_by_loc=reply_items)
+        server.start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="ap_once_ack_drain_") as td:
+                ap_dir = Path(td) / "Archipelago"
+                ap_dir.mkdir(parents=True, exist_ok=True)
+                outbound_path = ap_dir / "Bridge-Outbound.json"
+                outbound_payload = {
+                    "bridgeVersion": 1,
+                    "seedId": slot_data["seedId"],
+                    "slotName": slot_name,
+                    "sessionNonce": slot_data["sessionNonce"],
+                    "completedChecks": [target_runtime_key],
+                    "completedLocations": [target_loc_id],
+                    "capturedBuildingState": [],
+                    "supplyPileState": [],
+                }
+                outbound_path.write_text(json.dumps(outbound_payload, indent=2) + "\n", encoding="utf-8")
+
+                proc = subprocess.run(
+                    [
+                        str(DOTNET_EXE),
+                        str(BRIDGE_DLL),
+                        "--once",
+                        "--connect",
+                        f"ws://127.0.0.1:{server.port}",
+                        "--slot-name",
+                        slot_name,
+                        "--archipelago-dir",
+                        str(ap_dir),
+                        "--poll-interval",
+                        "0.1",
+                        "--reset-session",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
+                status = json.loads((ap_dir / "Bridge-Status.json").read_text(encoding="utf-8"))
+                inbound = json.loads((ap_dir / "Bridge-Inbound.json").read_text(encoding="utf-8"))
+                logic = json.loads((ap_dir / "Logic-Map-State.json").read_text(encoding="utf-8"))
+
+                self.assertIn(target_loc_id, status.get("acknowledgedLocations", []))
+                unlocked_groups = {
+                    str(item.get("groupId"))
+                    for item in inbound.get("receivedItems", [])
+                    if item.get("kind") == "unlock_group"
+                }
+                self.assertIn("Shared_AirFields", unlocked_groups)
+
+                unit_statuses = {
+                    u.get("runtimeKey"): u.get("status")
+                    for camp in logic["maps"]["tank"]["camps"]
+                    for u in camp.get("units", [])
+                }
+                self.assertEqual(unit_statuses.get(target_runtime_key), "confirmed")
+        finally:
+            server.stop()
 
 
 if __name__ == "__main__":

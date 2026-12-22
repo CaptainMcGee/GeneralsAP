@@ -809,6 +809,9 @@ def run_playthrough(
                     # Only defer boss if win isn't true yet AND there are still in-logic main-map checks to earn upgrades.
                     next_main = None if boss_route.get("win") else _choose_next_mission(logic)
                     if next_main is None:
+                        pre_boss_sess = _load_json(session_path)
+                        pre_boss_non_goal_locs = {int(x) for x in pre_boss_sess.get("completedLocations") or []}
+                        pre_boss_items = list(pre_boss_sess.get("receivedItems") or [])
                         sc_id = f"s{sphere_num:02d}_boss_{boss_gen}"
                         sc_doc = _build_boss_scenario(sc_id, boss_map, boss_gen)
                         sc_path = scenarios_dir / f"{sc_id}.json"
@@ -889,11 +892,6 @@ def run_playthrough(
                 raise RuntimeError(f"Engine did not write Bridge-Outbound.json after {sc_id}")
 
             _run_bridge_once(bridge_dll, arch_dir, server_url)
-            # In --once mode ApNetworkBridge waits 250ms after sending LocationChecks
-            # without draining the reply RoomUpdate/ReceivedItems packets; run a clean
-            # follow-up pull so Bridge-Status.json, Bridge-Inbound.json, and Logic-Map-State.json
-            # reflect the real AP server's acknowledged locations and newly sent items.
-            _run_bridge_once(bridge_dll, arch_dir, server_url)
             status = _load_json(status_path)
             inbound_after = _load_json(inbound_path)
             ack_set = {int(x) for x in status.get("acknowledgedLocations") or []}
@@ -962,14 +960,13 @@ def run_playthrough(
         reconnect_dir = out_dir / "ReconnectProfile"
         reconnect_dir.mkdir(parents=True, exist_ok=True)
         _run_bridge_once(bridge_dll, reconnect_dir, server_url, "--reset-session")
-        orig_sess = _load_json(session_path)
         replay_sess = _load_json(reconnect_dir / "BridgeSession.json")
         slot_data_final = _load_json(slot_data_path)
         boss_loc_id = int(slot_data_final["maps"]["boss"]["missionVictory"]["apLocationId"])
-        orig_non_goal = {int(x) for x in orig_sess.get("completedLocations") or []} - {boss_loc_id}
+        orig_non_goal = pre_boss_non_goal_locs - {boss_loc_id}
         replay_locs = {int(x) for x in replay_sess.get("completedLocations") or []}
         server_locs = {int(x) for x in obs["checkedLocations"]}
-        orig_items = orig_sess.get("receivedItems") or []
+        orig_items = pre_boss_items
         replay_items = replay_sess.get("receivedItems") or []
         orig_item_keys = [(i.get("sequence"), i.get("apItemId"), i.get("kind")) for i in orig_items]
         replay_item_keys = [(i.get("sequence"), i.get("apItemId"), i.get("kind")) for i in replay_items]

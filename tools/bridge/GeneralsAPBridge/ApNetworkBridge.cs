@@ -211,8 +211,9 @@ internal static partial class Program
                         {
                             BridgeCycleResult onceResult = await RunNetworkCycleAsync(socket, args, state);
                             Console.WriteLine($"[GeneralsAPBridge] Ready: completedChecks={onceResult.CompletedChecks} completedLocations={onceResult.CompletedLocations} submitted={onceResult.SubmittedLocations}");
-                            if (onceResult.SubmittedLocations > 0 || state.GoalSent)
-                                await Task.Delay(250, CancellationToken.None);
+                            int pendingAcks = state.SubmittedLocationIds.Except(state.ServerAcknowledgedLocationIds).Count();
+                            if (onceResult.SubmittedLocations > 0 || pendingAcks > 0 || state.GoalSent)
+                                receiveTask = await DrainOnceRepliesAsync(socket, args, state, receiveTask, socketCts.Token, onceResult.SubmittedLocations + pendingAcks, state.GoalSent);
                             await CloseSocketGracefullyAsync(socket);
                             return 0;
                         }
@@ -243,8 +244,9 @@ internal static partial class Program
                     if (args.Once && state.ReceivedItemsSynced)
                     {
                         Console.WriteLine($"[GeneralsAPBridge] Ready: completedChecks={packetResult.CompletedChecks} completedLocations={packetResult.CompletedLocations} submitted={packetResult.SubmittedLocations}");
-                        if (packetResult.SubmittedLocations > 0 || state.GoalSent)
-                            await Task.Delay(250, CancellationToken.None);
+                        int pendingAcks = state.SubmittedLocationIds.Except(state.ServerAcknowledgedLocationIds).Count();
+                        if (packetResult.SubmittedLocations > 0 || pendingAcks > 0 || state.GoalSent)
+                            receiveTask = await DrainOnceRepliesAsync(socket, args, state, receiveTask, socketCts.Token, packetResult.SubmittedLocations + pendingAcks, state.GoalSent);
                         await CloseSocketGracefullyAsync(socket);
                         return 0;
                     }
@@ -282,6 +284,55 @@ internal static partial class Program
             socket.Abort();
             await DrainNetworkReceiveAsync(receiveTask);
         }
+    }
+
+    private static async Task<Task<string?>> DrainOnceRepliesAsync(
+        ClientWebSocket socket,
+        BridgeArgs args,
+        NetworkBridgeState state,
+        Task<string?> receiveTask,
+        CancellationToken receiveToken,
+        int submittedCount,
+        bool goalSent)
+    {
+        DateTime hardDeadlineUtc = DateTime.UtcNow.AddSeconds(2.0);
+        TimeSpan quietSettle = TimeSpan.FromMilliseconds(150);
+        TimeSpan goalInitialWait = TimeSpan.FromMilliseconds(300);
+        bool receivedAnyPacket = false;
+
+        while (socket.State == WebSocketState.Open)
+        {
+            bool allSubmittedAcked = state.SubmittedLocationIds.IsSubsetOf(state.ServerAcknowledgedLocationIds);
+            TimeSpan remaining = hardDeadlineUtc - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                break;
+
+            TimeSpan wait;
+            if (submittedCount > 0 && !allSubmittedAcked)
+                wait = remaining;
+            else if (submittedCount == 0 && goalSent && !receivedAnyPacket)
+                wait = remaining < goalInitialWait ? remaining : goalInitialWait;
+            else
+                wait = remaining < quietSettle ? remaining : quietSettle;
+
+            Task completed = await Task.WhenAny(receiveTask, Task.Delay(wait, CancellationToken.None));
+            if (completed != receiveTask)
+                break;
+
+            string? message = await receiveTask;
+            if (message is null)
+                break;
+
+            receiveTask = ReceiveTextMessageAsync(socket, receiveToken);
+            foreach (JsonObject packet in ParsePacketArray(message))
+                await ProcessNetworkPacketAsync(socket, args, state, packet);
+            receivedAnyPacket = true;
+        }
+
+        if (receivedAnyPacket && state.Authenticated && state.SlotData is not null)
+            await RunNetworkCycleAsync(socket, args, state);
+
+        return receiveTask;
     }
 
     private static async Task ProcessNetworkPacketAsync(ClientWebSocket socket, BridgeArgs args, NetworkBridgeState state, JsonObject packet)
