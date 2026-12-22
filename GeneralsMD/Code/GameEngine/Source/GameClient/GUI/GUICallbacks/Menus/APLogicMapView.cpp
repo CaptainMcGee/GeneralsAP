@@ -897,10 +897,14 @@ static void showToast(const std::string& msg, UnsignedInt64 durationMs = 2600)
 // -----------------------------------------------------------------------------
 static Real uiScale()
 {
+	Int w = TheDisplay ? static_cast<Int>(TheDisplay->getWidth()) : 1920;
 	Int h = TheDisplay ? static_cast<Int>(TheDisplay->getHeight()) : 1080;
 	if (h < 480) h = 480;
-	// v3: floor at 0.80 so 720p keeps a real type hierarchy instead of clamping every tier to minFontPx
-	return (std::max)(0.80f, static_cast<Real>(h) / 1080.0f);
+	if (w < 640) w = 640;
+	Real sy = static_cast<Real>(h) / 1080.0f;
+	Real sx = static_cast<Real>(w) / 1920.0f;
+	Real s = (sy < 1.0f) ? (std::min)(sy, sx * 1.12f) : sy;
+	return (std::max)(0.48f, s);
 }
 
 // Integer stroke unit: 1px at 720p-1440p, 2px at 4K. Keeps borders crisp (no half-pixel smearing).
@@ -947,9 +951,12 @@ static void ensureFonts()
 	g_view.cachedDisplayH = h;
 	g_view.cachedFontScale = g_view.theme.fontScale;
 	Real s = uiScale() * g_view.theme.fontScale;
+	Int effMinFont = (h >= 1000) ? g_view.theme.minFontPx
+		: (h >= 700) ? (std::min)(g_view.theme.minFontPx, 11)
+		: (std::min)(g_view.theme.minFontPx, 9);
 	auto pt = [&](Int base1080) -> Int {
 		Int p = static_cast<Int>(std::floor(base1080 * s + 0.5f));
-		return (std::max)(g_view.theme.minFontPx, (std::min)(44, p));
+		return (std::max)(effMinFont, (std::min)(44, p));
 	};
 
 	AsciiString fam(g_view.theme.fontFamily.c_str());
@@ -967,7 +974,8 @@ static void ensureFonts()
 	g_view.fontSmallBold = TheFontLibrary->getFont(fam, pt(g_view.theme.smallPt1080), TRUE);
 	g_view.fontMicro = TheFontLibrary->getFont(fam, pt(g_view.theme.microPt1080), FALSE);
 	g_view.fontMicroBold = TheFontLibrary->getFont(fam, pt(g_view.theme.microPt1080), TRUE);
-	Int tagPt = (std::max)(12, static_cast<Int>(std::floor(14.0f * s + 0.5f)));
+	Int tagFloor = (h >= 1000) ? 12 : (h >= 700) ? 10 : 8;
+	Int tagPt = (std::max)(tagFloor, static_cast<Int>(std::floor(14.0f * s + 0.5f)));
 	g_view.fontTag = TheFontLibrary->getFont(fam, tagPt, TRUE);
 	if (!g_view.fontMicroBold) g_view.fontMicroBold = g_view.fontSmallBold;
 	if (!g_view.fontTag) g_view.fontTag = g_view.fontMicroBold;
@@ -3208,7 +3216,10 @@ static void drawInteractiveReadinessCard(
 	// 3 Sleek Quiet Stage Steps (OPEN -> HOLD -> WIN)
 	Int arrowGap = sc(14, 8);
 	Int gW = (innerW - arrowGap * 2) / 3;
-	Int gH = (std::max)(sc(46, 36), y + h - sc(10) - ry);
+	Int topH = measureTextH(g_view.fontSmallBold);
+	Int subH = measureTextH(g_view.fontMicro);
+	Int minGH = topH + subH + sc(10, 6);
+	Int gH = (std::max)(minGH, (std::max)(sc(46, 34), y + h - sc(10, 6) - ry));
 	const char* gNames[3] = { "OPEN", "HOLD", "WIN" };
 	const char* gSub[3] = { "Easy Camps", "Med Camps", "Hard & HQ" };
 	Bool gPass[3] = { rt && rt->opening && rt->entryAllowed, rt && rt->hold && rt->entryAllowed, rt && rt->win && rt->entryAllowed };
@@ -3228,18 +3239,20 @@ static void drawInteractiveReadinessCard(
 			: (gPass[gi] ? th.stateGreenStrong.withAlpha(115) : th.panelBorder.withAlpha(110));
 		drawInfoCard(gx, ry, gW, gH, fill, brd, hov || pin);
 
-		Int topY = ry + sc(5);
+		Int padT = (std::max)(2, (gH - topH - subH - 1) / 2);
+		Int topY = ry + padT;
+		Int subY = topY + topH + 1;
 		Int glyphR = sc(5, 4);
 		Color gColTxt = (hov || pin) ? th.cornerTick.toColor() : (gPass[gi] ? th.stateGreenStrong.toColor() : th.textPrimary.toColor());
 		Int nameW = measureTextW(g_view.fontSmallBold, gNames[gi]);
-		Int totalTopW = glyphR * 2 + sc(7) + nameW;
+		Int totalTopW = glyphR * 2 + sc(7, 4) + nameW;
 		Int startTopX = gx + (gW - totalTopW) / 2;
-		drawStatusGlyph(startTopX + glyphR, topY + measureTextH(g_view.fontSmallBold) / 2, glyphR, gPass[gi],
+		drawStatusGlyph(startTopX + glyphR, topY + topH / 2, glyphR, gPass[gi],
 			gPass[gi] ? th.stateGreenStrong.toColor() : th.stateRed.toColor());
-		drawText(g_view.fontSmallBold, startTopX + glyphR * 2 + sc(7), topY, gNames[gi], gColTxt);
+		drawText(g_view.fontSmallBold, startTopX + glyphR * 2 + sc(7, 4), topY, gNames[gi], gColTxt);
 
-		drawText(g_view.fontMicro, gx + sc(4), ry + gH - measureTextH(g_view.fontMicro) - sc(4), gSub[gi],
-			th.textSecondary.toColor(), gW - sc(8), TRUE);
+		drawText(g_view.fontMicro, gx + sc(4, 2), subY, gSub[gi],
+			th.textSecondary.toColor(), gW - sc(8, 4), TRUE);
 
 		pushHit(gx, ry, gW, gH, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_GATE), md.mapKey, "", gi);
 
@@ -4004,7 +4017,8 @@ static void drawUniversalInspectorDossier(
 			std::snprintf(chHdr, sizeof(chHdr), "CAMP FORMATION   %d / %d CLEARED", sav, tot);
 			drawSectionTitle(chHdr, th.textSecondary.toColor());
 
-			Int padH = sc(136, 100);
+			Int availPadH = (contentBox.y + contentBox.h) - sy - sc(10, 4);
+			Int padH = (std::max)(sc(68, 48), (std::min)(sc(136, 86), availPadH));
 			drawInfoCard(sx, sy, sw, padH, GameMakeColor(8, 12, 18, 128), th.panelBorder.withAlpha(110), FALSE, TRUE);
 			Int fCx = sx + sw / 2;
 			Int fCy = sy + padH / 2;
@@ -4013,14 +4027,15 @@ static void drawUniversalInspectorDossier(
 			drawPolyOutline(fCx, fCy, fRx * 1.24f, fRy * 1.26f, 36, 0.0f, 1.3f * strokeUnit(), th.panelBorder.withAlpha(105), TRUE);
 			TheDisplay->drawLine(fCx - sc(8), fCy, fCx + sc(8), fCy, strokeUnit(), th.panelBorder.withAlpha(115));
 			TheDisplay->drawLine(fCx, fCy - sc(8), fCx, fCy + sc(8), strokeUnit(), th.panelBorder.withAlpha(115));
-			drawText(g_view.fontMicro, sx + sc(12), sy + sc(8), "FRONT", th.textMuted.withAlpha(185));
-			drawText(g_view.fontMicro, sx + sc(12), sy + padH - measureTextH(g_view.fontMicro) - sc(8), "REAR", th.textMuted.withAlpha(185));
+			Int padLblY = sc(5, 3);
+			drawText(g_view.fontMicro, sx + sc(12, 6), sy + padLblY, "FRONT", th.textMuted.withAlpha(185));
+			drawText(g_view.fontMicro, sx + sc(12, 6), sy + padH - measureTextH(g_view.fontMicro) - padLblY, "REAR", th.textMuted.withAlpha(185));
 			char unitCntLbl[32];
 			std::snprintf(unitCntLbl, sizeof(unitCntLbl), "%d UNITS", static_cast<Int>(c.units.size()));
-			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, unitCntLbl) - sc(12), sy + sc(8), unitCntLbl, th.textMuted.withAlpha(185));
-			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, "GUARD ZONE") - sc(12), sy + padH - measureTextH(g_view.fontMicro) - sc(8), "GUARD ZONE", th.textMuted.withAlpha(185));
+			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, unitCntLbl) - sc(12, 6), sy + padLblY, unitCntLbl, th.textMuted.withAlpha(185));
+			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, "GUARD ZONE") - sc(12, 6), sy + padH - measureTextH(g_view.fontMicro) - padLblY, "GUARD ZONE", th.textMuted.withAlpha(185));
 
-			Int sqSz = sc(34, 25);
+			Int sqSz = (std::min)(sc(34, 20), (std::max)(14, (padH - sc(26, 14)) / 2));
 			const UnitCheckData* firstHinted = nullptr;
 			Int unitN = static_cast<Int>(c.units.size());
 			for (Int ui = 0; ui < unitN; ++ui)
@@ -4570,50 +4585,59 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	const LogicMapSnapshot& snap = g_view.snap;
 	Bool simBanner = snap.whatIfActive || hasLocalWhatIf();
 
-	Int hdrH = sc(th.headerHeightPx1080, 54);
+	Int tagH = measureTextH(g_view.fontTag);
+	Int valBodyH = measureTextH(g_view.fontBodyBold);
+	Int valSmallH = measureTextH(g_view.fontSmallBold);
+	Int valH = (std::max)(valBodyH, valSmallH);
+	Int minBtnH = tagH + valH + sc(10, 6);
+	Int hdrH = (std::max)(sc(th.headerHeightPx1080, 48), minBtnH + sc(16, 10));
 	Color hdrBorder = simBanner ? th.whatIfBorder.toColor() : th.panelBorderStrong.toColor();
 	drawPanel(outer.x, outer.y, outer.w, hdrH, th.panelHeaderBg.toColor(), hdrBorder, FALSE);
 
 	// Right side: BACK/RESUME, labeled CHECKS gauge, labeled START CASH gauge, global PLAYING AS selector
-	Int btnH = hdrH - sc(20, 14);
+	Int btnH = (std::max)(minBtnH, hdrH - sc(20, 12));
 	Int btnY = outer.y + (hdrH - btnH) / 2;
 
 	// Left: Clean, crisp, non-metallic Trebuchet MS Bold title (matches rest of UI seamlessly)
-	Int titleBarX = outer.x + sc(20);
-	Int titleBarH = sc(30, 22);
+	Int titleBarX = outer.x + sc(20, 10);
+	Int titleBarH = sc(30, 20);
 	TheDisplay->drawFillRect(titleBarX, outer.y + (hdrH - titleBarH) / 2, sc(4, 3), titleBarH, th.panelBorderStrong.toColor());
 	Int titleH = measureTextH(g_view.fontTitle);
-	drawText(g_view.fontTitle, titleBarX + sc(14), outer.y + (hdrH - titleH) / 2, th.title,
+	drawText(g_view.fontTitle, titleBarX + sc(14, 8), outer.y + (hdrH - titleH) / 2, th.title,
 		GameMakeColor(242, 246, 252, 255), sc(300));
-	Int closeW = sc(isOverlay ? 134 : 114, 84);
-	Int closeX = outer.x + outer.w - closeW - sc(14);
+	Int closeW = sc(isOverlay ? 134 : 114, 72);
+	Int closeX = outer.x + outer.w - closeW - sc(14, 8);
 	drawPillButton(closeX, btnY, closeW, btnH, isOverlay ? "RESUME" : "BACK",
 		g_view.fontBodyBold, th.buttonBg.toColor(), th.buttonBgHover.toColor(),
 		th.panelBorderStrong.toColor(), th.textPrimary.toColor(), mx, my, HIT_CLOSE);
 
-	Int rightCursor = closeX - sc(10);
+	Int rightCursor = closeX - sc(10, 6);
 
 	// Labeled 2-line CHECKS recessed HUD gauge ("CHECKS" / "0 / 136")
 	char chkBuf[32];
 	std::snprintf(chkBuf, sizeof(chkBuf), "%d / %d", snap.totalCleared, snap.totalChecks);
-	Int chkW = (std::max)(sc(112, 82), measureTextW(g_view.fontBodyBold, chkBuf) + sc(22));
+	Int chkW = (std::max)(sc(112, 70), (std::max)(measureTextW(g_view.fontBodyBold, chkBuf), measureTextW(g_view.fontTag, "CHECKS")) + sc(22, 12));
 	rightCursor -= chkW;
 	drawBevelBox(rightCursor, btnY, chkW, btnH, GameMakeColor(8, 11, 16, 162), th.panelBorder.withAlpha(205), FALSE, TRUE);
-	drawText(g_view.fontTag, rightCursor + sc(4), btnY + sc(5), "CHECKS", th.textSecondary.toColor(), chkW - sc(8), TRUE);
-	drawText(g_view.fontBodyBold, rightCursor + sc(4), btnY + btnH - measureTextH(g_view.fontBodyBold) - sc(4),
-		chkBuf, th.textPrimary.toColor(), chkW - sc(8), TRUE);
-	rightCursor -= sc(10);
+	Int chkStackH = tagH + valBodyH + 2;
+	Int chkPadT = (std::max)(2, (btnH - chkStackH) / 2);
+	drawText(g_view.fontTag, rightCursor + sc(4, 2), btnY + chkPadT, "CHECKS", th.textSecondary.toColor(), chkW - sc(8, 4), TRUE);
+	drawText(g_view.fontBodyBold, rightCursor + sc(4, 2), btnY + chkPadT + tagH + 2,
+		chkBuf, th.textPrimary.toColor(), chkW - sc(8, 4), TRUE);
+	rightCursor -= sc(10, 6);
 
 	// Labeled 2-line START CASH recessed HUD gauge ("START CASH" / "$5,000")
 	std::string cashTxt = formatCash(snap.effectiveCash);
-	Int cashW = (std::max)(sc(132, 96), measureTextW(g_view.fontBodyBold, cashTxt) + sc(24));
+	Int cashW = (std::max)(sc(132, 82), (std::max)(measureTextW(g_view.fontBodyBold, cashTxt), measureTextW(g_view.fontTag, "START CASH")) + sc(24, 12));
 	rightCursor -= cashW;
 	Color cashCol = (snap.whatIfActive && snap.effectiveCash != snap.realCash) ? th.whatIfBorder.toColor() : th.stateGreenStrong.toColor();
 	drawBevelBox(rightCursor, btnY, cashW, btnH, GameMakeColor(8, 11, 16, 162), th.panelBorderStrong.withAlpha(205), FALSE, TRUE);
-	drawText(g_view.fontTag, rightCursor + sc(4), btnY + sc(5), "START CASH", th.textSecondary.toColor(), cashW - sc(8), TRUE);
-	drawText(g_view.fontBodyBold, rightCursor + sc(4), btnY + btnH - measureTextH(g_view.fontBodyBold) - sc(4),
-		cashTxt, cashCol, cashW - sc(8), TRUE);
-	rightCursor -= sc(10);
+	Int cashStackH = tagH + valBodyH + 2;
+	Int cashPadT = (std::max)(2, (btnH - cashStackH) / 2);
+	drawText(g_view.fontTag, rightCursor + sc(4, 2), btnY + cashPadT, "START CASH", th.textSecondary.toColor(), cashW - sc(8, 4), TRUE);
+	drawText(g_view.fontBodyBold, rightCursor + sc(4, 2), btnY + cashPadT + tagH + 2,
+		cashTxt, cashCol, cashW - sc(8, 4), TRUE);
+	rightCursor -= sc(10, 6);
 
 	// Global 2-line PLAYING AS selector pill (click opens 1-click 3x3 General Picker; R-click cycles!)
 	std::string activePlayKey = g_view.selectedGeneral;
@@ -4622,7 +4646,7 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	std::string playVal = g_view.selectedGeneral.empty()
 		? (activePlayKey.empty() ? "Auto (Best) v" : ("Auto: " + generalShortLabel(activePlayKey) + " v"))
 		: (generalShortLabel(g_view.selectedGeneral) + " v");
-	Int playW = (std::max)(sc(178, 126), measureTextW(g_view.fontSmallBold, playVal) + sc(32));
+	Int playW = (std::max)(sc(178, 108), (std::max)(measureTextW(g_view.fontSmallBold, playVal), measureTextW(g_view.fontTag, "PLAYING AS")) + sc(32, 16));
 	rightCursor -= playW;
 	RGBA playAcc = activePlayKey.empty() ? th.panelBorderStrong : factionRgbaForKey(activePlayKey);
 	Bool playHov = isHovered(rightCursor, btnY, playW, btnH, mx, my);
@@ -4631,13 +4655,15 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 		playAct ? th.tabBgActive.toColor() : th.buttonBg.toColor(),
 		playAct ? th.cornerTick.toColor() : playAcc.toColor(),
 		playAct, FALSE, playAcc.toColor());
-	drawText(g_view.fontTag, rightCursor + sc(14), btnY + sc(5), "PLAYING AS",
-		th.textSecondary.toColor(), playW - sc(20));
-	drawText(g_view.fontSmallBold, rightCursor + sc(14), btnY + btnH - measureTextH(g_view.fontSmallBold) - sc(5),
-		playVal, playAct ? th.cornerTick.toColor() : th.textPrimary.toColor(), playW - sc(20));
+	Int playStackH = tagH + valSmallH + 2;
+	Int playPadT = (std::max)(2, (btnH - playStackH) / 2);
+	drawText(g_view.fontTag, rightCursor + sc(14, 8), btnY + playPadT, "PLAYING AS",
+		th.textSecondary.toColor(), playW - sc(20, 12));
+	drawText(g_view.fontSmallBold, rightCursor + sc(14, 8), btnY + playPadT + tagH + 2,
+		playVal, playAct ? th.cornerTick.toColor() : th.textPrimary.toColor(), playW - sc(20, 12));
 	g_view.generalPickerAnchor = RectI{ rightCursor, btnY, playW, btnH };
 	pushHit(rightCursor, btnY, playW, btnH, HIT_TOGGLE_GENERAL_PICKER);
-	rightCursor -= sc(10);
+	rightCursor -= sc(10, 6);
 
 	// Conditional glowing amber WHAT-IF reset pill (ONLY shown when a simulation is active!)
 	if (simBanner)
@@ -4648,17 +4674,18 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 		drawPillButton(rightCursor, btnY, wiW, btnH, wiTxt, g_view.fontSmallBold,
 			th.whatIfAddBg.toColor(), th.buttonDangerBg.toColor(),
 			th.whatIfBorder.toColor(), th.whatIfBorder.toColor(), mx, my, HIT_WHATIF_RESET);
-		rightCursor -= sc(10);
+		rightCursor -= sc(10, 6);
 	}
 
 	// Center: 4 Big Zero Hour Navigation Tabs (MAP | CAMPAIGN | ITEMS | HINTS)
 	const char* tabNames[4] = { "MAP", "CAMPAIGN", "ITEMS", "HINTS" };
-	Int tabGap = sc(8, 5);
-	Int tabAreaL = outer.x + sc(332);
-	Int tabAreaR = rightCursor - sc(6);
+	Int tabGap = sc(8, 4);
+	Int titleRight = titleBarX + sc(14, 8) + measureTextW(g_view.fontTitle, th.title) + sc(14, 8);
+	Int tabAreaL = (std::min)(outer.x + sc(332), titleRight);
+	Int tabAreaR = rightCursor - sc(6, 4);
 	Int availTabW = tabAreaR - tabAreaL;
-	Int tabW = (std::min)(sc(152, 102), (availTabW - tabGap * 3) / 4);
-	if (tabW >= sc(74))
+	Int tabW = (std::min)(sc(176, 68), (availTabW - tabGap * 3) / 4);
+	if (tabW >= sc(74, 48))
 	{
 		Int totalTabsW = tabW * 4 + tabGap * 3;
 		Int tabX = tabAreaL + (std::max)(0, (availTabW - totalTabsW) / 2);
@@ -5559,7 +5586,8 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	Int iy = body.y + pad;
 	Int iw = inspW - pad * 2;
 
-	Int readyH = sc(110, 84);
+	Int readyMinH = sc(10) + sc(28, 22) + sc(10, 6) + (measureTextH(g_view.fontSmallBold) + measureTextH(g_view.fontMicro) + sc(10, 6)) + sc(10, 6);
+	Int readyH = (std::max)(sc(110, 84), readyMinH);
 	drawInteractiveReadinessCard(ix + pad, iy, iw, readyH, md, mx, my, hoveredTarget, pinned);
 	iy += readyH + sc(10);
 

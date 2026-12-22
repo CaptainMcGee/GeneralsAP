@@ -473,6 +473,15 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 		}
 
 
+		// Intercept bare F9 in-game before retail CommandMap.ini (TOGGLE_CONTROL_BAR) consumes it.
+		if (newModState == NONE && key == MK_F9
+			&& TheGameLogic != nullptr && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
+		{
+			if (t == GameMessage::MSG_RAW_KEY_DOWN && !(keyState & KEY_STATE_AUTOREPEAT))
+				ToggleAPLogicMapOverlay();
+			return DESTROY_MESSAGE;
+		}
+
 		for (const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map; map = map->m_next)
 		{
 			DEBUG_ASSERTCRASH(map->m_meta > GameMessage::MSG_BEGIN_META_MESSAGES &&
@@ -601,15 +610,6 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 				}
 			}
 #endif
-
-			if (disp != DESTROY_MESSAGE && newModState == NONE && key == MK_F9)
-			{
-				if (TheGameLogic != nullptr && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
-				{
-					ToggleAPLogicMapOverlay();
-					disp = DESTROY_MESSAGE;
-				}
-			}
 
 			if (disp != DESTROY_MESSAGE && newModState == NONE && key == MK_ENTER)
 			{
