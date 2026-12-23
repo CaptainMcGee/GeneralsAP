@@ -305,13 +305,13 @@ def test_ap_wnd_required_controls_present() -> None:
 
 def test_ap_wnd_fonts_follow_reset_palette() -> None:
     allowed_fonts = {
-        # Segoe UI palette for polished AP shell screens (Regular + Semibold + Bold)
-        ("Segoe UI", "18", "1"),
-        ("Segoe UI", "14", "1"),
-        ("Segoe UI", "13", "1"),
+        # Segoe UI palette for polished AP shell screens (Regular + Semibold, no heavy Bold)
+        ("Segoe UI", "14", "0"),
+        ("Segoe UI", "13", "0"),
         ("Segoe UI", "11", "0"),
         ("Segoe UI", "10", "0"),
         ("Segoe UI Semibold", "20", "0"),
+        ("Segoe UI Semibold", "18", "0"),
         ("Segoe UI Semibold", "13", "0"),
         ("Segoe UI Semibold", "11", "0"),
         # Legacy fallback controls still retained inside APMissionIntel.wnd

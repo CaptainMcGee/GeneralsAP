@@ -989,8 +989,11 @@ static void ensureFonts()
 	};
 
 	Bool titleBold = (titleFam.compareNoCase("Generals") != 0);
-	g_view.fontTitle = TheFontLibrary->getFont(titleFam, pt(g_view.theme.titlePt1080), titleBold);
-	if (!g_view.fontTitle) g_view.fontTitle = TheFontLibrary->getFont(fam, pt(g_view.theme.titlePt1080), TRUE);
+	if (titleFam.compareNoCase("Segoe UI") == 0)
+		g_view.fontTitle = getSemibold(titleFam, pt(g_view.theme.titlePt1080));
+	else
+		g_view.fontTitle = TheFontLibrary->getFont(titleFam, pt(g_view.theme.titlePt1080), titleBold);
+	if (!g_view.fontTitle) g_view.fontTitle = getSemibold(fam, pt(g_view.theme.titlePt1080));
 	Bool headBold = (headFam.compareNoCase("Generals") != 0);
 	if (headFam.compareNoCase("Segoe UI") == 0)
 		g_view.fontHeading = getSemibold(headFam, pt(g_view.theme.headingPt1080));
@@ -999,7 +1002,7 @@ static void ensureFonts()
 	if (!g_view.fontHeading) g_view.fontHeading = getSemibold(fam, pt(g_view.theme.headingPt1080));
 
 	g_view.fontBody = TheFontLibrary->getFont(fam, pt(g_view.theme.bodyPt1080), FALSE);
-	g_view.fontBodyBold = TheFontLibrary->getFont(fam, pt(g_view.theme.bodyPt1080), TRUE);
+	g_view.fontBodyBold = getSemibold(fam, pt(g_view.theme.bodyPt1080));
 	g_view.fontSmall = TheFontLibrary->getFont(fam, pt(g_view.theme.smallPt1080), FALSE);
 	g_view.fontSmallBold = getSemibold(fam, pt(g_view.theme.smallPt1080));
 	g_view.fontMicro = TheFontLibrary->getFont(fam, pt(g_view.theme.microPt1080), FALSE);
