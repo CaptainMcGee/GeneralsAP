@@ -1374,7 +1374,7 @@ internal sealed class LogicV2Evaluator
             string bestGen = "";
             int bestScore = -1;
             bool anyEntryAllowed = false;
-            bool anyRealHold = false, anySimHold = false, anyRealWin = false, anySimWin = false;
+            bool anyRealHold = false, anySimHold = false, anyRealWin = false, anySimWin = false, anySimWinHard = false;
 
             Dictionary<string, MissionEval> evalByGen = new(StringComparer.Ordinal);
             foreach (string gk in enabledGenKeys)
@@ -1386,6 +1386,8 @@ internal sealed class LogicV2Evaluator
                 evalByGen[gk] = ev;
                 if (gEntry && ev.Hold) anySimHold = true;
                 if (gEntry && ev.Win) anySimWin = true;
+                if (gEntry && !ev.Win && (ev.Hold || (activeComfort != "tight" && ExplainMission(policy, effectiveCounts, mk, gk, "tight").Win)))
+                    anySimWinHard = true;
 
                 if (whatIfActive && CanGeneralEnterMap(policy, realItemCounts, mk, gk))
                 {
@@ -1443,7 +1445,7 @@ internal sealed class LogicV2Evaluator
                 if (vSaved) totalCleared++;
                 if (vConfirmed) totalConfirmed++;
                 if (!vSaved && anySimWin) totalInLogic++;
-                else if (!vSaved && anyEntryAllowed) totalYellow++;
+                else if (!vSaved && anySimWinHard) totalYellow++;
                 if (!vSaved && whatIfActive && anyRealWin) realInLogic++;
             }
             hints.TryGetValue(vLocId, out ApHintInfo? vHint);
@@ -1452,7 +1454,7 @@ internal sealed class LogicV2Evaluator
             int mapTotal = vIsLocation ? 1 : 0;
             int mapCleared = (vIsLocation && vSaved) ? 1 : 0;
             int mapInLogic = (vIsLocation && !vSaved && anySimWin) ? 1 : 0;
-            int mapYellow = (vIsLocation && !vSaved && !anySimWin && anyEntryAllowed) ? 1 : 0;
+            int mapYellow = (vIsLocation && !vSaved && !anySimWin && anySimWinHard) ? 1 : 0;
             int mapHinted = (vIsLocation && !vSaved && vHint is not null) ? 1 : 0;
 
             JsonArray campsArr = new();
@@ -1851,14 +1853,33 @@ internal sealed class LogicV2Evaluator
                     hints.TryGetValue(bLocId, out ApHintInfo? bHint);
 
                     bool bInLogic = false;
+                    bool bHardLogic = false;
                     List<string> bestMissing = [];
                     int bestTbScore = -1;
+                    string bTierLower = bTier.Trim().ToLowerInvariant();
                     foreach (string gk in enabledGenKeys)
                     {
                         bool ok = TechBuildingAccessForGeneral(policy, effectiveCounts, mk, bTier, by, bIsland, gk, out var miss, activeComfort);
                         bool entryOk = CanGeneralEnterMap(policy, effectiveCounts, mk, gk);
-                        int sc = (ok ? 100 : entryOk ? 50 : 10) - miss.Count;
+                        bool hardOk = false;
+                        if (!ok && entryOk)
+                        {
+                            int gIdx = Array.IndexOf(_cat.GeneralKeys, gk);
+                            bool hasCapture = gIdx >= 0 && ScopedHas("Capture Building", policy.Scope, gIdx, effectiveCounts);
+                            MissionEval bev = evalByGen[gk];
+                            bool reachOk = !bIsland || (bev.KitWin?.HasWaterCrossCamp ?? false);
+                            if (hasCapture && reachOk)
+                            {
+                                bool tightOk = activeComfort != "tight"
+                                    && TechBuildingAccessForGeneral(policy, effectiveCounts, mk, bTier, by, bIsland, gk, out _, "tight");
+                                bool oneStageBehind = (bTierLower == "hold" && bev.Opening)
+                                    || (bTierLower == "win" && bev.Hold);
+                                hardOk = tightOk || oneStageBehind;
+                            }
+                        }
+                        int sc = (ok ? 100 : hardOk ? 70 : entryOk ? 30 : 10) - miss.Count;
                         if (ok) bInLogic = true;
+                        if (hardOk) bHardLogic = true;
                         if (sc > bestTbScore)
                         {
                             bestTbScore = sc;
@@ -1876,14 +1897,14 @@ internal sealed class LogicV2Evaluator
                     if (!bSaved)
                     {
                         if (bInLogic) { totalInLogic++; mapInLogic++; }
-                        else if (anyEntryAllowed) { totalYellow++; mapYellow++; }
+                        else if (bHardLogic) { totalYellow++; mapYellow++; }
                     }
                     if (!bSaved && bRealInLogic) realInLogic++;
 
-                    string bState = bSaved ? "captured" : bInLogic ? "in_logic" : anyEntryAllowed ? "open" : "locked";
+                    string bState = bSaved ? "captured" : bInLogic ? "in_logic" : bHardLogic ? "open" : "locked";
                     string bLogicState = bInLogic
                         ? (bTier.Equals("Opening", StringComparison.OrdinalIgnoreCase) ? "green_strong" : "green")
-                        : anyEntryAllowed ? "yellow" : "red";
+                        : bHardLogic ? "yellow" : "red";
                     string bReason = bSaved
                         ? (bConf ? "Captured (confirmed)" : "Captured (saved)")
                         : bInLogic
@@ -2132,12 +2153,22 @@ internal sealed class LogicV2Evaluator
         if (gateOk && allAnswered)
             return ("green", $"In logic (viable trade via {genKey})", 9);
 
-        // Check tight comfort fallback
+        // Hard Logic (yellow) is reserved for checks genuinely close to logic:
+        //  1) In-logic under 'tight' comfort, OR
+        //  2) All counters ready and at most 1 stage gate behind (Open met for Medium, Hold met for Hard).
+        // Missing a counter or lacking Hold on a Hard camp is Locked (red).
         if (activeComfort != "tight" && CampAccessForGeneral(policy, counts, mapKey, tier, centerY, defFps, genKey, "tight"))
             return ("yellow", $"Tight comfort only ({genKey})", 7);
-        if (allAnswered && !gateOk)
+        bool oneStageBehind = tier == "easy"
+            || (tier == "medium" && ev.Opening)
+            || (tier == "hard" && ev.Hold);
+        if (allAnswered && !gateOk && oneStageBehind)
             return ("yellow", $"Counters ready; missing {(tier == "hard" ? "Win" : tier == "medium" ? "Hold" : "Open")} gate", 6);
-        return ("yellow", $"Out-of-logic reachable (missing counter via {genKey})", 5);
+        if (!allAnswered && gateOk)
+            return ("red", $"Missing counter via {genKey}", 5);
+        if (!allAnswered)
+            return ("red", $"Missing {(tier == "hard" ? "Win gate & counter" : tier == "medium" ? "Hold gate & counter" : "Open gate & counter")} ({genKey})", 4);
+        return ("red", $"Missing Hold & Win gates ({genKey})", 4);
     }
 
     private JsonObject? FindNearestCounter(

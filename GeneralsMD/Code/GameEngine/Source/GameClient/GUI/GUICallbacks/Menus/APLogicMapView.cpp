@@ -2525,9 +2525,9 @@ static std::string effectiveTechBuildingState(const TechBuildingData& tb, const 
 	Bool entry = rt ? rt->entryAllowed : md.entryAllowed;
 	if (!entry) return "red";
 	const AsciiString tierAscii(tb.safetyTier.c_str());
-	if (tierAscii.compareNoCase("win") == 0) return (rt && rt->win) ? "green" : "yellow";
-	if (tierAscii.compareNoCase("hold") == 0) return (rt && rt->hold) ? "green" : "yellow";
-	return (rt && rt->opening) ? "green_strong" : (rt ? "yellow" : "unknown");
+	if (tierAscii.compareNoCase("win") == 0) return (rt && rt->win) ? "green" : (rt && rt->hold) ? "yellow" : "red";
+	if (tierAscii.compareNoCase("hold") == 0) return (rt && rt->hold) ? "green" : (rt && rt->opening) ? "yellow" : "red";
+	return (rt && rt->opening) ? "green_strong" : (rt ? "red" : "unknown");
 }
 
 static void computeLiveCampCounts(const CampData& c, Int& outTotal, Int& outSaved, Int& outConfirmed, Int& outRem, Int& outHinted, const std::string& mapKey = "")
@@ -2700,7 +2700,7 @@ static RGBA victoryRgba(const MapData& md, const RouteData* rt)
 		return th.stateClearedSaved;
 	Bool entry = rt ? rt->entryAllowed : md.entryAllowed;
 	if (entry && rt && rt->win) return th.stateGreen;
-	if (entry) return th.stateYellow;
+	if (entry && rt && rt->hold) return th.stateYellow;
 	return th.stateRed;
 }
 
@@ -3454,7 +3454,7 @@ static void computeMapLiveStats(const MapData& md, const RouteData* rt,
 		Bool vd = isVictoryLocallyDone(md, &vConf);
 		if (vd) outCleared++;
 		else if (rt && rt->entryAllowed && rt->win) outInLogic++;
-		else if (rt && rt->entryAllowed) outYellow++;
+		else if (rt && rt->entryAllowed && rt->hold) outYellow++;
 		if (!vd && md.victoryHint.present) outHinted++;
 	}
 	for (size_t ci = 0; ci < md.camps.size(); ++ci)
@@ -6897,7 +6897,7 @@ static void drawLedgerTab(const RectI& body, Int mx, Int my)
 			const RouteData* rt = activeRouteForMap(md);
 			std::string lst = vConf ? "cleared_confirmed" : vDone ? "cleared_saved"
 				: (rt && rt->entryAllowed && rt->win) ? "green_strong"
-				: (rt && rt->entryAllowed) ? "yellow" : "red";
+				: (rt && rt->entryAllowed && rt->hold) ? "yellow" : "red";
 			if (passState(vDone, lst, md.victoryHint.present))
 			{
 				LedgerRow r;
