@@ -166,6 +166,13 @@ def _copy_ui_assets(runtime_dir: Path) -> list[str]:
         shutil.copy2(geom_src, geom_dst)
         copied.append(str(geom_dst.relative_to(runtime_dir)))
 
+    trans_src = REPO_ROOT / "Data" / "INI" / "WindowTransitions" / "zz_ArchipelagoTransitions.ini"
+    if trans_src.is_file():
+        trans_dst = runtime_dir / "Data" / "INI" / "WindowTransitions" / trans_src.name
+        trans_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(trans_src, trans_dst)
+        copied.append(str(trans_dst.relative_to(runtime_dir)))
+
     return copied
 
 

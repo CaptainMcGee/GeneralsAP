@@ -174,6 +174,9 @@ class AlphaPackageStagingTests(unittest.TestCase):
         maps['Data/Archipelago/UI/ap_logic_map_theme.json'] = ui / 'ap_logic_map_theme.json'
         maps['Data/Archipelago/UI/Maps/map_geometry.json'] = ui / 'Maps' / 'map_geometry.json'
         maps['Data/INI/MappedImages/HandCreated/zz_ArchipelagoMaps.ini'] = ui / 'Maps' / 'zz_ArchipelagoMaps.ini'
+        maps['Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini'] = (
+            REPO / 'Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini'
+        )
         for tga in sorted((ui / 'Maps').glob('APMap_GC_*.tga')):
             maps[f'Art/Textures/{tga.name}'] = tga
         binding_path = self.root / 'foundry-binding.json'

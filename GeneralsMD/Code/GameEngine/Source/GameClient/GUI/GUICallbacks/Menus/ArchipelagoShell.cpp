@@ -32,6 +32,9 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/Image.h"
+#include "GameClient/GameFont.h"
+#include "GameClient/GlobalLanguage.h"
+#include "GameClient/DisplayString.h"
 #include "Common/NameKeyGenerator.h"
 #include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/ArchipelagoJson.h"
@@ -65,14 +68,23 @@ namespace
 #endif
 	const char *const AP_FIXTURE_PATH = "Data\\Archipelago\\APShellReviewFixture.json";
 	const char *const AP_REVIEW_FLAG_PATH = "UserData\\Archipelago\\APShellReviewOpen.txt";
-	const Color AP_LIST_COLOR = GameMakeColor(255, 255, 255, 255);
-	const Color AP_CHECKED_COLOR = GameMakeColor(186, 255, 12, 255);
-	const Color AP_GREEN_COLOR = GameMakeColor(186, 255, 12, 255);
-	const Color AP_YELLOW_COLOR = GameMakeColor(255, 214, 64, 255);
-	const Color AP_RED_COLOR = GameMakeColor(255, 96, 96, 255);
-	const Color AP_LOCKED_COLOR = GameMakeColor(176, 176, 176, 255);
-	const Color AP_INFO_COLOR = GameMakeColor(180, 204, 255, 255);
-	const Color AP_MUTED_COLOR = GameMakeColor(214, 214, 214, 255);
+	// Shared shell palette: mirrors ap_logic_map_theme.json (Zero Hour Classic Remastered v9)
+	// so the AP Deck, Connection and Check Tracker screens match the Logic Map.
+	const Color AP_LIST_COLOR = GameMakeColor(228, 234, 242, 255);   // textPrimary
+	const Color AP_CHECKED_COLOR = GameMakeColor(150, 218, 84, 255); // stateGreen
+	const Color AP_GREEN_COLOR = GameMakeColor(150, 218, 84, 255);   // stateGreen
+	const Color AP_YELLOW_COLOR = GameMakeColor(246, 204, 70, 255);  // stateYellow
+	const Color AP_RED_COLOR = GameMakeColor(240, 102, 98, 255);     // stateRed
+	const Color AP_LOCKED_COLOR = GameMakeColor(146, 154, 168, 255); // stateUnknown
+	const Color AP_INFO_COLOR = GameMakeColor(192, 202, 216, 255);   // textSecondary
+	const Color AP_MUTED_COLOR = GameMakeColor(154, 166, 184, 255);  // textMuted
+	const Color AP_SAVED_COLOR = GameMakeColor(84, 182, 174, 255);   // stateClearedSaved
+	const Color AP_GROUP_COLOR = GameMakeColor(220, 242, 128, 255);  // cornerTick accent
+	const Color AP_PILL_BORDER_COLOR = GameMakeColor(102, 118, 140, 215);
+	const char *const AP_SCALED_FONT_MARKER = "APResolutionScaledFont";
+	const Int AP_GENERAL_COUNT = 8;
+	const char *const AP_GENERAL_LABELS[AP_GENERAL_COUNT] = { "Air Force", "Laser", "Superweapons", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
+	const char *const AP_GENERAL_HEADINGS[AP_GENERAL_COUNT] = { "AIR FORCE GENERAL", "LASER GENERAL", "SUPERWEAPON GENERAL", "TANK GENERAL", "NUKE GENERAL", "STEALTH GENERAL", "TOXIN GENERAL", "BOSS GENERAL" };
 	const Int AP_MARKER_COUNT = 8;
 
 	enum APScreenKind
@@ -717,26 +729,121 @@ namespace
 
 	static void setTextColors(const char *name, Color color);
 
+	// Fonts authored directly in .wnd files (no HEADERTEMPLATE) are not resolution-scaled by the
+	// engine, while HeaderTemplate's ClassicNoCeiling scales by display width (inflating fonts
+	// 10-18% taller than their boxes on 16:9). Scale AP shell fonts strictly by display height
+	// (H / 600) so text-to-box proportions stay 1:1 across 600p, 720p, 1080p, 1440p, and ultrawide.
+	static void applyResolutionFonts(GameWindow *root)
+	{
+		if (root == nullptr || TheFontLibrary == nullptr || TheDisplay == nullptr)
+			return;
+		const Int dispH = static_cast<Int>(TheDisplay->getHeight());
+		const Real hScale = (dispH > 0) ? (static_cast<Real>(dispH) / 600.0f) : 1.0f;
+		for (GameWindow *child = root->winGetChild(); child != nullptr; child = child->winGetNext())
+		{
+			WinInstanceData *instData = child->winGetInstanceData();
+			GameFont *font = child->winGetFont();
+			if (instData != nullptr && font != nullptr && instData->m_headerTemplateName.isEmpty())
+			{
+				instData->m_headerTemplateName = AP_SCALED_FONT_MARKER;
+				Int scaledSize = static_cast<Int>(font->pointSize * hScale + 0.5f);
+				if (scaledSize < 8)
+					scaledSize = 8;
+				GameFont *scaled = scaledSize != font->pointSize
+					? TheFontLibrary->getFont(font->nameString, scaledSize, font->bold) : nullptr;
+				if (scaled != nullptr)
+				{
+					child->winSetFont(scaled);
+					if (BitIsSet(child->winGetStyle(), GWS_STATIC_TEXT))
+						GadgetStaticTextSetFont(child, scaled);
+					else if (BitIsSet(child->winGetStyle(), GWS_ENTRY_FIELD))
+						GadgetTextEntrySetFont(child, scaled);
+					else if (DisplayString *text = instData->getTextDisplayString())
+						text->setFont(scaled);
+				}
+			}
+			applyResolutionFonts(child);
+		}
+	}
+
+	static void setBorderColor(const char *name, Color color)
+	{
+		GameWindow *window = findWindow(name);
+		if (window != nullptr)
+			window->winSetEnabledBorderColor(0, color);
+	}
+
+	static void setHidden(const char *name, Bool hidden)
+	{
+		GameWindow *window = findWindow(name);
+		if (window != nullptr)
+			window->winHide(hidden);
+	}
+
+	static AsciiString connectionStateLabel()
+	{
+		if (s_bridgeStatus.state == "connected")
+			return "CONNECTED";
+		if (s_bridgeStatus.state == "connecting" || s_bridgeStatus.state == "reconnecting")
+			return "CONNECTING";
+		if (s_bridgeStatus.state == "syncing")
+			return "SYNCING";
+		if (s_bridgeStatus.state == "error")
+			return "BRIDGE ERROR";
+		return "OFFLINE";
+	}
+
+	static Int countAcknowledgedChecks(const APFixtureData &fixture)
+	{
+		Int acknowledged = 0;
+		for (size_t index = 0; index < fixture.checks.size(); ++index)
+			if (fixture.checks[index].acknowledged)
+				++acknowledged;
+		return acknowledged;
+	}
+
 	static void populateHubScreen()
 	{
 		refreshPlayerData(TRUE);
-		setStaticText("ArchipelagoHub.wnd:LabelConnectionState", connectionSummary());
-		setTextColors("ArchipelagoHub.wnd:LabelConnectionState", connectionStatusColor());
+		const Color stateColor = connectionStatusColor();
+		setStaticText("ArchipelagoHub.wnd:LabelConnectionState", connectionStateLabel());
+		setTextColors("ArchipelagoHub.wnd:LabelConnectionState", stateColor);
+		setBorderColor("ArchipelagoHub.wnd:LabelConnectionState", stateColor);
+
+		const Int total = static_cast<Int>(s_playerData.checks.size());
+		const Int completed = countCompletedChecks(s_playerData);
 		AsciiString completedText;
-		completedText.format("%d", countCompletedChecks(s_playerData));
-		if (!s_playerData.loaded) completedText = "--";
-		setStaticText("ArchipelagoHub.wnd:LabelCompletedCaption", "Checks saved");
+		completedText.format("%d", completed);
+		AsciiString pendingText;
+		pendingText.format("%d", total - completed);
+		if (!s_playerData.loaded)
+		{
+			completedText = "--";
+			pendingText = "--";
+		}
 		setStaticText("ArchipelagoHub.wnd:LabelCompletedChecksValue", completedText);
 		setTextColors("ArchipelagoHub.wnd:LabelCompletedChecksValue", AP_GREEN_COLOR);
-		AsciiString pendingText;
-		pendingText.format("%d", static_cast<Int>(s_playerData.checks.size()) - countCompletedChecks(s_playerData));
-		if (!s_playerData.loaded) pendingText = "--";
-		setStaticText("ArchipelagoHub.wnd:LabelPendingCaption", "Remaining");
 		setStaticText("ArchipelagoHub.wnd:LabelPendingChecksValue", pendingText);
 		setTextColors("ArchipelagoHub.wnd:LabelPendingChecksValue", AP_YELLOW_COLOR);
 		setStaticText("ArchipelagoHub.wnd:LabelPlayerValue", s_playerData.loaded ? s_playerData.connection.slot : AsciiString("No session"));
-		setTextColors("ArchipelagoHub.wnd:LabelPlayerValue", AP_LIST_COLOR);
-		setStaticText("ArchipelagoHub.wnd:LabelFooterHint", "Connection managed by the external bridge.");
+		setTextColors("ArchipelagoHub.wnd:LabelPlayerValue", s_playerData.loaded ? AP_LIST_COLOR : AP_MUTED_COLOR);
+
+		AsciiString progressText("No AP session loaded");
+		if (s_playerData.loaded && total > 0)
+			progressText.format("%d of %d checks sent (%d%%)", completed, total, (completed * 100) / total);
+		setStaticText("ArchipelagoHub.wnd:LabelProgress", progressText);
+
+		GameWindow *track = findWindow("ArchipelagoHub.wnd:ProgressTrack");
+		GameWindow *fill = findWindow("ArchipelagoHub.wnd:ProgressFill");
+		if (track != nullptr && fill != nullptr)
+		{
+			Int trackW = 0, trackH = 0;
+			track->winGetSize(&trackW, &trackH);
+			const Int fillW = (s_playerData.loaded && total > 0) ? (trackW * completed) / total : 0;
+			fill->winHide(fillW <= 0);
+			if (fillW > 0)
+				fill->winSetSize(fillW, trackH);
+		}
 	}
 
     static void clearPrivatePassword()
@@ -829,9 +936,25 @@ namespace
 	static void populateConnectScreen()
 	{
 		refreshPlayerData(TRUE);
-		setStaticText("APConnect.wnd:LabelPlayer", "Managed by the external bridge");
+		const Color stateColor = connectionStatusColor();
+		setStaticText("APConnect.wnd:LabelPlayer", s_playerData.loaded ? s_playerData.connection.slot : AsciiString("No session"));
+		setTextColors("APConnect.wnd:LabelPlayer", s_playerData.loaded ? AP_LIST_COLOR : AP_MUTED_COLOR);
 		setStaticText("APConnect.wnd:LabelStatus", connectionSummary());
-		setTextColors("APConnect.wnd:LabelStatus", connectionStatusColor());
+		setTextColors("APConnect.wnd:LabelStatus", stateColor);
+		setBorderColor("APConnect.wnd:LabelStatus", stateColor);
+
+		const ArchipelagoSlotData* slotData = TheArchipelagoState ? TheArchipelagoState->getMissionSelectionSlotData() : NULL;
+		const AsciiString seed = slotData ? slotData->getSeedId() : AsciiString::TheEmptyString;
+		setStaticText("APConnect.wnd:LabelSeedValue", seed.isEmpty() ? AsciiString("--") : seed);
+		AsciiString confirmedText("--");
+		AsciiString savedText("--");
+		if (s_playerData.loaded)
+		{
+			confirmedText.format("%d", countAcknowledgedChecks(s_playerData));
+			savedText.format("%d", countCompletedChecks(s_playerData));
+		}
+		setStaticText("APConnect.wnd:LabelConfirmedValue", confirmedText);
+		setStaticText("APConnect.wnd:LabelSavedValue", savedText);
 
 		GameWindow *buttonConnect = findWindow("APConnect.wnd:ButtonConnect");
 		GameWindow *buttonDisconnect = findWindow("APConnect.wnd:ButtonDisconnect");
@@ -839,6 +962,15 @@ namespace
 			buttonConnect->winEnable(FALSE);
 		if (buttonDisconnect != nullptr)
 			buttonDisconnect->winEnable(FALSE);
+		// Session actions stay hidden (not just disabled) until the private bridge path is verified,
+		// so the primary footer slots are never occupied by dead controls.
+		Bool privateActionsVisible = FALSE;
+#ifdef _WIN32
+		privateActionsVisible = APPrivateBridgeMenu::ACTIONS_VERIFIED ? TRUE : FALSE;
+#endif
+		setHidden("APConnect.wnd:PanelPrivateFields", !privateActionsVisible);
+		setHidden("APConnect.wnd:ButtonConnect", !privateActionsVisible);
+		setHidden("APConnect.wnd:ButtonDisconnect", !privateActionsVisible);
 #ifdef _WIN32
         if (APPrivateBridgeMenu::ACTIONS_VERIFIED)
         {
@@ -1246,16 +1378,35 @@ namespace
 		state.isPopulating = FALSE;
 	}
 
+	static Int generalIndexForSource(const AsciiString &source)
+	{
+		for (Int index = 0; index < AP_GENERAL_COUNT; ++index)
+			if (source.compareNoCase(AP_GENERAL_LABELS[index]) == 0)
+				return index;
+		return -1;
+	}
+
+	static AsciiString titleCaseLabel(const AsciiString &label)
+	{
+		AsciiString result;
+		Bool wordStart = TRUE;
+		for (const char *c = label.str(); *c != '\0'; ++c)
+		{
+			const char ch = (wordStart && *c >= 'a' && *c <= 'z') ? static_cast<char>(*c - 'a' + 'A') : *c;
+			result.concat(ch);
+			wordStart = (*c == ' ' || *c == '-');
+		}
+		return result;
+	}
+
 	static void populateCheckTrackerScreen()
 	{
 		refreshPlayerData(TRUE);
 		const Int checked = countCompletedChecks(s_playerData);
 		const Int pending = static_cast<Int>(s_playerData.checks.size()) - checked;
 		AsciiString summary;
-		summary.format("%d saved, %d server-confirmed", checked, static_cast<Int>(s_bridgeStatus.acknowledged.size()));
-		setStaticText("APCheckTracker.wnd:LabelSummary", s_playerData.loaded ? summary : AsciiString("No AP session loaded."));
-		setStaticText("APCheckTracker.wnd:LabelCompletedCaption", "Checks saved");
-		setStaticText("APCheckTracker.wnd:LabelPendingCaption", "Remaining");
+		summary.format("%d sent / %d confirmed", checked, countAcknowledgedChecks(s_playerData));
+		setStaticText("APCheckTracker.wnd:LabelSummary", s_playerData.loaded ? summary : AsciiString("No AP session loaded"));
 		AsciiString completedText;
 		completedText.format("%d", checked);
 		if (!s_playerData.loaded) completedText = "--";
@@ -1264,17 +1415,58 @@ namespace
 		pendingText.format("%d", pending);
 		if (!s_playerData.loaded) pendingText = "--";
 		setStaticText("APCheckTracker.wnd:LabelPendingValue", pendingText);
+
+		Int generalDone[AP_GENERAL_COUNT] = { 0 };
+		Int generalTotal[AP_GENERAL_COUNT] = { 0 };
+		for (size_t index = 0; index < s_playerData.checks.size(); ++index)
+		{
+			const Int general = generalIndexForSource(s_playerData.checks[index].source);
+			if (general < 0)
+				continue;
+			++generalTotal[general];
+			if (s_playerData.checks[index].checked)
+				++generalDone[general];
+		}
+		char countName[64];
+		for (Int general = 0; general < AP_GENERAL_COUNT; ++general)
+		{
+			_snprintf(countName, sizeof(countName), "APCheckTracker.wnd:LabelGeneralCount%02d", general + 1);
+			AsciiString countText("--");
+			if (generalTotal[general] > 0)
+				countText.format("%d/%d", generalDone[general], generalTotal[general]);
+			setStaticText(countName, countText);
+			const Color countColor = generalTotal[general] > 0 && generalDone[general] == generalTotal[general] ? AP_GREEN_COLOR
+				: generalDone[general] > 0 ? AP_YELLOW_COLOR : AP_MUTED_COLOR;
+			setTextColors(countName, countColor);
+		}
+
 		GameWindow *list = findWindow("APCheckTracker.wnd:ListChecks");
 		if (list == nullptr)
 			return;
 
+		// Two-column ledger grouped by general: status chip | "Camp - Unit".
 		GadgetListBoxReset(list);
+		Int currentGeneral = -2;
 		for (size_t index = 0; index < s_playerData.checks.size(); ++index)
 		{
 			const APCheckFixture& row = s_playerData.checks[index];
-			AsciiString label(row.acknowledged ? "[Confirmed] " : row.checked ? "[Saved] " : "[ ] ");
-			label.concat(row.label);
-			UnicodeString text = toUnicode(label);
+			const Int general = generalIndexForSource(row.source);
+			if (general != currentGeneral)
+			{
+				currentGeneral = general;
+				AsciiString heading(general >= 0 ? AP_GENERAL_HEADINGS[general] : row.source.str());
+				if (general >= 0)
+				{
+					AsciiString tally;
+					tally.format("  %d/%d", generalDone[general], generalTotal[general]);
+					heading.concat(tally);
+				}
+				const Int headingRow = GadgetListBoxAddEntryText(list, UnicodeString(L" "), AP_GROUP_COLOR, -1, 0);
+				GadgetListBoxAddEntryText(list, toUnicode(heading), AP_GROUP_COLOR, headingRow, 1);
+			}
+			const char *status = row.acknowledged ? "SENT" : row.checked ? "SAVED" : "-";
+			const Color statusColor = row.acknowledged ? AP_CHECKED_COLOR : row.checked ? AP_SAVED_COLOR : AP_MUTED_COLOR;
+			UnicodeString text = toUnicode(titleCaseLabel(row.label));
 			const ThingTemplate* unit = TheThingFactory && !row.templateName.isEmpty()
 				? TheThingFactory->findTemplate(row.templateName, FALSE) : NULL;
 			if (unit)
@@ -1282,10 +1474,8 @@ namespace
 				text.concat(L" - ");
 				text.concat(unit->getDisplayName());
 			}
-			text.concat(toUnicode(AsciiString(" (")));
-			text.concat(toUnicode(row.source));
-			text.concat(L")");
-			GadgetListBoxAddEntryText(list, text, row.acknowledged ? AP_CHECKED_COLOR : row.checked ? AP_YELLOW_COLOR : AP_LIST_COLOR, -1, -1);
+			const Int entryRow = GadgetListBoxAddEntryText(list, toUnicode(AsciiString(status)), statusColor, -1, 0);
+			GadgetListBoxAddEntryText(list, text, row.checked ? AP_LIST_COLOR : AP_INFO_COLOR, entryRow, 1);
 		}
 	}
 
@@ -1304,6 +1494,7 @@ namespace
 		TheShell->showShellMap(TRUE);
 		layout->hide(FALSE);
 		GameWindow *parent = findWindow(parentName);
+		applyResolutionFonts(parent);
 		if (parent != nullptr)
 			TheWindowManager->winSetFocus(parent);
 		if (transitionGroup != nullptr)

@@ -339,6 +339,13 @@ function New-StagedAlphaPackage {
                 $copiedFiles.Add('Data/Archipelago/UI/Maps/map_geometry.json')
             }
         }
+        $transitionsIni = Join-Path $repoRoot 'Data\INI\WindowTransitions\zz_ArchipelagoTransitions.ini'
+        if (Test-Path -LiteralPath $transitionsIni -PathType Leaf) {
+            Assert-NoReparsePath -Path $transitionsIni
+            New-Item -ItemType Directory -Path (Join-Path $gameRoot 'Data\INI\WindowTransitions') -Force | Out-Null
+            Copy-Item -LiteralPath $transitionsIni -Destination (Join-Path $gameRoot 'Data\INI\WindowTransitions\zz_ArchipelagoTransitions.ini')
+            $copiedFiles.Add('Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini')
+        }
         $setupRoot = Join-Path $gameRoot 'Data\Archipelago\Setup'
         New-Item -ItemType Directory -Path $setupRoot | Out-Null
         foreach ($name in @('main_menu_patch_recipe.json', 'ap_shell_strings.json')) {

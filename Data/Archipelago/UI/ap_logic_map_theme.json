@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "comment": "Hot-reloadable visual theme for GeneralsAP In-Game Logic Map (F5 or save to reload). Zero Hour Classic Remastered (v9): airy translucent smoked console glass across panels, sub-cards, gates, and rows so background colors stay subtle and the 3D battlefield breathes through; machined gunmetal-steel bezels; lifted non-highlighted Trebuchet MS Bold + Generals typography so inactive/locked labels stay crisp and comfortable to read.",
+  "comment": "Hot-reloadable visual theme for GeneralsAP In-Game Logic Map (F5 or save to reload). Zero Hour Classic Remastered (v11): Segoe UI Regular/Semibold/Bold calibrated by real GDI tmHeight for uniform stroke weight across 600p-1080p+, stronger smoked panel opacity so F9 overlays stay readable over the control bar, machined gunmetal bezels.",
   "meta": {
-    "themeName": "Zero Hour Classic Remastered (v9)",
-    "author": "GeneralsAP Zero Hour translucency & legibility pass 2026-12-08"
+    "themeName": "Zero Hour Classic Remastered (v11)",
+    "author": "GeneralsAP UI consistency pass 2026-12-22"
   },
   "labels": {
     "title": "AP LOGIC MAP",
@@ -13,16 +13,16 @@
     "waterBarrierLabel": "WATER CROSS"
   },
   "typography": {
-    "fontFamily": "Trebuchet MS",
-    "titleFontFamily": "Trebuchet MS",
+    "fontFamily": "Segoe UI",
+    "titleFontFamily": "Segoe UI",
+    "headingFontFamily": "Segoe UI",
     "fontScale": 1.0,
-    "minFontPx": 16,
-    "titlePt1080": 32,
-    "headingPt1080": 27,
-    "bodyPt1080": 22,
-    "smallPt1080": 19,
-    "microPt1080": 17,
-    "headingFontFamily": "Trebuchet MS"
+    "minFontPx": 10,
+    "titlePt1080": 24,
+    "headingPt1080": 19,
+    "bodyPt1080": 16,
+    "smallPt1080": 14,
+    "microPt1080": 12
   },
   "layout": {
     "outerMarginPx1080": 28,
@@ -67,19 +67,19 @@
       10,
       13,
       18,
-      148
+      198
     ],
     "panelBgAlt": [
       12,
       16,
       22,
-      118
+      172
     ],
     "panelHeaderBg": [
       9,
       12,
       17,
-      168
+      208
     ],
     "panelBorder": [
       102,
@@ -127,7 +127,7 @@
       0,
       0,
       0,
-      235
+      205
     ],
     "tabBg": [
       16,
@@ -208,10 +208,10 @@
       255
     ],
     "stateClearedConfirmed": [
-      106,
-      118,
-      130,
-      210
+      138,
+      154,
+      170,
+      245
     ],
     "stateClearedSaved": [
       84,

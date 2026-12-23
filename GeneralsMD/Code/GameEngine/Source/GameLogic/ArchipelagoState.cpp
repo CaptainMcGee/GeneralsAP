@@ -2507,9 +2507,9 @@ void ArchipelagoState::unlockGeneral( Int generalIndex )
 	{
 		saveToFile();
 		static const char *kGeneralNames[] = {
-			"USA Airforce",
+			"USA Air Force",
 			"USA Laser",
-			"USA Superweapon",
+			"USA Superweapons",
 			"China Tank",
 			"China Infantry",
 			"China Nuke",
@@ -3019,7 +3019,8 @@ void ArchipelagoState::notifyUnlock( const AsciiString &itemName )
 		UnicodeString msg;
 		msg.format(L"[UNLOCKED] %hs", itemName.str());
 		RGBColor green = { 0.15f, 1.0f, 0.45f };
-		TheInGameUI->messageColor(&green, msg);
+		// Always use messageNoFormat so a '%' in an AP item name can never act as a format specifier.
+		TheInGameUI->messageNoFormat(&green, msg);
 	}
 	if (TheEva)
 	{
@@ -3671,8 +3672,17 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 	for (std::set<AsciiString>::const_iterator it = m_receivedVictoryMedals.begin(); it != m_receivedVictoryMedals.end(); ++it)
 		if (previousMedals.find(*it) == previousMedals.end())
 		{
+			const char* label = it->str();
+			if (it->compareNoCase("air_force") == 0) label = "Air Force";
+			else if (it->compareNoCase("laser") == 0) label = "Laser";
+			else if (it->compareNoCase("superweapon") == 0) label = "Superweapons";
+			else if (it->compareNoCase("tank") == 0) label = "Tank";
+			else if (it->compareNoCase("nuke") == 0) label = "Nuke";
+			else if (it->compareNoCase("stealth") == 0) label = "Stealth";
+			else if (it->compareNoCase("toxin") == 0) label = "Toxin";
+			else if (it->compareNoCase("boss") == 0) label = "Boss";
 			AsciiString notice;
-			notice.format("General Medal: %s", it->str());
+			notice.format("%s Medal", label);
 			notifyUnlock(notice);
 		}
 	if (appliedAll)

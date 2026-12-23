@@ -569,7 +569,7 @@ Bool UnlockableCheckSpawner::buildSlotDataConfigForMap( const AsciiString& mapLe
 		if (TheInGameUI)
 		{
 			UnicodeString errMsg;
-			errMsg.translate(AsciiString("Archipelago ERROR: Failed to configure AP camp setup/protection for this map (check Data/APCampMarauder.ini)."));
+			errMsg.translate(AsciiString("Archipelago: Failed to configure checks for this map."));
 			TheInGameUI->messageNoFormat(errMsg);
 		}
 		TheAPCampSetup->reset(); return FALSE;
@@ -2187,7 +2187,7 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 		if ( TheInGameUI )
 		{
 			AsciiString msg;
-			msg.format( "Unlockable Check Demo: no config for map %s. Add [%s] to UnlockableChecksDemo.ini", leafName.str(), leafName.str() );
+			msg.format( "Archipelago: No check configuration found for %s.", leafName.str() );
 			UnicodeString msgUnicode;
 			msgUnicode.translate( msg );
 			TheInGameUI->messageNoFormat( msgUnicode );
@@ -2234,55 +2234,15 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 		DEBUG_LOG( ( "[Archipelago] Runtime smoke spawned-unit dump requested after map load" ) );
 	}
 
-	// Brief in-game message so user knows demo is active (easy to verify)
+	// Single concise mission-start line (keeps the 6-line HUD log clean and advertises F9).
 	if ( TheInGameUI && ( !config.unitCheckIds.empty() || !config.buildingCheckIds.empty() ) )
 	{
+		const Int totalChecks = static_cast<Int>( config.unitCheckIds.size() + config.buildingCheckIds.size() );
 		AsciiString msg;
-		msg.format( "%s: %d units, %d buildings tagged.", config.usesSlotData ? "Archipelago Seeded Checks" : "Unlockable Checks Demo", (Int)config.unitCheckIds.size(), (Int)config.buildingCheckIds.size() );
+		msg.format( "Archipelago: %d checks active (press F9 for Logic Map).", totalChecks );
 		UnicodeString msgUnicode;
 		msgUnicode.translate( msg );
 		TheInGameUI->messageNoFormat( msgUnicode );
-	}
-
-	if ( TheInGameUI && TheArchipelagoState && TheUnlockRegistry )
-	{
-		std::vector<AsciiString> unlockedLabels;
-		for ( Int groupIndex = 0; groupIndex < TheUnlockRegistry->getGroupCount(); ++groupIndex )
-		{
-			const UnlockGroup* group = TheUnlockRegistry->getGroupAt( groupIndex );
-			if ( group == NULL || !TheArchipelagoState->isGroupUnlocked( group->groupName ) )
-				continue;
-			unlockedLabels.push_back( group->displayName.isEmpty() ? group->groupName : group->displayName );
-		}
-
-		if ( unlockedLabels.empty() )
-		{
-			UnicodeString noneMsg;
-			noneMsg.translate( "[ARCHIPELAGO] Unlocked items on mission load: <none>" );
-			TheInGameUI->messageNoFormat( noneMsg );
-		}
-		else
-		{
-			AsciiString summary;
-			summary.format( "[ARCHIPELAGO] Unlocked items on mission load (%d):", (Int)unlockedLabels.size() );
-			UnicodeString summaryUnicode;
-			summaryUnicode.translate( summary );
-			TheInGameUI->messageNoFormat( summaryUnicode );
-
-			for ( size_t labelStart = 0; labelStart < unlockedLabels.size(); labelStart += 4 )
-			{
-				AsciiString line;
-				for ( size_t labelIndex = labelStart; labelIndex < unlockedLabels.size() && labelIndex < labelStart + 4; ++labelIndex )
-				{
-					if ( labelIndex > labelStart )
-						line.concat( ", " );
-					line.concat( unlockedLabels[labelIndex] );
-				}
-				UnicodeString lineUnicode;
-				lineUnicode.translate( line );
-				TheInGameUI->messageNoFormat( lineUnicode );
-			}
-		}
 	}
 }
 
@@ -2527,7 +2487,7 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 		if ( TheInGameUI )
 		{
 			AsciiString msg;
-			msg.format( "Unlockable Check Demo: no enemy team for %s. Check DEBUG_LOG.", mapName.str() );
+			msg.format( "Archipelago: No enemy team found for %s.", mapName.str() );
 			UnicodeString msgUnicode;
 			msgUnicode.translate( msg );
 			TheInGameUI->messageNoFormat( msgUnicode );

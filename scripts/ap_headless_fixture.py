@@ -426,6 +426,13 @@ def stage_runtime(
             _copy_if_changed(src_ini, runtime_dir / "Data" / "INI" / ini_name)
             copied_inis.append(ini_name)
 
+        trans_ini = REPO_ROOT / "Data" / "INI" / "WindowTransitions" / "zz_ArchipelagoTransitions.ini"
+        if trans_ini.is_file():
+            trans_dst = runtime_dir / "Data" / "INI" / "WindowTransitions" / trans_ini.name
+            trans_dst.parent.mkdir(parents=True, exist_ok=True)
+            _copy_if_changed(trans_ini, trans_dst)
+            copied_inis.append(f"WindowTransitions/{trans_ini.name}")
+
         _install_archipelago_import_stubs()
         from worlds.generalszh.foundry_loadouts import materialize_correction
 

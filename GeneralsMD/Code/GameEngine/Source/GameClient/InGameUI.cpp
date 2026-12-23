@@ -2737,28 +2737,22 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 				else
 					tooltip = str;
 
-				// Show Archipelago/unlockable check ID when unit has one (for kill-based unlock checks)
+				// Show clean Archipelago check note on check-bearing enemies (avoid raw cluster keys in player UI).
 				if (obj->getArchipelagoCheckId().isNotEmpty())
 				{
 					AsciiString rewardLabel = AsciiString::TheEmptyString;
 					if (TheUnlockableCheckSpawner)
 						rewardLabel = TheUnlockableCheckSpawner->getRewardLabelForCheckId(obj->getArchipelagoCheckId());
-					UnicodeString rewardUnicode;
-					UnicodeString checkIdUnicode;
-					if (rewardLabel.isNotEmpty())
-						rewardUnicode.translate(rewardLabel);
-					checkIdUnicode.translate(obj->getArchipelagoCheckId());
-					tooltip.concat(L"\nKill for unlock: ");
 					if (rewardLabel.isNotEmpty())
 					{
+						UnicodeString rewardUnicode;
+						rewardUnicode.translate(rewardLabel);
+						tooltip.concat(L"\nArchipelago Check: ");
 						tooltip.concat(rewardUnicode);
-						tooltip.concat(L" [");
-						tooltip.concat(checkIdUnicode);
-						tooltip.concat(L"]");
 					}
 					else
 					{
-						tooltip.concat(checkIdUnicode);
+						tooltip.concat(L"\nArchipelago Check (F9 for Logic Map)");
 					}
 				}
 

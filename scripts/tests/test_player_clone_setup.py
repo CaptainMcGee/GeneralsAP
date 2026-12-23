@@ -141,7 +141,8 @@ class PlayerCloneSetupTests(unittest.TestCase):
         self.assertEqual(generated[:8], french[:8])
         self.assertEqual(generated[16:len(french)], french[16:])
         self.assertIn(b'FrenchVoiceName!', generated)
-        self.assertEqual(load_csf_strings(root / 'Data/French/Generals.csf')['GUI:Archipelago'], 'Archipelago')
+        expected_label = json.loads((UI / 'ap_shell_strings.json').read_bytes())['GUI:Archipelago']
+        self.assertEqual(load_csf_strings(root / 'Data/French/Generals.csf')['GUI:Archipelago'], expected_label)
         self.assertEqual((root / ENGLISH).read_bytes()[16:len(self.stock_csf)], self.stock_csf[16:])
 
     def test_corrupt_locale_writes_neither_menu_nor_valid_locale(self):

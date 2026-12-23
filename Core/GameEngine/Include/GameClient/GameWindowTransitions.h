@@ -640,6 +640,9 @@ public:
 	AsciiString getName() { return m_name; }
 	void setName( AsciiString name){ m_name = name;	}
 	void addWindow( TransitionWindow *transWin );
+	void clearWindows();
+	Bool hasWindow( const AsciiString &winName ) const;
+	void ensureWindowAfter( const AsciiString &anchorWinName, const AsciiString &winName, Int style, Int frameDelay, Bool shiftLaterDelays );
 	Bool isReversed();
 	Bool isFireOnce() { return m_fireOnce; }
 	Bool m_fireOnce;
