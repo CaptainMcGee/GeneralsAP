@@ -4119,6 +4119,7 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		"capturedBuildingComplete", "capturedBuildingCountEquals",
 		"extraBuildersGrantedEquals", "secondaryIncomeBoostPctEquals", "cooldownReductionPctEquals",
 		"specialPowerReloadFramesEquals", "specialPowerModuleState",
+		"productionMultiplierEquals", "templateBuildTimeFramesEquals", "jumpCameraGroundHeight",
 		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "checkKillsMin", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
 	};
 
@@ -5197,6 +5198,139 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 							failures.push_back("specialPowerModuleState '" + spName + "' isReady expected " + (wantReady ? "true" : "false") + " got " + (isReadyNow ? "true" : "false"));
 					}
 				}
+			}
+		}
+	}
+	if (hasKey(action, "productionMultiplierEquals"))
+	{
+		const double wantMult = optDouble(action, "productionMultiplierEquals", 1.0);
+		const double gotMult = TheArchipelagoState ? static_cast<double>(TheArchipelagoState->getProductionMultiplier()) : 1.0;
+		if (!std::isfinite(gotMult) || std::fabs(gotMult - wantMult) > 0.001)
+		{
+			failures.push_back("productionMultiplierEquals expected " + std::to_string(wantMult) + " got " + std::to_string(gotMult));
+		}
+	}
+	if (hasKey(action, "templateBuildTimeFramesEquals") && TheThingFactory != nullptr && local != nullptr)
+	{
+		const JsonValue* mapNode = action.get("templateBuildTimeFramesEquals");
+		if (mapNode->type == JsonValue::JSON_OBJECT)
+		{
+			for (auto it = mapNode->objectValue.begin(); it != mapNode->objectValue.end(); ++it)
+			{
+				const std::string tmplName = it->first;
+				const int wantFrames = (it->second.type == JsonValue::JSON_NUMBER) ? static_cast<int>(it->second.numberValue) : 0;
+				const ThingTemplate* t = TheThingFactory->findTemplate(AsciiString(tmplName.c_str()));
+				if (t == nullptr)
+					failures.push_back("templateBuildTimeFramesEquals unknown template '" + tmplName + "'");
+				else
+				{
+					const int gotFrames = t->calcTimeToBuild(local);
+					if (gotFrames != wantFrames)
+						failures.push_back("templateBuildTimeFramesEquals '" + tmplName + "' expected " + std::to_string(wantFrames) + " got " + std::to_string(gotFrames));
+				}
+			}
+		}
+	}
+	if (hasKey(action, "jumpCameraGroundHeight"))
+	{
+		const JsonValue* spec = action.get("jumpCameraGroundHeight");
+		std::vector<const JsonValue*> items;
+		if (spec != nullptr && spec->type == JsonValue::JSON_OBJECT)
+			items.push_back(spec);
+		else if (spec != nullptr && spec->type == JsonValue::JSON_ARRAY)
+		{
+			for (size_t i = 0; i < spec->arrayValue.size(); ++i)
+				if (spec->arrayValue[i].type == JsonValue::JSON_OBJECT)
+					items.push_back(&spec->arrayValue[i]);
+		}
+		if (items.empty())
+		{
+			failures.push_back("jumpCameraGroundHeight must be a JSON object or non-empty array of objects");
+		}
+		else if (TheTerrainLogic == nullptr)
+		{
+			failures.push_back("jumpCameraGroundHeight TheTerrainLogic is null");
+		}
+		else
+		{
+			for (size_t idx = 0; idx < items.size(); ++idx)
+			{
+				const JsonValue& item = *items[idx];
+				const std::string itemLabel = optString(item, "label", label + "#" + std::to_string(idx));
+				Coord3D pos;
+				pos.zero();
+				if (hasKey(item, "pos"))
+				{
+					if (!resolvePosition(item.get("pos"), pos, false))
+					{
+						failures.push_back("jumpCameraGroundHeight '" + itemLabel + "' could not resolve pos");
+						continue;
+					}
+				}
+				else if (hasKey(item, "anchor") || hasKey(item, "anchorCheckId"))
+				{
+					if (!resolvePosition(&item, pos, false))
+					{
+						failures.push_back("jumpCameraGroundHeight '" + itemLabel + "' could not resolve anchor");
+						continue;
+					}
+				}
+				else
+				{
+					pos.x = static_cast<Real>(optDouble(item, "x", 0.0));
+					pos.y = static_cast<Real>(optDouble(item, "y", 0.0));
+				}
+
+				// Mirror APLogicMapView.cpp HIT_JUMP_CAMERA ground-height lookup verbatim.
+				pos.z = TheTerrainLogic ? TheTerrainLogic->getGroundHeight(pos.x, pos.y) : 0.0f;
+				const double minZ = optDouble(item, "minGroundHeight", 0.1);
+				const bool invokeLookAt = optBool(item, "invokeLookAt", true);
+
+				if (!std::isfinite(pos.z))
+				{
+					failures.push_back("jumpCameraGroundHeight '" + itemLabel + "' returned non-finite groundHeight");
+					continue;
+				}
+				if (static_cast<double>(pos.z) < minZ)
+				{
+					failures.push_back("jumpCameraGroundHeight '" + itemLabel + "' groundHeightZ expected >="
+						+ std::to_string(minZ) + " got " + std::to_string(pos.z));
+				}
+
+				Real camX = 0.0f;
+				Real camY = 0.0f;
+				bool lookAtDone = false;
+				if (invokeLookAt)
+				{
+					if (TheTacticalView == nullptr)
+					{
+						failures.push_back("jumpCameraGroundHeight '" + itemLabel + "' TheTacticalView is null");
+					}
+					else
+					{
+						TheTacticalView->lookAt(&pos);
+						const Coord3D camPos = TheTacticalView->getPosition();
+						camX = camPos.x;
+						camY = camPos.y;
+						lookAtDone = true;
+						if (!std::isfinite(camX) || !std::isfinite(camY))
+						{
+							failures.push_back("jumpCameraGroundHeight '" + itemLabel + "' lookAt produced non-finite camera position");
+						}
+					}
+				}
+
+				std::ostringstream evFields;
+				evFields << std::fixed << std::setprecision(2)
+					<< "\"label\":" << jsonQuote(itemLabel)
+					<< ",\"x\":" << pos.x
+					<< ",\"y\":" << pos.y
+					<< ",\"groundHeightZ\":" << pos.z
+					<< ",\"minGroundHeight\":" << minZ
+					<< ",\"lookAtInvoked\":" << (lookAtDone ? "true" : "false")
+					<< ",\"cameraX\":" << camX
+					<< ",\"cameraY\":" << camY;
+				appendEventJsonLine("jump_camera_check", evFields.str());
 			}
 		}
 	}
@@ -6561,6 +6695,7 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"hasRadar\":" << ((local && local->hasRadar()) ? "true" : "false")
 		<< ",\"radarInterferenceActive\":" << ((TheArchipelagoState && local && TheArchipelagoState->isRadarInterferenceActive(local)) ? "true" : "false")
 		<< ",\"productionDelayActive\":" << ((TheArchipelagoState && local && TheArchipelagoState->isProductionDelayTrapActive(local)) ? "true" : "false")
+		<< ",\"productionMultiplier\":" << (TheArchipelagoState ? TheArchipelagoState->getProductionMultiplier() : 1.0f)
 		<< ",\"armyCount\":" << armyCount
 		<< ",\"armyTotalCost\":" << armyTotalCost
 		<< ",\"mobileCombatCount\":" << mobileCombatCount

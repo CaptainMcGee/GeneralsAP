@@ -110,12 +110,24 @@ def trap_delay_frames(seed: str, slot: str, sequence: int, kind_name: str, low_m
     return (low_min * 60 + (val % span)) * 30
 
 
-def default_work_policy() -> dict[str, Any]:
+def default_work_policy(
+    *,
+    production: bool = False,
+    repairs: bool = False,
+    production_step: int = 25,
+    production_cap: int = 100,
+    repairs_step: int = 10,
+    repairs_cap: int = 50,
+) -> dict[str, Any]:
     return {
         "schemaVersion": 1,
-        "production": {"enabled": False, "step": 25, "cap": 100},
-        "repairs": {"enabled": False, "step": 10, "cap": 50},
-        "id": "work-rewards-v1:production:0:25:100:repairs:0:10:50",
+        "production": {"enabled": bool(production), "step": int(production_step), "cap": int(production_cap)},
+        "repairs": {"enabled": bool(repairs), "step": int(repairs_step), "cap": int(repairs_cap)},
+        "id": (
+            f"work-rewards-v1:"
+            f"production:{1 if production else 0}:{int(production_step)}:{int(production_cap)}:"
+            f"repairs:{1 if repairs else 0}:{int(repairs_step)}:{int(repairs_cap)}"
+        ),
     }
 
 

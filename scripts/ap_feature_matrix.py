@@ -2416,6 +2416,263 @@ def run_feature_matrix(
         r08g,
     )
 
+    # 08h: Unpaused Progressive Production (+25%/copy) & Vehicle Discount (-5%/copy) end-to-end runtime verification
+    prod_veh_runs: dict[str, Any] = {}
+    for label, with_buffs in (("control", False), ("buffed", True)):
+        work_pol = b.default_work_policy(production=True, repairs=False)
+        sup_pol = b.default_support_policy(vehicle_discount=True)
+        items: list[dict[str, Any]] = [
+            {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+            {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_Tanks"},
+        ]
+        if with_buffs:
+            items.extend([
+                {"sequence": 3, "kind": "grant_work", "groupId": "production", "apItemId": 270100007},
+                {"sequence": 4, "kind": "grant_support", "groupId": "vehicle_discount", "apItemId": 270100402},
+            ])
+        exp_mult = 1.25 if with_buffs else 1.0
+        exp_bm_cost = 665 if with_buffs else 700
+        actions_08h: list[dict[str, Any]] = [
+            {"type": "fast_forward", "frames": 15},
+            {"type": "build", "template": "Tank_ChinaPowerPlant", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Tank_ChinaSupplyCenter", "instantComplete": True, "autoFindLocation": True},
+            {"type": "build", "template": "Tank_ChinaWarFactory", "instantComplete": True, "autoFindLocation": True, "tag": "wf"},
+            {
+                "type": "assert",
+                "label": f"unpaused_rewards_quotes_{label}",
+                "productionMultiplierEquals": exp_mult,
+                "templatePurchaseCostEquals": {
+                    "Tank_ChinaTankBattleMaster": exp_bm_cost,
+                    "Tank_ChinaVehicleDozer": 1000,
+                },
+            },
+            {"type": "record_snapshot", "name": "pre_bm1"},
+            {"type": "build", "template": "Tank_ChinaTankBattleMaster", "producerTag": "wf", "tag": "bm1"},
+            {"type": "assert", "label": f"bm1_paid_{exp_bm_cost}", "cashRef": "pre_bm1", "cashDeltaEquals": -exp_bm_cost},
+            {"type": "fast_forward", "untilTagExists": "bm1", "maxFrames": 900},
+            {"type": "assert", "label": "bm1_ready", "tagAlive": "bm1"},
+        ]
+        if with_buffs:
+            actions_08h.extend([
+                {
+                    "type": "bridge_inject",
+                    "pollImmediately": True,
+                    "addReceivedItems": [
+                        {"sequence": 5, "kind": "grant_work", "groupId": "production", "apItemId": 270100007},
+                        {"sequence": 6, "kind": "grant_support", "groupId": "vehicle_discount", "apItemId": 270100402},
+                    ],
+                },
+                {"type": "fast_forward", "untilBridgeSequenceAtLeast": 6, "maxFrames": 240},
+                {
+                    "type": "assert",
+                    "label": "unpaused_rewards_stacked_copy2",
+                    "productionMultiplierEquals": 1.5,
+                    "templatePurchaseCostEquals": {
+                        "Tank_ChinaTankBattleMaster": 630,
+                        "Tank_ChinaVehicleDozer": 1000,
+                    },
+                },
+                {"type": "record_snapshot", "name": "pre_bm2"},
+                {"type": "build", "template": "Tank_ChinaTankBattleMaster", "producerTag": "wf", "tag": "bm2"},
+                {"type": "assert", "label": "bm2_paid_630", "cashRef": "pre_bm2", "cashDeltaEquals": -630},
+                {"type": "fast_forward", "untilTagExists": "bm2", "maxFrames": 900},
+                {"type": "assert", "label": "bm2_ready", "tagAlive": "bm2"},
+            ])
+        prod_veh_runs[label] = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"08h_unpaused_prod_veh_{label}",
+            description=f"Unpaused Progressive Production (+25%) + Vehicle Discount (-5%) ({label})",
+            map_name="GC_TankGeneral",
+            player_general="tank",
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-08h-{label}",
+                nonce=f"hv2-08h-{label}",
+                starter_generals=[2, 3, 6],
+                work_policy=work_pol,
+                support_policy=sup_pol,
+                money_policy=b.default_money_policy(initial_cash=8000, rewards_enabled=False),
+                received_items=items,
+            ),
+            actions=actions_08h,
+            max_frames=2400,
+            telemetry_interval_frames=15,
+        )
+
+    def _bm_build_duration(run_dict: dict[str, Any], assert_label: str, occurrence: int = 0) -> int | None:
+        od = Path(run_dict["outputDir"])
+        ev_path = od / "events.jsonl"
+        if not ev_path.is_file():
+            return None
+        q_frames: list[int] = []
+        done_frame: int | None = None
+        for line in ev_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if ev.get("event") == "action_executed" and ev.get("subject") == "Tank_ChinaTankBattleMaster":
+                q_frames.append(int(ev.get("frame", -1)))
+            elif ev.get("event") == "assert_result" and ev.get("label") == assert_label:
+                done_frame = int(ev.get("frame", -1))
+        if done_frame is None or occurrence >= len(q_frames):
+            return None
+        return done_frame - q_frames[occurrence]
+
+    bm_ctrl_f = _bm_build_duration(prod_veh_runs["control"], "bm1_ready", 0)
+    bm_buff1_f = _bm_build_duration(prod_veh_runs["buffed"], "bm1_ready", 0)
+    bm_buff2_f = _bm_build_duration(prod_veh_runs["buffed"], "bm2_ready", 1)
+    speedup_ok = (
+        bm_ctrl_f is not None
+        and bm_buff1_f is not None
+        and bm_buff2_f is not None
+        and bm_buff1_f < bm_ctrl_f
+        and bm_buff2_f < bm_buff1_f
+    )
+    record(
+        "08h_unpaused_production_and_vehicle_discount",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        prod_veh_runs["control"]["passed"] and prod_veh_runs["buffed"]["passed"] and speedup_ok,
+        f"Battlemaster cost $700->$665 (-5%)->$630 (-10%) (Dozer $1000 unchanged) & training frames {bm_ctrl_f}f->{bm_buff1_f}f (+25%)->{bm_buff2_f}f (+50%)",
+        {
+            "controlBuildFrames": bm_ctrl_f,
+            "buffedCopy1BuildFrames": bm_buff1_f,
+            "buffedCopy2BuildFrames": bm_buff2_f,
+            "runs": prod_veh_runs,
+            "observedTopLevelWindows": max(
+                prod_veh_runs["control"]["observedTopLevelWindows"],
+                prod_veh_runs["buffed"]["observedTopLevelWindows"],
+            ),
+        },
+    )
+
+    # 08i: Runtime F9 -> JUMP Terrain-Height Camera Verification on elevated Challenge maps (Tank, Nuke, Laser)
+    cand_bundle = json.loads(
+        (REPO_ROOT / "build" / "archipelago" / "v2-8map-candidate-20261205" / "foundry-content-v2-8maps.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    logic_map_src = (
+        REPO_ROOT / "GeneralsMD" / "Code" / "GameEngine" / "Source" / "GameClient" / "GUI" / "GUICallbacks" / "Menus" / "APLogicMapView.cpp"
+    ).read_text(encoding="utf-8", errors="replace")
+    jump_block_idx = logic_map_src.find("case HIT_JUMP_CAMERA:")
+    jump_block = logic_map_src[jump_block_idx : jump_block_idx + 2400] if jump_block_idx >= 0 else ""
+    source_ground_height_ok = (
+        jump_block.count("TheTerrainLogic->getGroundHeight(pos.x, pos.y)") >= 4
+        and "TheTacticalView->lookAt(&pos)" in jump_block
+    )
+
+    jump_runs: dict[str, Any] = {}
+    jump_samples: dict[str, list[dict[str, Any]]] = {}
+    for mk, map_name, pgen in (
+        ("tank", "GC_TankGeneral", "air_force"),
+        ("nuke", "GC_NukeGeneral", "air_force"),
+        ("laser", "GC_LaserGeneral", "air_force"),
+    ):
+        mk_camps = [c for c in cand_bundle.get("camps", []) if c.get("mapKey") == mk]
+        mk_tbs = tb_map.get(mk, [])
+        probe_specs: list[dict[str, Any]] = [
+            {"label": f"{mk}_player_start", "anchor": "Player_1_Start", "minGroundHeight": 1.0, "invokeLookAt": True},
+        ]
+        if mk_camps:
+            c0 = mk_camps[0]
+            probe_specs.append(
+                {
+                    "label": f"{mk}_{c0['clusterKey']}",
+                    "x": float(c0["center"]["x"]),
+                    "y": float(c0["center"]["y"]),
+                    "minGroundHeight": 1.0,
+                    "invokeLookAt": True,
+                }
+            )
+            c_last = mk_camps[-1]
+            if c_last is not c0:
+                # Some canyon/valley camps (e.g. nuke_c11) sit at real terrain z=0.0; verify finite lookAt without forcing z>=1.
+                probe_specs.append(
+                    {
+                        "label": f"{mk}_{c_last['clusterKey']}",
+                        "x": float(c_last["center"]["x"]),
+                        "y": float(c_last["center"]["y"]),
+                        "minGroundHeight": 0.0,
+                        "invokeLookAt": True,
+                    }
+                )
+        if mk_tbs:
+            tb0 = mk_tbs[0]
+            probe_specs.append(
+                {
+                    "label": f"{mk}_{tb0['buildingKey']}",
+                    "x": float(tb0["position"]["x"]),
+                    "y": float(tb0["position"]["y"]),
+                    "minGroundHeight": 1.0,
+                    "invokeLookAt": True,
+                }
+            )
+        jr = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"08i_jump_camera_height_{mk}",
+            description=f"F9 -> JUMP terrain-height lookup & lookAt verification on {map_name}",
+            map_name=map_name,
+            player_general=pgen,
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-08i-{mk}",
+                nonce=f"hv2-08i-{mk}",
+                starter_generals=[0, 3, 6],
+            ),
+            actions=[
+                {"type": "fast_forward", "frames": 15},
+                {"type": "assert", "label": f"jump_camera_elevation_{mk}", "jumpCameraGroundHeight": probe_specs},
+            ],
+            max_frames=120,
+        )
+        jump_runs[mk] = jr
+        ev_path = Path(jr["outputDir"]) / "events.jsonl"
+        samples = []
+        if ev_path.is_file():
+            for line in ev_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                ev = json.loads(line)
+                if ev.get("event") == "jump_camera_check":
+                    samples.append(
+                        {
+                            "label": ev.get("label"),
+                            "x": ev.get("x"),
+                            "y": ev.get("y"),
+                            "groundHeightZ": ev.get("groundHeightZ"),
+                            "lookAtInvoked": ev.get("lookAtInvoked"),
+                        }
+                    )
+        jump_samples[mk] = samples
+
+    jump_all_ok = (
+        source_ground_height_ok
+        and all(r["passed"] for r in jump_runs.values())
+        and all(
+            sum(1 for s in jump_samples[mk] if float(s.get("groundHeightZ", 0.0)) >= 1.0) >= 3
+            and all(s.get("lookAtInvoked") is True for s in jump_samples[mk])
+            for mk in ("tank", "nuke", "laser")
+        )
+    )
+    sample_summary = ", ".join(
+        f"{mk}:z=[{','.join(str(s['groundHeightZ']) for s in jump_samples[mk])}]"
+        for mk in ("tank", "nuke", "laser")
+    )
+    record(
+        "08i_jump_camera_terrain_elevation",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        jump_all_ok,
+        f"HIT_JUMP_CAMERA getGroundHeight + lookAt resolved non-zero terrain elevation on Tank/Nuke/Laser ({sample_summary})",
+        {
+            "sourceGroundHeightContractOk": source_ground_height_ok,
+            "samples": jump_samples,
+            "runs": jump_runs,
+            "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in jump_runs.values()),
+        },
+    )
+
     all_passed = all(f["passed"] for f in features) and max_windows == 0
     total_sec = round(time.monotonic() - t_start, 3)
 
