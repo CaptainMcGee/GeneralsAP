@@ -19,6 +19,7 @@ import ctypes.wintypes as wt
 import hashlib
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -44,8 +45,12 @@ VISUAL_ROOT = REPO_ROOT / "build" / "visual-audit"
 VISUAL_RUNTIME_DIR = VISUAL_ROOT / "runtime"
 VISUAL_WND_WORK = VISUAL_ROOT / "wnd_work"
 VISUAL_SESSION_DIR = VISUAL_ROOT / "session_template"
+VISUAL_SESSION_PAIR_DIR = VISUAL_ROOT / "session_template_pair_camps"
 VISUAL_RUNS_DIR = VISUAL_ROOT / "runs"
 VISUAL_SHOTS_DIR = VISUAL_ROOT / "screenshots"
+FOUNDRY_94CAMP_BUNDLE = (
+    REPO_ROOT / "build" / "archipelago" / "v2-8map-candidate-20261205" / "foundry-content-v2-8maps.json"
+)
 
 OFF_BUILD_DIR = REPO_ROOT / "build" / "headless-fixture-off"
 SHELL_TARGETS: tuple[str, ...] = (
@@ -216,41 +221,198 @@ def _deploy_wnd_workbench(runtime_dir: Path) -> list[str]:
     return [str(p.relative_to(runtime_dir)) for p in deployed]
 
 
-def _generate_populated_session(session_dir: Path) -> dict[str, Any]:
-    if not bridge_rt.BRIDGE_DLL.is_file():
-        raise FileNotFoundError(f"Release Bridge DLL missing: {bridge_rt.BRIDGE_DLL}")
-    if not bridge_rt.SLOT_DATA_PATH.is_file():
-        raise FileNotFoundError(f"Sample slot data missing: {bridge_rt.SLOT_DATA_PATH}")
+def _build_94camp_slot_data(
+    *,
+    seed_id: str,
+    slot_name: str,
+    nonce: str,
+    camps_per_mission: int = 7,
+    pair_specific_camps: bool = False,
+    tech_building_checks: bool = True,
+    foundry_seed: int = 0,
+) -> dict[str, Any]:
+    """Build a valid Foundry v3 slot-data payload from the 94-camp bundle (7-9 camps/map + Tech Buildings)."""
+    if not FOUNDRY_94CAMP_BUNDLE.is_file():
+        raise FileNotFoundError(f"94-camp Foundry bundle missing: {FOUNDRY_94CAMP_BUNDLE}")
+    fixture._install_archipelago_import_stubs()
+    from worlds.generalszh import (
+        ap_logic_v2,
+        expanded_rewards,
+        filler_rewards,
+        foundry_content,
+        mission_entries,
+        permanent_rewards,
+        roster_catalog,
+        roster_scope,
+    )
 
-    slot_data = copy.deepcopy(json.loads(bridge_rt.SLOT_DATA_PATH.read_text(encoding="utf-8")))
+    bundle = json.loads(FOUNDRY_94CAMP_BUNDLE.read_text(encoding="utf-8"))
+    selected_bundle = ap_logic_v2.select_camps_v2(
+        bundle,
+        int(camps_per_mission),
+        rng=random.Random(int(foundry_seed)),
+    )
+    starters = [0, 3, 6]  # Air Force, Tank, Toxin (one per faction)
+    scope_pol = roster_scope.validate(
+        {
+            "schemaVersion": 1,
+            "roster": "one_per_faction",
+            "units": "grouped",
+            "upgrades": "shared",
+            "campsPerMission": int(camps_per_mission),
+            "catalogHash": roster_catalog.CATALOG["catalogHash"],
+        },
+        starters,
+    )
+    upg_pol = roster_scope.upgrade_policy(scope_pol)
+    rew_pol = permanent_rewards.RewardPolicy(
+        initial_cash=4000,
+        starting_money_enabled=True,
+        starting_money_cap=6000,
+        production_enabled=True,
+        vehicle_discount_enabled=True,
+        supply_economy_enabled=True,
+        supply_economy_version=2,
+        unit_unlock_mode="grouped",
+    ).to_dict()
+    if pair_specific_camps:
+        entry_pol = mission_entries.validate(
+            {
+                "schemaVersion": 2,
+                "mode": "shared",
+                "startingGeneral": 0,
+                "startingOpponent": "laser",
+                "startingGenerals": [0, 3, 6],
+                "startingPairs": [
+                    {"general": 0, "opponent": "laser"},
+                    {"general": 3, "opponent": "nuke"},
+                    {"general": 6, "opponent": "tank"},
+                ],
+                "enabledGenerals": starters,
+            },
+            starters,
+        )
+    else:
+        entry_pol = mission_entries.validate(
+            {
+                "schemaVersion": 1,
+                "mode": "shared",
+                "startingGeneral": 6,
+                "startingOpponent": "tank",
+                "enabledGenerals": starters,
+            },
+            starters,
+        )
+    exp_pol = expanded_rewards.policy(expanded_rewards.ExpandedRewardPolicy())
+    fill_pol = filler_rewards.policy()
+    granularity = "per_camp" if pair_specific_camps else "per_unit"
+
+    slot_data = foundry_content.build_seed_data(
+        selected_bundle,
+        seed_id,
+        slot_name,
+        nonce,
+        starter_generals=starters,
+        promotion_policy={"schemaVersion": 1, "mode": "earned"},
+        upgrade_policy=upg_pol,
+        reward_policy=rew_pol,
+        scope_policy=scope_pol,
+        entry_policy=entry_pol,
+        skip_camp_context_review=True,
+        expanded_rewards_policy=exp_pol,
+        filler_policy=fill_pol,
+        medals_required_for_boss=7,
+        camp_check_granularity=granularity,
+        pair_specific_camps=bool(pair_specific_camps),
+        tech_building_checks_enabled=bool(tech_building_checks),
+        per_general_victories_enabled=False,
+    )
     profile_hash, profile_obj = fixture._load_compiled_foundry_combat_profile()
     slot_data["combatProfileHash"] = profile_hash
     slot_data["combatProfile"] = profile_obj
-    slot_data["seedId"] = "phase2-visual-audit-seed"
-    slot_data["sessionNonce"] = "phase2-visual-audit-nonce-1"
+    return slot_data
 
-    slot_name = slot_data["slotName"]
-    tank_units = slot_data["maps"]["tank"]["clusters"][0]["units"]
-    checked_locs = [int(u["apLocationId"]) for u in tank_units[:2]]
-    checked_keys = [str(u["runtimeKey"]) for u in tank_units[:2]]
 
-    # Mixed unlock state: War Factories + Tanks unlocked, Airfields / Superweapons / Base Defenses locked!
+def _generate_populated_session(
+    session_dir: Path,
+    *,
+    camps_per_mission: int = 7,
+    pair_specific_camps: bool = False,
+    tech_building_checks: bool = True,
+    foundry_seed: int = 0,
+    seed_suffix: str = "",
+) -> dict[str, Any]:
+    if not bridge_rt.BRIDGE_DLL.is_file():
+        raise FileNotFoundError(f"Release Bridge DLL missing: {bridge_rt.BRIDGE_DLL}")
+
+    slot_name = "FixturePlayer"
+    seed_id = f"phase2-visual-audit-94camp{seed_suffix}"
+    nonce = f"phase2-visual-audit-nonce{seed_suffix or '-1'}"
+    slot_data = _build_94camp_slot_data(
+        seed_id=seed_id,
+        slot_name=slot_name,
+        nonce=nonce,
+        camps_per_mission=camps_per_mission,
+        pair_specific_camps=pair_specific_camps,
+        tech_building_checks=tech_building_checks,
+        foundry_seed=foundry_seed,
+    )
+
+    tank_map = slot_data["maps"]["tank"]
+    tank_camp0 = tank_map["clusters"][0]
+    checked_locs: list[int] = []
+    checked_keys: list[str] = []
+    if pair_specific_camps:
+        pc = (tank_camp0.get("pairChecks") or {}).get("toxin")
+        if pc and "clearApLocationId" in pc:
+            checked_locs.append(int(pc["clearApLocationId"]))
+            checked_keys.append(str(pc["clearRuntimeKey"]))
+    else:
+        for u in tank_camp0["units"][:2]:
+            checked_locs.append(int(u["apLocationId"]))
+            checked_keys.append(str(u["runtimeKey"]))
+
+    tank_tbs = tank_map.get("capturedBuildings") or []
+    if tech_building_checks and tank_tbs:
+        checked_locs.append(int(tank_tbs[0]["apLocationId"]))
+        checked_keys.append(str(tank_tbs[0]["runtimeKey"]))
+
+    # Mixed unlock state: War Factories + Tanks + unpaused Production/Vehicle Discount unlocked;
+    # Airfields / Superweapons / Base Defenses remain locked for visual padlock inspection.
     received_batch = [
         [270190006, -2, 0, 1],  # Playable General: toxin
         [270190103, -2, 0, 1],  # Mission Entry: tank
         [270100009, 1001, 1, 1],  # Shared War Factories and Arms Dealers
         [270100002, 1002, 1, 1],  # Shared Tanks
+        [270100006, 1003, 1, 1],  # Progressive Starting Money
+        [270100007, 1004, 1, 1],  # Progressive Production (+25%)
+        [270100402, 1005, 1, 1],  # Vehicle Discount (-5%)
+        [270100407, 1006, 1, 1],  # Progressive Supply Income
+        [270100408, 1007, 1, 1],  # Progressive Supply Reserve
+        [270100321, 1008, 1, 1],  # Free Capture Building (for Tech Building checks)
     ]
-    money_pol = slot_data.get("startingMoneyPolicy") or {}
-    if money_pol.get("rewardsEnabled", False) or money_pol.get("schemaVersion") == 1:
-        received_batch.append([270100006, 1003, 1, 1])  # Progressive Starting Money
-    supply_pol = slot_data.get("supplyEconomyPolicy") or {}
-    if supply_pol.get("yieldCapPercent", 0) > 0:
-        received_batch.append([270100407, 1004, 1, 1])  # Progressive Supply Income
-    if supply_pol.get("reserveCapBoxes", 0) > 0:
-        received_batch.append([270100408, 1005, 1, 1])  # Progressive Supply Reserve
 
     server = bridge_rt._MultiItemMockAPServer(slot_data, received_batch)
+    from worlds.generalszh import items as ap_items
+    server.item_name_to_id.update({k: int(v) for k, v in ap_items.ITEM_NAME_TO_ID.items()})
+    extra_locs = set(server.all_loc_ids)
+    for md in (slot_data.get("maps") or {}).values():
+        for tb in md.get("capturedBuildings") or []:
+            if tb.get("apLocationId") is not None:
+                extra_locs.add(int(tb["apLocationId"]))
+        for pgv in md.get("perGeneralVictories") or []:
+            if pgv.get("apLocationId") is not None:
+                extra_locs.add(int(pgv["apLocationId"]))
+        for cl in md.get("clusters") or []:
+            if cl.get("clearApLocationId") is not None:
+                extra_locs.add(int(cl["clearApLocationId"]))
+            for pc in (cl.get("pairChecks") or {}).values():
+                if pc.get("clearApLocationId") is not None:
+                    extra_locs.add(int(pc["clearApLocationId"]))
+                for pu in pc.get("units") or []:
+                    if pu.get("apLocationId") is not None:
+                        extra_locs.add(int(pu["apLocationId"]))
+    server.all_loc_ids = sorted(extra_locs)
     server.start()
     try:
         with tempfile.TemporaryDirectory(prefix="ap_vis_session_") as td:
@@ -283,7 +445,7 @@ def _generate_populated_session(session_dir: Path) -> dict[str, Any]:
                     lambda d: isinstance(d.get("maps"), dict) and len(d.get("maps") or {}) == 8,
                     timeout_s=10.0,
                 )
-                # Send 2 real completed checks through Bridge-Outbound -> mock AP -> acknowledgedLocations
+                # Send real completed checks (camp + Tech Building) through Bridge-Outbound -> mock AP -> acknowledgedLocations
                 outbound_payload = {
                     "bridgeVersion": 1,
                     "stateVersion": 5,
@@ -298,6 +460,22 @@ def _generate_populated_session(session_dir: Path) -> dict[str, Any]:
                     lambda d: all(loc in (d.get("acknowledgedLocations") or []) for loc in checked_locs),
                     timeout_s=10.0,
                 )
+                # Wait briefly for Logic-Map-State to reflect acknowledged checks
+                time.sleep(0.4)
+
+                logic_doc = json.loads(logic_path.read_text(encoding="utf-8"))
+                camps_per_map = {
+                    mk: len((mobj.get("camps") or []))
+                    for mk, mobj in (logic_doc.get("maps") or {}).items()
+                }
+                tech_buildings_total = sum(
+                    len((mobj.get("techBuildings") or []))
+                    for mobj in (logic_doc.get("maps") or {}).values()
+                )
+                if any(cnt != int(camps_per_mission) for cnt in camps_per_map.values()):
+                    raise RuntimeError(f"Expected {camps_per_mission} camps/map in Logic-Map-State, got {camps_per_map}")
+                if tech_building_checks and tech_buildings_total != 46:
+                    raise RuntimeError(f"Expected 46 Tech Buildings in Logic-Map-State, got {tech_buildings_total}")
 
                 if session_dir.exists():
                     shutil.rmtree(session_dir)
@@ -308,6 +486,12 @@ def _generate_populated_session(session_dir: Path) -> dict[str, Any]:
                 return {
                     "seedId": slot_data["seedId"],
                     "slotName": slot_name,
+                    "logicModel": slot_data["logicModel"],
+                    "campsPerMission": int(camps_per_mission),
+                    "campsPerMap": camps_per_map,
+                    "pairSpecificCamps": bool(pair_specific_camps),
+                    "techBuildingChecksEnabled": bool(tech_building_checks),
+                    "techBuildingsTotal": tech_buildings_total,
                     "receivedItemCount": len(received_batch),
                     "checkedLocations": checked_locs,
                     "checkedRuntimeKeys": checked_keys,
@@ -319,19 +503,53 @@ def _generate_populated_session(session_dir: Path) -> dict[str, Any]:
         server.stop()
 
 
-def cmd_stage(_args: argparse.Namespace) -> int:
+def cmd_stage(args: argparse.Namespace) -> int:
+    camps_per_mission = int(getattr(args, "camps_per_mission", 7))
+    pair_specific = bool(getattr(args, "pair_specific_camps", False))
     print(f"[VISUAL-AUDIT] Staging Fixture-OFF runtime -> {VISUAL_RUNTIME_DIR}", flush=True)
     if not (OFF_BUILD_DIR / "GeneralsMD" / "Release" / "generalszh.exe").is_file():
         raise FileNotFoundError(f"Missing Fixture-OFF exe under {OFF_BUILD_DIR}")
     stage_info = fixture.stage_runtime(build_dir=OFF_BUILD_DIR, runtime_dir=VISUAL_RUNTIME_DIR)
     ui_copied = _copy_ui_assets(VISUAL_RUNTIME_DIR)
     wnd_deployed = _deploy_wnd_workbench(VISUAL_RUNTIME_DIR)
+    # Stage Release Bridge files alongside runtime for reference/offline inspection
+    bridge_dir = VISUAL_RUNTIME_DIR / "Bridge"
+    bridge_dir.mkdir(parents=True, exist_ok=True)
+    bridge_src_dir = bridge_rt.BRIDGE_DLL.parent
+    bridge_staged: list[str] = []
+    for bname in ("GeneralsAPBridge.exe", "GeneralsAPBridge.dll", "GeneralsAPBridge.deps.json", "GeneralsAPBridge.runtimeconfig.json"):
+        bsrc = bridge_src_dir / bname
+        if bsrc.is_file():
+            shutil.copy2(bsrc, bridge_dir / bname)
+            bridge_staged.append(f"Bridge/{bname}")
+
     # Remove any stray review flag
     review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
     review_flag.unlink(missing_ok=True)
 
-    print(f"[VISUAL-AUDIT] Generating populated AP session via real Release Bridge ...", flush=True)
-    session_info = _generate_populated_session(VISUAL_SESSION_DIR)
+    print(
+        f"[VISUAL-AUDIT] Generating populated 94-camp AP session (camps={camps_per_mission}, pair_specific={pair_specific}, tech_buildings=True) via real Release Bridge ...",
+        flush=True,
+    )
+    session_info = _generate_populated_session(
+        VISUAL_SESSION_DIR,
+        camps_per_mission=camps_per_mission,
+        pair_specific_camps=pair_specific,
+        tech_building_checks=True,
+        foundry_seed=0,
+    )
+    print(
+        "[VISUAL-AUDIT] Generating pair_specific_camps=on (9 camps/map + Tech Buildings) verification session via real Release Bridge ...",
+        flush=True,
+    )
+    pair_session_info = _generate_populated_session(
+        VISUAL_SESSION_PAIR_DIR,
+        camps_per_mission=9,
+        pair_specific_camps=True,
+        tech_building_checks=True,
+        foundry_seed=1,
+        seed_suffix="-pair9",
+    )
 
     str_path = VISUAL_RUNTIME_DIR / "Data" / "Generals.str"
     if not str_path.is_file():
@@ -340,30 +558,35 @@ def cmd_stage(_args: argparse.Namespace) -> int:
     receipt = {
         "runtimeDir": str(VISUAL_RUNTIME_DIR),
         "exeSha256": _sha256_file(VISUAL_RUNTIME_DIR / "generalszh.exe"),
+        "bridgeDllSha256": _sha256_file(bridge_dir / "GeneralsAPBridge.dll"),
+        "bridgeExeSha256": _sha256_file(bridge_dir / "GeneralsAPBridge.exe"),
+        "bridgeFilesStaged": bridge_staged,
         "stageInfo": stage_info,
         "uiAssetsCopied": ui_copied,
         "wndDeployed": wnd_deployed,
         "generalsStrBytes": str_path.stat().st_size,
         "session": session_info,
+        "pairSpecificSession": pair_session_info,
     }
     (VISUAL_ROOT / "stage-receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     print(
         f"[VISUAL-AUDIT] STAGED OK | exeSha256={receipt['exeSha256'][:12]} | "
-        f"uiAssets={len(ui_copied)} | wndDeployed={len(wnd_deployed)} | "
-        f"Generals.str={receipt['generalsStrBytes']}B | sessionFiles={session_info['files']}",
+        f"bridgeDll={receipt['bridgeDllSha256'][:12]} | uiAssets={len(ui_copied)} | "
+        f"wndDeployed={len(wnd_deployed)} | camps={session_info['campsPerMission']} + pair9=9 | "
+        f"techBuildings={session_info['techBuildingsTotal']}",
         flush=True,
     )
     return 0
 
 
-def _seed_user_data_dir(user_data_dir: Path) -> None:
+def _seed_user_data_dir(user_data_dir: Path, session_dir: Path = VISUAL_SESSION_DIR) -> None:
     if user_data_dir.exists():
         shutil.rmtree(user_data_dir)
     ap_dir = user_data_dir / "Archipelago"
     save_dir = user_data_dir / "Save"
     ap_dir.mkdir(parents=True, exist_ok=True)
     save_dir.mkdir(parents=True, exist_ok=True)
-    for src in VISUAL_SESSION_DIR.iterdir():
+    for src in session_dir.iterdir():
         if src.is_file():
             dst = ap_dir / src.name
             shutil.copy2(src, dst)
@@ -429,15 +652,19 @@ def cmd_capture_shell(args: argparse.Namespace) -> int:
     review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
     review_flag.parent.mkdir(parents=True, exist_ok=True)
 
+    session_mode = getattr(args, "session", "default")
+    session_dir = VISUAL_SESSION_PAIR_DIR if session_mode == "pair-camps" else VISUAL_SESSION_DIR
+    name_suffix = "-pair9" if session_mode == "pair-camps" else ""
+
     results: list[dict[str, Any]] = []
     for w, h in resolutions:
         for target in targets:
-            run_dir = VISUAL_RUNS_DIR / f"shell_{w}x{h}_{target}"
+            run_dir = VISUAL_RUNS_DIR / f"shell_{w}x{h}_{target}{name_suffix}"
             user_data_dir = run_dir / "UserData"
-            _seed_user_data_dir(user_data_dir)
+            _seed_user_data_dir(user_data_dir, session_dir=session_dir)
             stdout_path = run_dir / "stdout.log"
             stderr_path = run_dir / "stderr.log"
-            out_png = VISUAL_SHOTS_DIR / f"{w}x{h}" / f"{target}.png"
+            out_png = VISUAL_SHOTS_DIR / f"{w}x{h}" / f"{target}{name_suffix}.png"
 
             review_flag.write_text(f"{target}\n", encoding="ascii")
             cmd = [
@@ -1051,12 +1278,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Phase 2 isolated visual audit runner")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("stage", help="Stage Fixture-OFF runtime + UI overlay + live Bridge session")
+    s = sub.add_parser("stage", help="Stage Fixture-OFF runtime + UI overlay + live 94-camp Bridge sessions")
+    s.add_argument("--camps-per-mission", type=int, choices=(6, 7, 8, 9), default=7)
+    s.add_argument("--pair-specific-camps", action="store_true", default=False)
     s.set_defaults(func=cmd_stage)
 
     cs = sub.add_parser("capture-shell", help="Capture all 5 shell/menu targets at 800x600 and 1280x720")
     cs.add_argument("--targets", default="")
     cs.add_argument("--resolutions", default="")
+    cs.add_argument("--session", choices=("default", "pair-camps"), default="default")
     cs.add_argument("--timeout", type=float, default=25.0)
     cs.set_defaults(func=cmd_capture_shell)
 

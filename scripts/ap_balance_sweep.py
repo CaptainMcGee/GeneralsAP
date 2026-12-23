@@ -26,6 +26,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -941,6 +942,22 @@ def _map_clusters_v4(
     return clusters, padded_keys, padded_locs
 
 
+def _map_clusters_foundry_pool(
+    map_key: str,
+    *,
+    camps_per_mission: int,
+    foundry_seed: int = 0,
+) -> list[dict[str, Any]]:
+    """Select real non-conflicting camps from the 94-camp Foundry v2 bundle via select_camps_v2."""
+    bundle = _load_logic_v2_bundle()
+    selected_bundle = ap_logic_v2.select_camps_v2(
+        bundle,
+        int(camps_per_mission),
+        rng=random.Random(int(foundry_seed)),
+    )
+    return [copy.deepcopy(c) for c in selected_bundle.get("camps", []) if c.get("mapKey") == map_key]
+
+
 def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -1198,6 +1215,8 @@ def build_bridge_payloads(
     free_upgrade_keys: list[str] | None = None,
     extra_free_upgrade_keys: list[str] | None = None,
     force_v3_free_upgrades: bool = False,
+    foundry_camps_per_mission: int = 0,
+    foundry_seed: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     gen_id = int(gen_prof["id"])
     has_supply_econ = (supply_yield_copies > 0) or (supply_reserve_copies > 0)
@@ -1210,6 +1229,7 @@ def build_bridge_payloads(
     use_v4_upgrades = any(
         k not in FREE_V3_UPGRADE_BY_KEY for k in (*explicit_free_upgs, *extra_free_upgs)
     )
+    use_foundry_pool = int(foundry_camps_per_mission) > 0
     use_v3 = (
         (promotion_mode == "shuffled_optional")
         or (initial_cash is not None)
@@ -1220,6 +1240,7 @@ def build_bridge_payloads(
         or bool(extra_free_upgs)
         or bool(force_v3_free_upgrades)
         or use_v4_upgrades
+        or use_foundry_pool
     )
     money_policy: dict[str, Any] | None = None
     work_policy: dict[str, Any] | None = None
@@ -1248,12 +1269,13 @@ def build_bridge_payloads(
         slot_payload["promotionPolicy"] = {"schemaVersion": promo_schema, "mode": promotion_mode}
         if use_v4_upgrades:
             cat_hash = str(ap_roster_catalog.CATALOG["catalogHash"])
+            cpm = int(foundry_camps_per_mission) if use_foundry_pool else 6
             slot_payload["rosterScopePolicy"] = {
                 "schemaVersion": 1,
                 "roster": "one_per_faction",
                 "units": "grouped",
                 "upgrades": "shared",
-                "campsPerMission": 6,
+                "campsPerMission": cpm,
                 "catalogHash": cat_hash,
             }
             slot_payload["upgradePolicy"] = {
@@ -1263,14 +1285,25 @@ def build_bridge_payloads(
                 "catalogHash": cat_hash,
             }
             for mk in ALL_MAP_KEYS:
-                mk_clusters, pad_keys, pad_locs = _map_clusters_v4(mk, profile_obj, target_count=6)
-                slot_payload["maps"][mk]["clusters"] = mk_clusters
-                if mk == map_key:
-                    v4_padded_checks = pad_keys
-                    v4_padded_locs = pad_locs
+                if use_foundry_pool:
+                    slot_payload["maps"][mk]["clusters"] = _map_clusters_foundry_pool(
+                        mk, camps_per_mission=cpm, foundry_seed=foundry_seed
+                    )
+                else:
+                    mk_clusters, pad_keys, pad_locs = _map_clusters_v4(mk, profile_obj, target_count=6)
+                    slot_payload["maps"][mk]["clusters"] = mk_clusters
+                    if mk == map_key:
+                        v4_padded_checks = pad_keys
+                        v4_padded_locs = pad_locs
         else:
             slot_payload["upgradePolicy"] = {"schemaVersion": 3, "delivery": "free"}
-            slot_payload["maps"][map_key]["clusters"] = _map_clusters_v3(map_key, profile_obj)
+            if use_foundry_pool:
+                for mk in ALL_MAP_KEYS:
+                    slot_payload["maps"][mk]["clusters"] = _map_clusters_foundry_pool(
+                        mk, camps_per_mission=int(foundry_camps_per_mission), foundry_seed=foundry_seed
+                    )
+            else:
+                slot_payload["maps"][map_key]["clusters"] = _map_clusters_v3(map_key, profile_obj)
         if initial_cash is not None:
             ic = int(initial_cash)
             money_policy = {
@@ -2700,6 +2733,8 @@ def _run_macro_kit(
     extra_free_upgrade_keys: list[str] | None = None,
     extra_groups: list[str] | None = None,
     force_v3_free_upgrades: bool = False,
+    foundry_camps_per_mission: int = 0,
+    foundry_seed: int = 0,
 ) -> dict[str, Any]:
     kit_id = kit["id"]
     eff_kit = dict(kit)
@@ -2746,6 +2781,8 @@ def _run_macro_kit(
         free_upgrade_keys=free_upgrade_keys,
         extra_free_upgrade_keys=merged_extra_free_upgs,
         force_v3_free_upgrades=bool(eff_kit.get("forceV3FreeUpgrades", False)),
+        foundry_camps_per_mission=int(foundry_camps_per_mission),
+        foundry_seed=int(foundry_seed),
     )
     upgrade_mode = str(inbound_payload.get("upgradeMode", "legacy"))
     granted_upgrade_keys = [
@@ -2971,6 +3008,59 @@ def _run_macro_kit(
             flush=True,
         )
 
+    # Evaluate opening base-ring (750u) clearance and live opening aggro-leak telemetry (f <= 3600).
+    base_ring_u = 750.0
+    opening_max_frame = 3600
+    min_guard_dist: float | None = None
+    min_live_opening_dist: float | None = None
+    guards_inside_ring: dict[str, float] = {}
+    opening_aggro_leaks: dict[str, dict[str, Any]] = {}
+    for ev in events_rows:
+        if not isinstance(ev, dict) or ev.get("event") != "telemetry":
+            continue
+        frame_i = int(ev.get("frame", -1))
+        ba = ev.get("baseAnchor")
+        if not isinstance(ba, dict) or "x" not in ba or "y" not in ba:
+            continue
+        bx, by = float(ba["x"]), float(ba["y"])
+        units = ((ev.get("spawnedChecks") or {}).get("units")) or []
+        for u in units:
+            if not isinstance(u, dict):
+                continue
+            cid = str(u.get("checkId") or u.get("clusterId") or "")
+            gx, gy = float(u.get("guardX", 0.0)), float(u.get("guardY", 0.0))
+            ux, uy = float(u.get("x", gx)), float(u.get("y", gy))
+            gd = math.hypot(gx - bx, gy - by)
+            ld = math.hypot(ux - bx, uy - by)
+            if min_guard_dist is None or gd < min_guard_dist:
+                min_guard_dist = gd
+            if gd < base_ring_u and cid not in guards_inside_ring:
+                guards_inside_ring[cid] = round(gd, 1)
+            if 0 <= frame_i <= opening_max_frame:
+                if min_live_opening_dist is None or ld < min_live_opening_dist:
+                    min_live_opening_dist = ld
+                if ld < base_ring_u and cid not in opening_aggro_leaks:
+                    opening_aggro_leaks[cid] = {
+                        "frame": frame_i,
+                        "clusterId": str(u.get("clusterId", "")),
+                        "tier": str(u.get("tier", "")),
+                        "liveDist": round(ld, 1),
+                        "guardDist": round(gd, 1),
+                        "driftFromGuard": round(math.hypot(ux - gx, uy - gy), 1),
+                    }
+    opening_aggro_check = {
+        "baseRingRadius": base_ring_u,
+        "openingMaxFrame": opening_max_frame,
+        "foundryCampsPerMission": int(foundry_camps_per_mission),
+        "foundrySeed": int(foundry_seed),
+        "configuredCampsOnMap": len(slot_payload["maps"][map_key]["clusters"]),
+        "minGuardDistFromBase": round(min_guard_dist, 1) if min_guard_dist is not None else None,
+        "minLiveOpeningDistFromBase": round(min_live_opening_dist, 1) if min_live_opening_dist is not None else None,
+        "guardsInsideBaseRing": guards_inside_ring,
+        "openingAggroLeakCount": len(opening_aggro_leaks),
+        "openingAggroLeaks": opening_aggro_leaks,
+    }
+
     receipt = {
         "scenarioId": kit_id,
         "scenarioPath": str(scenario_path),
@@ -2992,6 +3082,7 @@ def _run_macro_kit(
         "sciencesPurchased": len(purchased_sciences),
         "purchasedSciences": purchased_sciences,
         "mobileHoldFallbackReason": mobile_hold_fallback,
+        "openingAggroCheck": opening_aggro_check,
         "summary": summary_data,
     }
     (out_dir / "runner-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -3573,6 +3664,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--extra-groups", default="", help="Comma-separated extra AP groupIds to inject alongside kit groups")
     parser.add_argument("--force-free-v3-upgrades", action="store_true", default=False, help="Enable free-v3 upgrade receipts for unlocked upgrade groups")
     parser.add_argument("--initial-cash-override", type=int, default=None, help="Explicit starting cash override (takes precedence over --cash-mode)")
+    parser.add_argument("--foundry-camps-per-mission", type=int, choices=(0, 6, 7, 8, 9), default=0, help="Use real 94-camp Foundry v2 pool at N camps/map (0 = legacy testing_catalog)")
+    parser.add_argument("--foundry-seed", type=int, default=0, help="RNG seed for select_camps_v2 when --foundry-camps-per-mission > 0")
     parser.add_argument("--skip-stage", action="store_true")
     args = parser.parse_args(argv)
 
@@ -3692,6 +3785,8 @@ def main(argv: list[str] | None = None) -> int:
                         extra_free_upgrade_keys=[x.strip() for x in args.extra_free_upgrades.split(",") if x.strip()],
                         extra_groups=[x.strip() for x in args.extra_groups.split(",") if x.strip()],
                         force_v3_free_upgrades=bool(args.force_free_v3_upgrades),
+                        foundry_camps_per_mission=int(args.foundry_camps_per_mission),
+                        foundry_seed=int(args.foundry_seed),
                     )
                 if "eventsSha256" not in rec:
                     _, emeta = _read_json_file_strict(od / "events.jsonl", is_jsonl=True)
