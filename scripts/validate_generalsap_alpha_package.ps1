@@ -661,7 +661,8 @@ function Assert-FoundryBinding {
                 'Data/Archipelago/Setup/main_menu_patch_recipe.json', 'Data/Archipelago/Setup/ap_shell_strings.json',
                 'Data/Archipelago/UI/ap_logic_map_theme.json',
                 'Data/Archipelago/UI/Maps/map_geometry.json',
-                'Data/INI/MappedImages/HandCreated/zz_ArchipelagoMaps.ini')) {
+                'Data/INI/MappedImages/HandCreated/zz_ArchipelagoMaps.ini',
+                'Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini')) {
             if (-not $gameFiles.ContainsKey($name)) { throw "Player setup is missing $name" }
         }
         $receiptPath = 'payload/Docs/Native-Build-Receipt.json'

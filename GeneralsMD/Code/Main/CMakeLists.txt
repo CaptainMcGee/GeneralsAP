@@ -207,12 +207,14 @@ add_dependencies(z_generals archipelago_config)
 # Runs on every build (no output file) so INI updates are always applied regardless of
 # build tool, incremental builds, or whether z_generals was relinked.
 set(UNLOCKABLE_CHECKS_INI_SOURCE "${CMAKE_SOURCE_DIR}/Data/Archipelago/runtime_profiles/reference-clean/Data/INI/UnlockableChecksDemo.ini")
+set(ARCHIPELAGO_TRANSITIONS_INI_SOURCE "${CMAKE_SOURCE_DIR}/Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini")
 add_custom_target(copy_ini_to_exe ALL
     COMMAND ${CMAKE_COMMAND}
         -DEXE_DIR=$<TARGET_FILE_DIR:z_generals>
         -DARCHIPELAGO_INI=${ARCHIPELAGO_INI_GENERATED}
         -DARCHIPELAGO_CHALLENGE_PROTECTION_INI=${ARCHIPELAGO_CHALLENGE_PROTECTION_INI_GENERATED}
         -DUNLOCKABLE_CHECKS_INI=${UNLOCKABLE_CHECKS_INI_SOURCE}
+        -DARCHIPELAGO_TRANSITIONS_INI=${ARCHIPELAGO_TRANSITIONS_INI_SOURCE}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CopyIniToExeDir.cmake
     COMMENT "Copying Archipelago INI files to exe directory"
 )

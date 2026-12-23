@@ -730,13 +730,15 @@ namespace
 	static void setTextColors(const char *name, Color color);
 
 	// Fonts authored directly in .wnd files (no HEADERTEMPLATE) are not resolution-scaled by the
-	// engine, which left AP captions tiny at 720p/1080p. Rescale them once per window instance with
-	// the same rule header templates use; the instance marker prevents double scaling when the Hub
-	// layout is re-initialised after a child screen pops.
+	// engine, while HeaderTemplate's ClassicNoCeiling scales by display width (inflating fonts
+	// 10-18% taller than their boxes on 16:9). Scale AP shell fonts strictly by display height
+	// (H / 600) so text-to-box proportions stay 1:1 across 600p, 720p, 1080p, 1440p, and ultrawide.
 	static void applyResolutionFonts(GameWindow *root)
 	{
-		if (root == nullptr || TheGlobalLanguageData == nullptr || TheFontLibrary == nullptr)
+		if (root == nullptr || TheFontLibrary == nullptr || TheDisplay == nullptr)
 			return;
+		const Int dispH = static_cast<Int>(TheDisplay->getHeight());
+		const Real hScale = (dispH > 0) ? (static_cast<Real>(dispH) / 600.0f) : 1.0f;
 		for (GameWindow *child = root->winGetChild(); child != nullptr; child = child->winGetNext())
 		{
 			WinInstanceData *instData = child->winGetInstanceData();
@@ -744,7 +746,9 @@ namespace
 			if (instData != nullptr && font != nullptr && instData->m_headerTemplateName.isEmpty())
 			{
 				instData->m_headerTemplateName = AP_SCALED_FONT_MARKER;
-				const Int scaledSize = TheGlobalLanguageData->adjustFontSize(font->pointSize);
+				Int scaledSize = static_cast<Int>(font->pointSize * hScale + 0.5f);
+				if (scaledSize < 8)
+					scaledSize = 8;
 				GameFont *scaled = scaledSize != font->pointSize
 					? TheFontLibrary->getFont(font->nameString, scaledSize, font->bold) : nullptr;
 				if (scaled != nullptr)
@@ -752,6 +756,8 @@ namespace
 					child->winSetFont(scaled);
 					if (BitIsSet(child->winGetStyle(), GWS_STATIC_TEXT))
 						GadgetStaticTextSetFont(child, scaled);
+					else if (BitIsSet(child->winGetStyle(), GWS_ENTRY_FIELD))
+						GadgetTextEntrySetFont(child, scaled);
 					else if (DisplayString *text = instData->getTextDisplayString())
 						text->setFont(scaled);
 				}

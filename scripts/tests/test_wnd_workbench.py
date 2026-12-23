@@ -305,6 +305,16 @@ def test_ap_wnd_required_controls_present() -> None:
 
 def test_ap_wnd_fonts_follow_reset_palette() -> None:
     allowed_fonts = {
+        # Segoe UI palette for polished AP shell screens (Regular + Semibold + Bold)
+        ("Segoe UI", "18", "1"),
+        ("Segoe UI", "14", "1"),
+        ("Segoe UI", "13", "1"),
+        ("Segoe UI", "11", "0"),
+        ("Segoe UI", "10", "0"),
+        ("Segoe UI Semibold", "20", "0"),
+        ("Segoe UI Semibold", "13", "0"),
+        ("Segoe UI Semibold", "11", "0"),
+        # Legacy fallback controls still retained inside APMissionIntel.wnd
         ("Generals", "24", "0"),
         ("Generals", "22", "0"),
         ("Generals", "18", "0"),
@@ -331,6 +341,12 @@ def test_ap_wnd_fonts_follow_reset_palette() -> None:
         unexpected = sorted({font for font in fonts if font not in allowed_fonts})
         assert not unexpected, f"{wnd_path.name} has unexpected fonts: {unexpected}"
         assert "Times New Roman" not in text, f"{wnd_path.name} still references Times New Roman"
+    for wnd_name in AP_POLISHED_SCREENS:
+        text = (wnd_root / wnd_name).read_text(encoding="latin-1")
+        fonts = re.findall(r'FONT = NAME: "([^"]+)", SIZE: (\d+), BOLD: (\d+);', text)
+        non_segoe = sorted({font for font in fonts if not font[0].startswith("Segoe UI")})
+        assert not non_segoe, f"{wnd_name} should use only Segoe UI fonts, found: {non_segoe}"
+        assert 'HEADERTEMPLATE = "MainButton"' not in text, f"{wnd_name} buttons must use height-locked scaling"
 
 
 def test_mission_intel_uses_map_first_controls() -> None:
@@ -423,7 +439,7 @@ def test_ap_shell_screens_share_one_frame() -> None:
         "PanelHeader": (48, 48, 752, 96),
         "PanelFooter": (48, 488, 752, 552),
         "ButtonBack": (616, 498, 736, 542),
-        "LabelTitle": (64, 55, 488, 89),
+        "LabelTitle": (64, 54, 488, 90),
     }
     for wnd_name in AP_SHELL_SCREENS:
         by_name = _flat_ap(wnd_name)
@@ -461,8 +477,62 @@ def test_ap_shell_resolution_fonts_are_applied() -> None:
     source = (REPO / "GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/ArchipelagoShell.cpp").read_text(encoding="latin-1")
     init = source[source.index("static void initScreen("):source.index("static void shutdownScreen(")]
     assert "applyResolutionFonts(parent);" in init
-    assert "TheGlobalLanguageData->adjustFontSize(font->pointSize)" in source
+    assert "static_cast<Real>(dispH) / 600.0f" in source, "AP shell fonts must use height-locked H/600 scaling"
+    assert "TheGlobalLanguageData->adjustFontSize" not in source, "Width-based ClassicNoCeiling scaling inflates 16:9 fonts"
     assert "m_headerTemplateName = AP_SCALED_FONT_MARKER" in source
+    assert "GadgetTextEntrySetFont(child, scaled);" in source
+
+
+def test_ap_additive_transitions_and_main_menu_injection() -> None:
+    additive = REPO / "Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini"
+    assert additive.is_file(), "Additive AP transitions INI missing"
+    text = additive.read_text(encoding="latin-1")
+    groups = re.findall(r"^WindowTransition\s+(\S+)", text, flags=re.MULTILINE)
+    assert groups == [
+        "ArchipelagoHubFade",
+        "APConnectFade",
+        "APMissionIntelFade",
+        "APCheckTrackerFade",
+    ], f"Additive transitions INI must contain only the 4 AP groups, got: {groups}"
+    assert "MainMenu.wnd" not in text, "Additive transitions INI must not redistribute retail MainMenu transitions"
+    for hidden in ("APConnect.wnd:ButtonConnect", "APConnect.wnd:ButtonDisconnect", "APConnect.wnd:PanelPrivateFields"):
+        assert f"WinName = {hidden}" not in text, hidden
+    targets = set(re.findall(r"WinName = ((?:ArchipelagoHub|APConnect|APCheckTracker|APMissionIntel)\.wnd:\w+)", text))
+    known = set()
+    for wnd_name in AP_SHELL_SCREENS:
+        known |= set(_flat_ap(wnd_name))
+    assert not (targets - known), f"additive transition targets missing from layouts: {sorted(targets - known)}"
+
+    cpp = (REPO / "Core/GameEngine/Source/GameClient/GUI/GameWindowTransitions.cpp").read_text(encoding="latin-1")
+    assert 'ensureWindowAfter("MainMenu.wnd:ButtonMultiplayer"' in cpp
+    assert '"MainMenu.wnd:ButtonArchipelago"' in cpp
+    assert "MainMenuDefaultMenuLogoFade" in cpp
+    assert "MainMenuDefaultMenuBack" in cpp
+    assert "existing->clearWindows();" in cpp
+
+
+def test_logic_map_v11_typography_and_centering() -> None:
+    theme = json.loads((REPO / "Data/Archipelago/UI/ap_logic_map_theme.json").read_text(encoding="utf-8"))
+    typo = theme["typography"]
+    assert typo["fontFamily"] == "Segoe UI"
+    assert typo["titleFontFamily"] == "Segoe UI"
+    assert typo["headingFontFamily"] == "Segoe UI"
+    # Calibrated 1080p point sizes keep GDI tmHeight <= 70% of pill/row heights.
+    assert typo["titlePt1080"] <= 26
+    assert typo["headingPt1080"] <= 20
+    assert typo["bodyPt1080"] <= 17
+    assert typo["smallPt1080"] <= 15
+    assert typo["microPt1080"] <= 13
+    assert typo["minFontPx"] <= 11
+
+    view_cpp = (
+        REPO / "GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/APLogicMapView.cpp"
+    ).read_text(encoding="utf-8")
+    assert "measureGlyphInkBounds(" in view_cpp
+    assert "drawCenteredGlyph(" in view_cpp
+    assert "centerTextY(" in view_cpp
+    assert "scratchString->getWidth(-1)" in view_cpp
+    assert '"Segoe UI Semibold"' in view_cpp
 
 
 def test_ap_shell_strings_cover_layout_keys() -> None:
@@ -491,6 +561,8 @@ def main() -> int:
         test_ap_shell_value_labels_are_not_boxed,
         test_ap_shell_hidden_private_controls_are_not_transition_targets,
         test_ap_shell_resolution_fonts_are_applied,
+        test_ap_additive_transitions_and_main_menu_injection,
+        test_logic_map_v11_typography_and_centering,
         test_ap_shell_strings_cover_layout_keys,
     ]
     failed = 0

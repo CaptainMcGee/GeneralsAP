@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "comment": "Hot-reloadable visual theme for GeneralsAP In-Game Logic Map (F5 or save to reload). Zero Hour Classic Remastered (v10): Trebuchet MS Bold titles/headings paired with crisp Tahoma body/labels/meta for sharp GDI rendering at 600p-1080p+, stronger smoked panel opacity so F9 overlays stay readable over the control bar, machined gunmetal bezels.",
+  "comment": "Hot-reloadable visual theme for GeneralsAP In-Game Logic Map (F5 or save to reload). Zero Hour Classic Remastered (v11): Segoe UI Regular/Semibold/Bold calibrated by real GDI tmHeight for uniform stroke weight across 600p-1080p+, stronger smoked panel opacity so F9 overlays stay readable over the control bar, machined gunmetal bezels.",
   "meta": {
-    "themeName": "Zero Hour Classic Remastered (v10)",
-    "author": "GeneralsAP typography & clarity pass 2026-12-22"
+    "themeName": "Zero Hour Classic Remastered (v11)",
+    "author": "GeneralsAP UI consistency pass 2026-12-22"
   },
   "labels": {
     "title": "AP LOGIC MAP",
@@ -13,16 +13,16 @@
     "waterBarrierLabel": "WATER CROSS"
   },
   "typography": {
-    "fontFamily": "Tahoma",
-    "titleFontFamily": "Trebuchet MS",
-    "headingFontFamily": "Trebuchet MS",
+    "fontFamily": "Segoe UI",
+    "titleFontFamily": "Segoe UI",
+    "headingFontFamily": "Segoe UI",
     "fontScale": 1.0,
-    "minFontPx": 16,
-    "titlePt1080": 32,
-    "headingPt1080": 26,
-    "bodyPt1080": 22,
-    "smallPt1080": 19,
-    "microPt1080": 18
+    "minFontPx": 10,
+    "titlePt1080": 24,
+    "headingPt1080": 19,
+    "bodyPt1080": 16,
+    "smallPt1080": 14,
+    "microPt1080": 12
   },
   "layout": {
     "outerMarginPx1080": 28,
@@ -127,7 +127,7 @@
       0,
       0,
       0,
-      235
+      205
     ],
     "tabBg": [
       16,

@@ -247,6 +247,11 @@ TransitionGroup::TransitionGroup()
 
 TransitionGroup::~TransitionGroup()
 {
+	clearWindows();
+}
+
+void TransitionGroup::clearWindows()
+{
 	TransitionWindowList::iterator it = m_transitionWindowList.begin();
 	while (it != m_transitionWindowList.end())
 	{
@@ -254,6 +259,50 @@ TransitionGroup::~TransitionGroup()
 		delete tWin;
 		it = m_transitionWindowList.erase(it);
 	}
+}
+
+Bool TransitionGroup::hasWindow( const AsciiString &winName ) const
+{
+	for (TransitionWindowList::const_iterator it = m_transitionWindowList.begin(); it != m_transitionWindowList.end(); ++it)
+	{
+		if (*it && winName.compareNoCase((*it)->m_winName) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void TransitionGroup::ensureWindowAfter( const AsciiString &anchorWinName, const AsciiString &winName, Int style, Int frameDelay, Bool shiftLaterDelays )
+{
+	if (winName.isEmpty() || hasWindow(winName))
+		return;
+
+	if (shiftLaterDelays)
+	{
+		for (TransitionWindowList::iterator it = m_transitionWindowList.begin(); it != m_transitionWindowList.end(); ++it)
+		{
+			if (*it && (*it)->m_frameDelay >= frameDelay)
+				(*it)->m_frameDelay += 1;
+		}
+	}
+
+	TransitionWindow *transWin = NEW TransitionWindow;
+	transWin->m_winName = winName;
+	transWin->m_style = style;
+	transWin->m_frameDelay = frameDelay;
+
+	if (!anchorWinName.isEmpty())
+	{
+		for (TransitionWindowList::iterator it = m_transitionWindowList.begin(); it != m_transitionWindowList.end(); ++it)
+		{
+			if (*it && anchorWinName.compareNoCase((*it)->m_winName) == 0)
+			{
+				++it;
+				m_transitionWindowList.insert(it, transWin);
+				return;
+			}
+		}
+	}
+	m_transitionWindowList.push_back(transWin);
 }
 
 void TransitionGroup::init()
@@ -419,9 +468,28 @@ void GameWindowTransitionsHandler::init()
 void GameWindowTransitionsHandler::load()
 {
 	INI ini;
-	// Read from INI all the ControlBarSchemes
+	// Read from INI all the WindowTransitions
 	ini.loadFileDirectory( "Data\\INI\\WindowTransitions", INI_LOAD_OVERWRITE, nullptr );
 
+#if defined(RTS_ZEROHOUR)
+	// Ensure MainMenu.wnd:ButtonArchipelago cascades in with the stock main menu buttons
+	// even when retail INIZH.big supplies WindowTransitions.ini (zero retail INI redistribution).
+	if (TransitionGroup *logoFade = findGroup("MainMenuDefaultMenuLogoFade"))
+	{
+		logoFade->ensureWindowAfter("MainMenu.wnd:ButtonMultiplayer",
+			"MainMenu.wnd:ButtonArchipelago", BUTTON_TRANSITION_FLASH, 7, TRUE);
+	}
+	if (TransitionGroup *defaultMenu = findGroup("MainMenuDefaultMenu"))
+	{
+		defaultMenu->ensureWindowAfter("MainMenu.wnd:ButtonMultiplayer",
+			"MainMenu.wnd:ButtonArchipelago", BUTTON_TRANSITION_FLASH, 7, TRUE);
+	}
+	if (TransitionGroup *defaultBack = findGroup("MainMenuDefaultMenuBack"))
+	{
+		defaultBack->ensureWindowAfter("MainMenu.wnd:ButtonMultiplayer",
+			"MainMenu.wnd:ButtonArchipelago", TRANSITION_FLASH, 0, FALSE);
+	}
+#endif
 }
 
 void GameWindowTransitionsHandler::reset()
@@ -561,11 +629,12 @@ TransitionGroup *GameWindowTransitionsHandler::getNewGroup( AsciiString name )
 	if(name.isEmpty())
 		return nullptr;
 
-	// test to see if we're trying to add an already existing group.
-	if(findGroup(name))
+	// Overwrite an existing group cleanly when INI_LOAD_OVERWRITE loads additive transition files.
+	if(TransitionGroup *existing = findGroup(name))
 	{
-		DEBUG_CRASH(("GameWindowTransitionsHandler::getNewGroup - We already have a group %s", name.str()));
-		return nullptr;
+		existing->clearWindows();
+		existing->m_fireOnce = FALSE;
+		return existing;
 	}
 	TransitionGroup *g = NEW TransitionGroup;
 	g->setName(name);
