@@ -201,6 +201,18 @@ def main() -> int:
     args, seed = yaml_args("mixed", 54321, selections=("laser", "random", "toxin"))
     expected, valid = check_selection(args, seed)
     assert expected[0] == 1 and expected[2] == 6 and valid
+
+    # R2-R4 option classes validate expected defaults/ranges/aliases cleanly.
+    assert options.PairSpecificCamps.from_any(False).value == 0
+    assert options.PairSpecificCamps.from_any(True).value == 1
+    assert options.MedalsRequiredForBoss.from_any(4).value == 4
+    assert options.MedalsRequiredForBoss.from_any(7).value == 7
+    assert options.CampCheckGranularity.from_any("auto").value == 0
+    assert options.CampCheckGranularity.from_any("per_unit").value == 1
+    assert options.CampCheckGranularity.from_any("per_camp").value == 2
+    assert options.TechBuildingCaptureChecks.from_any(True).value == 1
+    assert options.PerGeneralVictories.from_any(False).value == 0
+    assert options.CampsPerMission.from_any("auto").value == 0
     print("PASS: all nine aliases/IDs, per-world RNG, mixed choices, no reroll, immutable export")
     return 0
 

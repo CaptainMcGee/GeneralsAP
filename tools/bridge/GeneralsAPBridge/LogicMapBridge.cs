@@ -109,6 +109,33 @@ internal static partial class Program
         if (slotData["missionEntryPolicy"] is not JsonObject mep)
             return;
 
+        string mode = GetString(mep, "mode", "shared");
+        if (GetInt(mep, "schemaVersion", 1) >= 2 && mep["startingPairs"] is JsonArray pairs && pairs.Count > 0)
+        {
+            foreach (JsonNode? pNode in pairs)
+            {
+                if (pNode is not JsonObject po) continue;
+                int pg = GetInt(po, "general", -1);
+                string pgKey = pg >= 0 && pg < LogicMapGeneralKeys.Length ? LogicMapGeneralKeys[pg] : "";
+                string opp = GetString(po, "opponent", "");
+                if (pgKey.Length > 0)
+                {
+                    string genItem = $"Playable General: {pgKey}";
+                    if (counts.GetValueOrDefault(genItem, 0) == 0)
+                        counts[genItem] = 1;
+                }
+                if (opp.Length > 0)
+                {
+                    string entryItem = mode == "pair_specific" && pgKey.Length > 0
+                        ? $"Mission Entry: {pgKey} vs {opp}"
+                        : $"Mission Entry: {opp}";
+                    if (counts.GetValueOrDefault(entryItem, 0) == 0)
+                        counts[entryItem] = 1;
+                }
+            }
+            return;
+        }
+
         int startGen = GetInt(mep, "startingGeneral", -1);
         string startGenKey = startGen >= 0 && startGen < LogicMapGeneralKeys.Length
             ? LogicMapGeneralKeys[startGen]
@@ -125,7 +152,6 @@ internal static partial class Program
             startMap = GetString(mep, "startingMission", "");
         if (startMap.Length == 0)
             startMap = GetString(mep, "startingMap", "");
-        string mode = GetString(mep, "mode", "shared");
         if (startMap.Length > 0)
         {
             string entryItem = mode == "pair_specific" && startGenKey.Length > 0
@@ -175,6 +201,21 @@ internal static partial class Program
                     {
                         var ri = RosterCatalog.ResearchItems.FirstOrDefault(x => x.ItemId == apItemId);
                         if (ri is not null) itemName = ri.Name;
+                    }
+                    else if (kind == "grant_supply")
+                    {
+                        int si = Array.IndexOf(SupplyKeys, groupId);
+                        if (si >= 0) itemName = SupplyNames[si];
+                    }
+                    else if (kind == "grant_expanded")
+                    {
+                        int ei = Array.IndexOf(ExpandedKeys, groupId);
+                        if (ei >= 0) itemName = ExpandedNames[ei];
+                    }
+                    else if (kind == "grant_filler")
+                    {
+                        int fi = Array.IndexOf(FillerKeys, groupId);
+                        if (fi >= 0) itemName = FillerNames[fi];
                     }
                 }
                 if (itemName.Length > 0)
@@ -276,6 +317,11 @@ internal static partial class Program
         sb.Append(GetString(slotData, "slotName", "")).Append('|');
         sb.Append(GetString(slotData, "sessionNonce", "")).Append('|');
         sb.Append(GetString(slotData, "sourceHash", "")).Append('|');
+        sb.Append(GetInt(slotData, "medalsRequiredForBoss", 7)).Append('|');
+        sb.Append(GetString(slotData, "campCheckGranularity", "per_unit")).Append('|');
+        sb.Append(slotData["pairSpecificCamps"]?.GetValue<bool>() == true ? '1' : '0').Append('|');
+        sb.Append(slotData["techBuildingChecksEnabled"]?.GetValue<bool>() == true ? '1' : '0').Append('|');
+        sb.Append(slotData["perGeneralVictoriesEnabled"]?.GetValue<bool>() == true ? '1' : '0').Append('|');
         sb.Append(hintPoints).Append('|').Append(hintCost).Append('|');
         foreach (var kv in items.OrderBy(k => k.Key, StringComparer.Ordinal))
             if (kv.Value > 0) sb.Append(kv.Key).Append('=').Append(kv.Value).Append(';');

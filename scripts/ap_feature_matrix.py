@@ -95,8 +95,10 @@ def _run_case(
     actions: list[dict[str, Any]],
     max_frames: int = 3600,
     telemetry_interval_frames: int = 30,
+    user_data_dir: Path | None = None,
     extra_args: list[str] | None = None,
     options_ini_text: str | None = None,
+    allow_trigger_victory: bool = False,
 ) -> dict[str, Any]:
     sc_path = b.write_and_build_scenario(
         work_dir=work_dir,
@@ -109,6 +111,7 @@ def _run_case(
         max_frames=max_frames,
         timeout_sec=timeout_sec,
         telemetry_interval_frames=telemetry_interval_frames,
+        allow_trigger_victory=allow_trigger_victory,
     )
     out_dir = work_dir / scenario_id / "run"
     print(f"[SUITE-V2] Running {scenario_id} ...", flush=True)
@@ -117,6 +120,7 @@ def _run_case(
         runtime_dir=runtime_dir,
         out_dir=out_dir,
         timeout_sec=timeout_sec,
+        user_data_dir=user_data_dir,
         extra_args=extra_args,
         options_ini_text=options_ini_text,
     )
@@ -137,6 +141,17 @@ def _run_case(
         "finalFrame": summary.get("finalFrame"),
         "failureReason": summary.get("failureReason", ""),
         "qolTelemetry": (summary.get("telemetry") or {}).get("qol") or {},
+        "archTelemetry": {
+            k: (summary.get("telemetry") or {}).get(k)
+            for k in (
+                "skillPoints",
+                "extraBuildersGranted",
+                "secondaryIncomeBoostPct",
+                "cooldownReductionPct",
+                "medalsRequiredForBoss",
+                "capturedBuildingCount",
+            )
+        },
         "scenarioSha256": _sha256_file(sc_path),
         "summarySha256": _sha256_file(out_dir / "summary.json"),
         "eventsSha256": _sha256_file(out_dir / "events.jsonl"),
@@ -1717,6 +1732,688 @@ def run_feature_matrix(
         qol_unit_res["passed"],
         f"test_qol_options: {qol_unit_res['testsRun']} tests passed (borderless, zoom math, audio preservation, cursor/FPS defaults, packager flags)",
         qol_unit_res,
+    )
+
+    # =========================================================================
+    # DELIVERABLE 8 — R3-R5 Dynamic Camps, Tech Buildings, Expanded Items & Persistent Filler
+    # =========================================================================
+    exp_pol = b.default_expanded_policy()
+    fill_pol = b.default_filler_policy()
+
+    # 08a: Extra Starting Dozer / Worker (270100409, cap +2, exact general-prefixed builder + save/load guard)
+    r08a_tank = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08a_extra_builder_tank",
+        description="Extra Starting Dozer (2 copies -> +2 Tank_ChinaVehicleDozer at f>=30, save/load never duplicates)",
+        map_name="GC_TankGeneral",
+        player_general="tank",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08a-tank",
+            nonce="hv2-08a-tank",
+            starter_generals=[0, 3, 6],
+            expanded_policy=exp_pol,
+            received_items=[
+                {"sequence": 1, "kind": "grant_expanded", "groupId": "extra_starting_builder", "apItemId": 270100409},
+                {"sequence": 2, "kind": "grant_expanded", "groupId": "extra_starting_builder", "apItemId": 270100409},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "tank_two_extra_dozers",
+                "extraBuildersGrantedEquals": 2,
+                "localTemplateCountEquals": {"Tank_ChinaVehicleDozer": 3},
+            },
+            {"type": "save_load", "filename": "APFixtureExtraBuilder.sav"},
+            {"type": "fast_forward", "frames": 30},
+            {
+                "type": "assert",
+                "label": "tank_no_duplicate_after_save_load",
+                "localTemplateCountEquals": {"Tank_ChinaVehicleDozer": 3},
+            },
+        ],
+        max_frames=240,
+    )
+    r08a_gla = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08a_extra_builder_gla_cap",
+        description="Extra Starting Worker (3 copies capped at +2 -> Chem_GLAInfantryWorker)",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08a-gla",
+            nonce="hv2-08a-gla",
+            starter_generals=[0, 3, 6],
+            expanded_policy=exp_pol,
+            received_items=[
+                {"sequence": i, "kind": "grant_expanded", "groupId": "extra_starting_builder", "apItemId": 270100409}
+                for i in (1, 2, 3)
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "gla_capped_at_plus_two_workers",
+                "extraBuildersGrantedEquals": 2,
+                "localTemplateCountEquals": {"Chem_GLAInfantryWorker": 3},
+            },
+        ],
+        max_frames=180,
+    )
+    record(
+        "08a_extra_starting_builder",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08a_tank["passed"] and r08a_gla["passed"],
+        "Extra Starting Dozer / Worker (+2 cap, exact Tank_ChinaVehicleDozer & Chem_GLAInfantryWorker, save/load idempotent)",
+        {"tank": r08a_tank, "gla": r08a_gla, "observedTopLevelWindows": max(r08a_tank["observedTopLevelWindows"], r08a_gla["observedTopLevelWindows"])},
+    )
+
+    # 08b: Secondary Income Boost (270100410, +30% on Oil Derrick, Black Market, Hacker, SupplyDropZoneCrate; AI excluded)
+    r08b_runs = {}
+    for label, copies, expected_pct, want_crate, want_bm, want_oil, want_hacker in (
+        ("control", 0, 0, 250, 100, 200, 25),
+        ("boost30", 3, 30, 325, 130, 260, 32),
+    ):
+        items = [
+            {"sequence": i, "kind": "grant_expanded", "groupId": "secondary_income_boost", "apItemId": 270100410}
+            for i in range(1, copies + 1)
+        ]
+        r08b_runs[label] = _run_case(
+            work_dir=work_dir,
+            runtime_dir=runtime_dir,
+            timeout_sec=timeout_sec,
+            scenario_id=f"08b_secondary_income_{label}",
+            description=f"Secondary Income Boost ({label}, +{expected_pct}%) across SupplyDropZoneCrate, Black Market, Oil Derrick, Hacker",
+            map_name="GC_TankGeneral",
+            player_general="superweapon",
+            artifacts=b.build_foundry_v3_artifacts(
+                seed_id=f"hv2-08b-{label}",
+                nonce=f"hv2-08b-{label}",
+                starter_generals=[2, 3, 6],
+                expanded_policy=exp_pol,
+                money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+                received_items=items,
+            ),
+            actions=[
+                {"type": "fast_forward", "frames": 15},
+                {"type": "assert", "label": f"sec_pct_{label}", "secondaryIncomeBoostPctEquals": expected_pct},
+                # 1) SupplyDropZoneCrate (MoneyCrateCollide: $250 -> $325)
+                {"type": "record_snapshot", "name": "pre_crate"},
+                {"type": "spawn_unit", "template": "SupplyDropZoneCrate", "owner": "neutral", "pos": {"anchor": "local_cc", "dx": 0, "dy": 0}},
+                {"type": "fast_forward", "frames": 10},
+                {"type": "assert", "label": f"crate_delta_{want_crate}", "cashRef": "pre_crate", "cashDeltaEquals": want_crate},
+                # 2) Black Market (AutoDepositUpdate: $20/60f * 5 ticks = $100 -> $130 in 310f)
+                {"type": "spawn_unit", "template": "Chem_GLABlackMarket", "owner": "local", "tag": "bm", "pos": {"anchor": "local_cc", "dx": 140, "dy": 0}},
+                {"type": "record_snapshot", "name": "pre_bm"},
+                {"type": "fast_forward", "frames": 305},
+                {"type": "assert", "label": f"bm_delta_{want_bm}", "cashRef": "pre_bm", "cashDeltaEquals": want_bm},
+                {"type": "command", "verb": "kill_tag", "owner": "local", "tag": "bm"},
+                # 3) Oil Derrick (AutoDepositUpdate: $200/360f = $200 -> $260 in 370f)
+                {"type": "spawn_unit", "template": "TechOilDerrick", "owner": "local", "tag": "oil", "pos": {"anchor": "local_cc", "dx": -140, "dy": 0}},
+                {"type": "record_snapshot", "name": "pre_oil"},
+                {"type": "fast_forward", "frames": 370},
+                {"type": "assert", "label": f"oil_delta_{want_oil}", "cashRef": "pre_oil", "cashDeltaEquals": want_oil},
+                {"type": "command", "verb": "kill_tag", "owner": "local", "tag": "oil"},
+                # 4) Hacker (HackInternetAIUpdate: 5 cash ticks * $5 = $25 -> $32 with +30% & carry in 470f)
+                {"type": "spawn_unit", "template": "Tank_ChinaInfantryHacker", "owner": "local", "tag": "hk", "pos": {"anchor": "local_cc", "dx": 0, "dy": 140}},
+                {"type": "command", "verb": "hack_internet", "owner": "local", "tag": "hk"},
+                {"type": "record_snapshot", "name": "pre_hk"},
+                {"type": "fast_forward", "frames": 470},
+                {"type": "assert", "label": f"hacker_delta_{want_hacker}", "cashRef": "pre_hk", "cashDeltaEquals": want_hacker},
+                {"type": "command", "verb": "kill_tag", "owner": "local", "tag": "hk"},
+                # 5) AI/enemy negative control: enemy-owned secondary income structures never trigger local boost/bleed
+                {"type": "spawn_unit", "template": "TechOilDerrick", "owner": "enemy", "tag": "enemy_oil", "pos": {"anchor": "local_cc", "dx": -260, "dy": -120}},
+                {"type": "spawn_unit", "template": "Chem_GLABlackMarket", "owner": "enemy", "tag": "enemy_bm", "pos": {"anchor": "local_cc", "dx": -260, "dy": 120}},
+                {"type": "record_snapshot", "name": "pre_enemy_sec"},
+                {"type": "fast_forward", "frames": 370},
+                {"type": "assert", "label": "enemy_secondary_zero_local_bleed", "cashRef": "pre_enemy_sec", "cashDeltaEquals": 0},
+            ],
+            max_frames=1900,
+        )
+    arch_state_cpp = (REPO_ROOT / "GeneralsMD" / "Code" / "GameEngine" / "Source" / "GameLogic" / "ArchipelagoState.cpp").read_text(encoding="utf-8", errors="ignore")
+    local_player_gate_ok = "player != ThePlayerList->getLocalPlayer()" in arch_state_cpp and "if (!expandedRewardsReady(player))" in arch_state_cpp
+    record(
+        "08b_secondary_income_boost",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08b_runs["control"]["passed"] and r08b_runs["boost30"]["passed"] and local_player_gate_ok,
+        "Secondary Income Boost (+30%) exact deltas verified (Crate $250->$325, BM $100->$130, Oil $200->$260, Hacker $25->$32) + AI/enemy negative control (0% boost/bleed)",
+        {"runs": r08b_runs, "localPlayerGateVerified": local_player_gate_ok, "observedTopLevelWindows": max(r08b_runs["control"]["observedTopLevelWindows"], r08b_runs["boost30"]["observedTopLevelWindows"])},
+    )
+
+    # 08c: Superweapon & General Power Cooldown Reduction (270100411, 4 copies -> -20%: 7200f -> 5760f)
+    r08c_ctrl = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08c_cooldown_reduction_control",
+        description="Cooldown Reduction control (0% -> SuperweaponParticleUplinkCannon reload = 7200f)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08c-ctrl",
+            nonce="hv2-08c-ctrl",
+            starter_generals=[2, 3, 6],
+            expanded_policy=exp_pol,
+            received_items=[],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {
+                "type": "assert",
+                "label": "cooldown_0pct_7200f",
+                "cooldownReductionPctEquals": 0,
+                "specialPowerReloadFramesEquals": {"specialPower": "SuperweaponParticleUplinkCannon", "expectedFrames": 7200},
+            },
+            {"type": "command", "verb": "start_power_recharge", "specialPower": "SpecialPowerSpySatellite"},
+            {"type": "fast_forward", "frames": 30},
+            {
+                "type": "assert",
+                "label": "spy_sat_recharging_0pct",
+                "specialPowerModuleState": {
+                    "specialPower": "SpecialPowerSpySatellite",
+                    "isReady": False,
+                    "minPercentReady": 0.0,
+                    "maxPercentReady": 0.25,
+                },
+            },
+        ],
+        max_frames=180,
+    )
+    r08c_red = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08c_cooldown_reduction_20pct",
+        description="Cooldown Reduction (4 copies -> -20% -> SuperweaponParticleUplinkCannon reload = 5760f)",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08c-red",
+            nonce="hv2-08c-red",
+            starter_generals=[2, 3, 6],
+            expanded_policy=exp_pol,
+            received_items=[
+                {"sequence": i, "kind": "grant_expanded", "groupId": "cooldown_reduction", "apItemId": 270100411}
+                for i in (1, 2, 3, 4)
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {
+                "type": "assert",
+                "label": "cooldown_20pct_5760f",
+                "cooldownReductionPctEquals": 20,
+                "specialPowerReloadFramesEquals": {"specialPower": "SuperweaponParticleUplinkCannon", "expectedFrames": 5760},
+            },
+            {"type": "command", "verb": "start_power_recharge", "specialPower": "SpecialPowerSpySatellite"},
+            {"type": "fast_forward", "frames": 30},
+            {
+                "type": "assert",
+                "label": "spy_sat_recharging_20pct",
+                "specialPowerModuleState": {
+                    "specialPower": "SpecialPowerSpySatellite",
+                    "isReady": False,
+                    "minPercentReady": 0.0,
+                    "maxPercentReady": 0.25,
+                },
+            },
+        ],
+        max_frames=180,
+    )
+    r08c_mid = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08c_cooldown_reduction_mid_recharge",
+        description="Cooldown Reduction applied mid-recharge preserves SpecialPowerModule::getPercentReady() >= 0.0f",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08c-mid",
+            nonce="hv2-08c-mid",
+            starter_generals=[2, 3, 6],
+            expanded_policy=exp_pol,
+            received_items=[],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {"type": "command", "verb": "start_power_recharge", "specialPower": "SpecialPowerSpySatellite"},
+            {"type": "fast_forward", "frames": 60},
+            {
+                "type": "bridge_inject",
+                "pollImmediately": True,
+                "addReceivedItems": [
+                    {"sequence": i, "kind": "grant_expanded", "groupId": "cooldown_reduction", "apItemId": 270100411}
+                    for i in (1, 2, 3, 4)
+                ],
+            },
+            {"type": "fast_forward", "untilBridgeSequenceAtLeast": 4, "maxFrames": 240},
+            {"type": "fast_forward", "frames": 5},
+            {
+                "type": "assert",
+                "label": "mid_recharge_percent_ready_non_negative",
+                "cooldownReductionPctEquals": 20,
+                "specialPowerReloadFramesEquals": {"specialPower": "SuperweaponParticleUplinkCannon", "expectedFrames": 5760},
+                "specialPowerModuleState": {
+                    "specialPower": "SpecialPowerSpySatellite",
+                    "minPercentReady": 0.0,
+                    "maxPercentReady": 1.0,
+                },
+            },
+        ],
+        max_frames=420,
+    )
+    mid_rr = json.loads((Path(r08c_mid["outputDir"]) / "runner-receipt.json").read_text(encoding="utf-8"))
+    mid_timers = (mid_rr.get("summary") or {}).get("telemetry", {}).get("specialPowerTimers") or []
+    spy_timers = [t for t in mid_timers if t.get("power") == "SpecialPowerSpySatellite"]
+    timers_ok = bool(spy_timers) and all(0.0 <= float(t.get("percentReady", -1.0)) <= 1.0 and int(t.get("readyFrame", 0)) > 0 for t in spy_timers)
+    record(
+        "08c_cooldown_reduction",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08c_ctrl["passed"] and r08c_red["passed"] and r08c_mid["passed"] and timers_ok,
+        "Cooldown Reduction (-20% cap): reload 7200f -> 5760f + start_power_recharge/specialPowerModuleState/specialPowerTimers + mid-recharge percentReady >= 0.0f verified",
+        {
+            "control": r08c_ctrl,
+            "reduced20": r08c_red,
+            "midRecharge": r08c_mid,
+            "specialPowerTimersSample": spy_timers,
+            "observedTopLevelWindows": max(
+                r08c_ctrl["observedTopLevelWindows"],
+                r08c_red["observedTopLevelWindows"],
+                r08c_mid["observedTopLevelWindows"],
+            ),
+        },
+    )
+
+    # 08d: Persistent Repeatable Filler (Supply Drop Cash Crate +$125 & General Experience Crate +200 XP)
+    # Run Mission 1 (initial 1+1 + mid-match bridge_inject 1+1) -> Mission 2 restart on SAME user_data_dir!
+    filler_udir = work_dir / "08d_persistent_filler_udir"
+    if filler_udir.exists():
+        import shutil as _shutil
+        _shutil.rmtree(filler_udir)
+    (filler_udir / "Save").mkdir(parents=True, exist_ok=True)
+    (filler_udir / "Archipelago").mkdir(parents=True, exist_ok=True)
+
+    filler_m1_items = [
+        {"sequence": 1, "kind": "grant_filler", "groupId": "cash_crate", "apItemId": 270100412},
+        {"sequence": 2, "kind": "grant_filler", "groupId": "xp_crate", "apItemId": 270100413},
+    ]
+    filler_m2_items = [
+        *filler_m1_items,
+        {"sequence": 3, "kind": "grant_filler", "groupId": "cash_crate", "apItemId": 270100412},
+        {"sequence": 4, "kind": "grant_filler", "groupId": "xp_crate", "apItemId": 270100413},
+    ]
+    r08d_m1 = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08d_persistent_filler_m1",
+        description="Persistent Filler M1: starting +$125/+200XP, then mid-match bridge_inject +$125/+200XP",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        user_data_dir=filler_udir,
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08d-filler",
+            nonce="hv2-08d-m1",
+            starter_generals=[2, 3, 6],
+            filler_policy=fill_pol,
+            money_policy=b.default_money_policy(initial_cash=4000, rewards_enabled=False),
+            received_items=filler_m1_items,
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {"type": "assert", "label": "filler_m1_start", "cashEquals": 4125, "skillPointsEquals": 201},
+            {
+                "type": "bridge_inject",
+                "pollImmediately": False,
+                "addReceivedItems": filler_m2_items[2:],
+            },
+            {"type": "fast_forward", "untilBridgeSequenceAtLeast": 4, "maxFrames": 240},
+            {"type": "fast_forward", "frames": 5},
+            {"type": "assert", "label": "filler_m1_midmatch", "cashEquals": 4250, "skillPointsEquals": 402},
+        ],
+        max_frames=360,
+    )
+    r08d_m2 = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08d_persistent_filler_m2_restart",
+        description="Persistent Filler M2 restart: preserves 2x Cash Crate ($4250) + 2x XP Crate (402 XP via ZH REAL_TO_INT_CEIL) across fresh mission start",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        user_data_dir=filler_udir,
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08d-filler",
+            nonce="hv2-08d-m2",
+            starter_generals=[2, 3, 6],
+            filler_policy=fill_pol,
+            money_policy=b.default_money_policy(initial_cash=4000, rewards_enabled=False),
+            received_items=filler_m2_items,
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {"type": "assert", "label": "filler_m2_restarted_persisted", "cashEquals": 4250, "skillPointsEquals": 402},
+        ],
+        max_frames=180,
+    )
+    record(
+        "08d_persistent_filler_crates",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08d_m1["passed"] and r08d_m2["passed"],
+        "Cash Crate (+$125) & XP Crate (+200 XP) verified at start, mid-match immediate once, and persisted across fresh mission restart",
+        {"m1": r08d_m1, "m2": r08d_m2, "observedTopLevelWindows": max(r08d_m1["observedTopLevelWindows"], r08d_m2["observedTopLevelWindows"])},
+    )
+
+    # 08e: per_camp clear check + mid-mission save/load persistence
+    _, prof_obj = fixture._load_compiled_foundry_combat_profile()
+    easy_sc = prof_obj["scaling"]["gameDifficulty"]["medium"]["easy"]
+    w_imp = b._import_worlds()
+    custom_per_camp_tank = [
+        {
+            "clusterKey": "c00",
+            "label": "tank_c00_per_camp",
+            "tier": "easy",
+            "clusterClass": "anti_rifle_infantry",
+            "primaryRequirement": "anti_rifle_infantry",
+            "requiredWeaknesses": ["anti_rifle_infantry"],
+            "yellowRequirement": None,
+            "requiredMissionGate": "none",
+            "center": {"x": 2000.0, "y": 1500.0, "radius": 120.0},
+            "defendRadius": 300.0,
+            "maxChaseRadius": 450.0,
+            "tierScaling": dict(easy_sc),
+            "units": [
+                {
+                    "unitKey": f"u{ui:02d}",
+                    "rootId": f"c00.u{ui:02d}",
+                    "runtimeKey": w_imp["cluster_runtime_key"]("tank", 0, ui),
+                    "apLocationId": w_imp["cluster_unit_location_id"]("tank", 0, ui),
+                    "defenderTemplate": "ChinaInfantryRedguard",
+                    "displayName": "ChinaInfantryRedguard",
+                    "upgrades": [],
+                    "weaponSetFlags": [],
+                }
+                for ui in (1, 2)
+            ],
+        }
+    ]
+    r08e = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08e_per_camp_save_load",
+        description="per_camp clear check: partial kill + save/load + remaining kill emits cluster.tank.c00.clear",
+        map_name="GC_TankGeneral",
+        player_general="air_force",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08e-percamp",
+            nonce="hv2-08e",
+            starter_generals=[0, 3, 6],
+            camp_check_granularity="per_camp",
+            custom_clusters_by_map={"tank": custom_per_camp_tank},
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {"type": "spawn_unit", "template": "ChinaTankOverlord", "owner": "local", "count": 4, "veterancy": 3, "pos": {"anchorCheckId": "cluster.tank.c00.u01", "dx": -120, "dy": 0}},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": "cluster.tank.c00.u01"},
+            {"type": "fast_forward", "frames": 240},
+            {"type": "assert", "label": "partial_kill_not_clear", "checkNotComplete": "cluster.tank.c00.clear"},
+            {"type": "save_load", "filename": "APFixturePerCamp.sav"},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": "cluster.tank.c00.u02", "allowMissingTarget": True},
+            {"type": "fast_forward", "untilCheckComplete": "cluster.tank.c00.clear", "maxFrames": 600},
+            {"type": "assert", "label": "full_clear_recorded", "checkComplete": "cluster.tank.c00.clear", "outboundHasCheck": "cluster.tank.c00.clear"},
+        ],
+        max_frames=1200,
+    )
+    r08e_collateral = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08e_per_camp_engaged_collateral",
+        description="per_camp active-engagement regression: killing u01 then unattributed kill_tag on u02 still completes cluster.tank.c00.clear",
+        map_name="GC_TankGeneral",
+        player_general="air_force",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08e-collat",
+            nonce="hv2-08e-col",
+            starter_generals=[0, 3, 6],
+            camp_check_granularity="per_camp",
+            custom_clusters_by_map={"tank": custom_per_camp_tank},
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {"type": "spawn_unit", "template": "ChinaTankOverlord", "owner": "local", "count": 4, "veterancy": 3, "pos": {"anchorCheckId": "cluster.tank.c00.u01", "dx": -120, "dy": 0}},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": "cluster.tank.c00.u01"},
+            {"type": "fast_forward", "frames": 240},
+            {"type": "assert", "label": "partial_kill_not_clear", "checkNotComplete": "cluster.tank.c00.clear"},
+            {"type": "command", "verb": "kill_tag", "owner": "enemy", "actorCheckId": "cluster.tank.c00.u02", "allowMissingTarget": True},
+            {"type": "fast_forward", "untilCheckComplete": "cluster.tank.c00.clear", "maxFrames": 180},
+            {"type": "assert", "label": "engaged_collateral_clears_camp", "checkComplete": "cluster.tank.c00.clear", "outboundHasCheck": "cluster.tank.c00.clear"},
+        ],
+        max_frames=600,
+    )
+    r08e_unengaged = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08e_per_camp_unengaged_negative",
+        description="per_camp negative control: unengaged unattributed kill_tag on u02 is not credited before local engagement",
+        map_name="GC_TankGeneral",
+        player_general="air_force",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08e-uneng",
+            nonce="hv2-08e-un",
+            starter_generals=[0, 3, 6],
+            camp_check_granularity="per_camp",
+            custom_clusters_by_map={"tank": custom_per_camp_tank},
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {"type": "command", "verb": "kill_tag", "owner": "enemy", "actorCheckId": "cluster.tank.c00.u02"},
+            {"type": "fast_forward", "frames": 15},
+            {"type": "spawn_unit", "template": "ChinaTankOverlord", "owner": "local", "count": 4, "veterancy": 3, "pos": {"anchorCheckId": "cluster.tank.c00.u01", "dx": -120, "dy": 0}},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": "cluster.tank.c00.u01"},
+            {"type": "fast_forward", "frames": 240},
+            {"type": "assert", "label": "unengaged_kill_not_credited", "checkNotComplete": "cluster.tank.c00.clear"},
+        ],
+        max_frames=600,
+    )
+    r08e_runs = [r08e, r08e_collateral, r08e_unengaged]
+    record(
+        "08e_per_camp_and_save_load",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        all(r["passed"] for r in r08e_runs),
+        "per_camp clear check deferred on partial kill, preserved across mid-mission save/load, completed on engaged collateral death, and denied on unengaged negative control",
+        {"runs": r08e_runs, "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in r08e_runs)},
+    )
+
+    # 08f: pair_specific_camps + medals_required_for_boss (4 medals -> Boss victory!)
+    r08f = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08f_pair_specific_camps_and_boss4",
+        description="pair_specific_camps emits cluster.tank.gair_force.c00.clear & medalsRequiredForBoss=4",
+        map_name="GC_TankGeneral",
+        player_general="air_force",
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08f-pair",
+            nonce="hv2-08f",
+            starter_generals=[0, 3, 6],
+            medals_required_for_boss=4,
+            camp_check_granularity="per_camp",
+            pair_specific_camps=True,
+            custom_clusters_by_map={"tank": custom_per_camp_tank},
+            received_medals=["air_force", "laser", "superweapon", "tank"],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {"type": "spawn_unit", "template": "ChinaTankOverlord", "owner": "local", "count": 4, "veterancy": 3, "pos": {"anchorCheckId": "cluster.tank.gair_force.c00.u01", "dx": -120, "dy": 0}},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": "cluster.tank.gair_force.c00.u01"},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": "cluster.tank.gair_force.c00.u02", "allowMissingTarget": True},
+            {"type": "fast_forward", "untilCheckComplete": "cluster.tank.gair_force.c00.clear", "maxFrames": 600},
+            {
+                "type": "assert",
+                "label": "pair_camp_clear_isolated",
+                "checkComplete": "cluster.tank.gair_force.c00.clear",
+                "checkNotComplete": ["cluster.tank.c00.clear", "cluster.tank.gtoxin.c00.clear"],
+                "outboundHasCheck": "cluster.tank.gair_force.c00.clear",
+            },
+        ],
+        max_frames=900,
+    )
+    r08f_denied = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08f_boss_denied_3_medals",
+        description="Boss negative control: denied admission when medalsRequiredForBoss=4 and only 3 medals owned",
+        map_name="GC_ChinaBoss",
+        player_general="air_force",
+        allow_trigger_victory=True,
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08f-boss-denied",
+            nonce="hv2-08f-boss3",
+            starter_generals=[0, 3, 6],
+            medals_required_for_boss=4,
+            received_medals=["air_force", "laser", "superweapon"],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "trigger_victory", "quick": True},
+            {"type": "fast_forward", "untilVictory": True, "maxFrames": 180},
+            {"type": "assert", "label": "boss_3_medals_unexpected", "isVictorious": True},
+        ],
+        max_frames=300,
+    )
+    r08f_admitted = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08f_boss_admitted_4_medals",
+        description="Boss admission granted at 4/4 medals when medalsRequiredForBoss=4",
+        map_name="GC_ChinaBoss",
+        player_general="air_force",
+        allow_trigger_victory=True,
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08f-boss-admitted",
+            nonce="hv2-08f-boss4",
+            starter_generals=[0, 3, 6],
+            medals_required_for_boss=4,
+            received_medals=["air_force", "laser", "superweapon", "tank"],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 15},
+            {"type": "assert", "label": "boss_not_complete_before_victory", "checkNotComplete": "mission.boss.victory"},
+            {"type": "trigger_victory", "quick": True},
+            {"type": "fast_forward", "untilVictory": True, "maxFrames": 180},
+            {
+                "type": "assert",
+                "label": "boss_4_medals_victory",
+                "isVictorious": True,
+                "checkComplete": "mission.boss.victory",
+                "outboundHasCheck": "mission.boss.victory",
+            },
+        ],
+        max_frames=300,
+    )
+    medals_qol_ok = (
+        int((r08f.get("archTelemetry") or {}).get("medalsRequiredForBoss") or -1) == 4
+        and int((r08f_admitted.get("archTelemetry") or {}).get("medalsRequiredForBoss") or -1) == 4
+    )
+    boss_gate_ok = (not r08f_denied["passed"]) and r08f_admitted["passed"]
+    record(
+        "08f_pair_specific_camps_and_boss_medals",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08f["passed"] and medals_qol_ok and boss_gate_ok,
+        "pair_specific_camps emitted cluster.tank.gair_force.c00.clear (isolated) + Boss denied at 3/4 medals & admitted at 4/4 medals (medalsRequiredForBoss=4)",
+        {
+            "pairCamps": r08f,
+            "bossDenied3Medals": r08f_denied,
+            "bossAdmitted4Medals": r08f_admitted,
+            "observedTopLevelWindows": max(
+                r08f["observedTopLevelWindows"],
+                r08f_denied["observedTopLevelWindows"],
+                r08f_admitted["observedTopLevelWindows"],
+            ),
+        },
+    )
+
+    # 08g: tech_building_capture_checks + per_general_victories
+    tb_map = b.load_candidate_tech_buildings_by_map()
+    tank_tb0 = tb_map["tank"][1]
+    r08g = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08g_tech_building_and_per_general_victory",
+        description="Tech Building capture (Object::onCapture) + per_general_victories additive victory emission",
+        map_name="GC_TankGeneral",
+        player_general="air_force",
+        allow_trigger_victory=True,
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08g-tech",
+            nonce="hv2-08g",
+            starter_generals=[0, 3, 6],
+            upgrade_version=4,
+            tech_building_checks_enabled=True,
+            per_general_victories_enabled=True,
+            captured_buildings_by_map=tb_map,
+            received_items=[
+                {"sequence": 1, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_InfantryCaptureBuilding.level1", "apItemId": 270100321},
+            ],
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {
+                "type": "spawn_unit",
+                "template": "AirF_AmericaInfantryRanger",
+                "owner": "local",
+                "tag": "cap_ranger",
+                "pos": {"x": float(tank_tb0["position"]["x"]) - 40.0, "y": float(tank_tb0["position"]["y"])},
+            },
+            {"type": "fast_forward", "frames": 600},
+            {
+                "type": "command",
+                "verb": "capture",
+                "owner": "local",
+                "tag": "cap_ranger",
+                "targetNearestTechBuilding": True,
+                "near": {"x": float(tank_tb0["position"]["x"]), "y": float(tank_tb0["position"]["y"])},
+            },
+            {"type": "fast_forward", "untilCheckComplete": tank_tb0["runtimeKey"], "maxFrames": 900},
+            {
+                "type": "assert",
+                "label": "tech_building_captured",
+                "capturedBuildingCountEquals": 1,
+                "capturedBuildingComplete": tank_tb0["runtimeKey"],
+                "outboundHasCheck": tank_tb0["runtimeKey"],
+            },
+            {"type": "trigger_victory", "quick": True},
+            {"type": "fast_forward", "untilVictory": True, "maxFrames": 180},
+            {
+                "type": "assert",
+                "label": "shared_and_per_general_victories_emitted",
+                "isVictorious": True,
+                "checkComplete": ["mission.tank.victory", "mission.tank.gair_force.victory"],
+                "outboundHasCheck": ["mission.tank.victory", "mission.tank.gair_force.victory"],
+            },
+        ],
+        max_frames=2200,
+    )
+    record(
+        "08g_tech_building_and_per_general_victories",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08g["passed"],
+        f"Captured {tank_tb0['runtimeKey']} via Object::onCapture + emitted mission.tank.victory & mission.tank.gair_force.victory",
+        r08g,
     )
 
     all_passed = all(f["passed"] for f in features) and max_windows == 0

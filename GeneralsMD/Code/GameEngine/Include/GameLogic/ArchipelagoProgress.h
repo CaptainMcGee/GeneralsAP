@@ -11,6 +11,8 @@
 #include "GameLogic/APSequentialTraps.h"
 #include "GameLogic/APReinforcements.h"
 #include "GameLogic/APMissionEntry.h"
+#include "GameLogic/APExpandedRewards.h"
+#include "GameLogic/APFillerPolicy.h"
 #include <algorithm>
 #include <climits>
 #include <fstream>
@@ -152,12 +154,14 @@ template<class String> inline bool readVictoryMedals(const JsonValue& doc, std::
     return true;
 }
 
-template<class String> inline bool hasAllVictoryMedals(const std::set<String>& medals)
+template<class String> inline bool hasAllVictoryMedals(const std::set<String>& medals, int required = 7)
 {
     const char* keys[] = { "air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin" };
+    const int target = required <= 0 ? 7 : (required > 7 ? 7 : required);
+    int owned = 0;
     for (size_t i = 0; i < 7; ++i)
-        if (medals.find(String(keys[i])) == medals.end()) return false;
-    return true;
+        if (medals.find(String(keys[i])) != medals.end()) ++owned;
+    return owned >= target;
 }
 
 inline bool validateProgress(const JsonValue& doc, bool saved, std::string& error)
@@ -190,6 +194,12 @@ inline bool validateProgress(const JsonValue& doc, bool saved, std::string& erro
     APSequentialTraps::Policy traps;APSequentialTraps::State trapState;
     if(!APSequentialTraps::read(doc,traps,error))return false;
     if(!saved&&doc.get("trapState")){error="Inbound cannot assert saved trap timing";return false;}
+    APExpandedRewards::Policy expandedRewards;std::set<int> expandedIds[3];
+    if(!APExpandedRewards::read(doc,expandedRewards,error)||(saved&&!APExpandedRewards::saved(doc,expandedRewards,expandedIds,error)))return false;
+    if(!saved&&doc.get("receivedExpandedRewards")){error="Inbound cannot assert saved expanded reward ownership";return false;}
+    APFillerPolicy::Policy fillerPolicy;std::set<int> fillerCashIds,fillerXpIds;
+    if(!APFillerPolicy::read(doc,fillerPolicy,error)||(saved&&!APFillerPolicy::saved(doc,fillerPolicy,fillerCashIds,fillerXpIds,error)))return false;
+    if(!saved&&doc.get("receivedFillerRewards")){error="Inbound cannot assert saved filler ownership";return false;}
     std::set<std::string> medals;
     if (!readVictoryMedals(doc, medals, error)) return false;
     std::set<std::string> promotions;
@@ -256,13 +266,15 @@ inline bool validateProgress(const JsonValue& doc, bool saved, std::string& erro
     if(entryPolicy.enabled()) {
         std::set<int> starting,unlocked,optionStarters;
         intSet(doc,"startingGenerals",starting);intSet(doc,"unlockedGenerals",unlocked);intSet(*options,"starterGenerals",optionStarters);
-        if(starting!=std::set<int>{entryPolicy.startingGeneral}||optionStarters!=starting||!unlocked.count(entryPolicy.startingGeneral)
+        if(starting!=entryPolicy.startingGenerals||optionStarters!=starting
+            ||!std::includes(unlocked.begin(),unlocked.end(),entryPolicy.startingGenerals.begin(),entryPolicy.startingGenerals.end())
             ||!std::includes(entryPolicy.enabledGenerals.begin(),entryPolicy.enabledGenerals.end(),unlocked.begin(),unlocked.end())
             ||stringField(doc,"seedId").empty()) {error="Mission entry ownership/starter mismatch";return false;}
     }
     if (saved)
     {
-        if (!isInt(doc.get("version")) || intField(doc, "version") != (supply.enabled()?13:entryPolicy.enabled()?12:reinforcementPolicy.enabled()?11:traps.enabled()?10:support.enabled()?9:work.enabled()?8:unitPolicy.enabled()?7:money.enabled() ? 6 : 5))
+        const int expectedVersion = (expandedRewards.enabled()||fillerPolicy.enabled())?14:(supply.enabled()?13:entryPolicy.enabled()?12:reinforcementPolicy.enabled()?11:traps.enabled()?10:support.enabled()?9:work.enabled()?8:unitPolicy.enabled()?7:money.enabled() ? 6 : 5);
+        if (!isInt(doc.get("version")) || intField(doc, "version") != expectedVersion)
         { error = "legacy/unknown save version: preserve file, explicit migration required"; return false; }
         if (!isInt(doc.get("lastAppliedReceivedItemSequence"), -1)
             || !isInt(doc.get("localFallbackUnlockSeed"), 0, UINT_MAX)
@@ -315,6 +327,20 @@ inline bool validateProgress(const JsonValue& doc, bool saved, std::string& erro
         for(const auto& t:trapState)collision|=t.sequence==n;
         if(collision||n>intField(doc,"lastAppliedReceivedItemSequence")){error="Supply receipt conflicts with history/cursor";return false;}
     }
+    if((expandedRewards.enabled()||fillerPolicy.enabled())&&stringField(doc,"seedId").empty()){error="Expanded/filler policies require bound identity";return false;}
+    if(saved){
+        auto checkSeq=[&](int n){
+            bool collision=moneyIds.count(n)||production.count(n)||repairs.count(n)||reinforcementState.count(n)||supplyYield.count(n)||supplyReserve.count(n);
+            for(int i=0;i<4;++i)collision|=supportIds[i].count(n)!=0;
+            for(const auto& t:trapState)collision|=t.sequence==n;
+            return !collision&&n<=intField(doc,"lastAppliedReceivedItemSequence");
+        };
+        for(int i=0;i<3;++i)for(int n:expandedIds[i]){
+            if(!checkSeq(n)||fillerCashIds.count(n)||fillerXpIds.count(n)){error="Expanded receipt conflicts with history/cursor";return false;}
+        }
+        for(int n:fillerCashIds)if(!checkSeq(n)){error="Filler cash receipt conflicts with history/cursor";return false;}
+        for(int n:fillerXpIds)if(!checkSeq(n)){error="Filler xp receipt conflicts with history/cursor";return false;}
+    }
     return true;
 }
 
@@ -332,7 +358,10 @@ inline bool parseInbound(const std::string& text, JsonValue& out, std::vector<Re
     APMissionEntry::Policy entryPolicy;
     if(!APMissionEntry::read(staged,entryPolicy,error))return false;
     std::set<int> entryGenerals;std::set<std::string> entryKeys;
-    if(entryPolicy.enabled()){entryGenerals.insert(entryPolicy.startingGeneral);entryKeys.insert(APMissionEntry::entryKey(entryPolicy,entryPolicy.startingGeneral,entryPolicy.startingOpponent));}
+    if(entryPolicy.enabled()){
+        entryGenerals=entryPolicy.startingGenerals;
+        for(const auto& pr:entryPolicy.startingPairs)entryKeys.insert(APMissionEntry::entryKey(entryPolicy,pr.general,pr.opponent));
+    }
     std::set<int> indices;
     const std::string promotionMode = isString(staged.get("promotionMode")) ? stringField(staged, "promotionMode") : "earned";
     const std::string upgradeMode = isString(staged.get("upgradeMode")) ? stringField(staged, "upgradeMode") : "legacy";
@@ -364,6 +393,14 @@ inline bool parseInbound(const std::string& text, JsonValue& out, std::vector<Re
         if(r.kind=="grant_supply"){
             APSupplyEconomy::Policy p;if(!APSupplyEconomy::read(staged,p,error)||!APSupplyEconomy::receipt(item,p)){
                 error="Invalid supply receipt";return false;}
+        }
+        if(r.kind=="grant_expanded"){
+            APExpandedRewards::Policy p;if(!APExpandedRewards::read(staged,p,error)||!APExpandedRewards::receipt(item,p)){
+                error="Invalid expanded reward receipt";return false;}
+        }
+        if(r.kind=="grant_filler"){
+            APFillerPolicy::Policy p;if(!APFillerPolicy::read(staged,p,error)||!APFillerPolicy::receipt(item,p)){
+                error="Invalid filler reward receipt";return false;}
         }
         if(r.kind=="grant_work"){
             APWorkRewards::Policy work;
@@ -440,7 +477,7 @@ inline bool parseInbound(const std::string& text, JsonValue& out, std::vector<Re
     return true;
 }
 
-template<class Apply, class Promote, class Upgrade, class Money, class Unit, class Work, class Support, class Trap, class Reinforcement, class Entry, class Supply> inline bool applyReceipts(const std::vector<Receipt>& receipts, int& watermark, Apply apply, Promote promote, Upgrade upgrade, Money money, Unit unit, Work work, Support support, Trap trap, Reinforcement reinforcement, Entry entry, Supply supply, std::string& error)
+template<class Apply, class Promote, class Upgrade, class Money, class Unit, class Work, class Support, class Trap, class Reinforcement, class Entry, class Supply, class Expanded, class Filler> inline bool applyReceipts(const std::vector<Receipt>& receipts, int& watermark, Apply apply, Promote promote, Upgrade upgrade, Money money, Unit unit, Work work, Support support, Trap trap, Reinforcement reinforcement, Entry entry, Supply supply, Expanded expanded, Filler filler, std::string& error)
 {
     for (size_t i = 0; i < receipts.size(); ++i)
     {
@@ -451,6 +488,8 @@ template<class Apply, class Promote, class Upgrade, class Money, class Unit, cla
             : r.kind == "grant_money" ? money(r)
             : r.kind == "unlock_unit" ? (APIndividualCatalog::find(r.groupId) || APSharedCatalog::find(r.groupId) || APRosterCatalog::category(r.groupId)) && unit(r.groupId)
             : r.kind == "grant_supply" ? supply(r)
+            : r.kind == "grant_expanded" ? expanded(r)
+            : r.kind == "grant_filler" ? filler(r)
             : r.kind == "grant_work" ? work(r)
             : r.kind == "grant_support" ? support(r)
             : r.kind == "queue_trap" ? trap(r)
@@ -462,6 +501,9 @@ template<class Apply, class Promote, class Upgrade, class Money, class Unit, cla
     }
     return true;
 }
+
+template<class Apply, class Promote, class Upgrade, class Money, class Unit, class Work, class Support, class Trap, class Reinforcement, class Entry, class Supply> inline bool applyReceipts(const std::vector<Receipt>& receipts, int& watermark, Apply apply, Promote promote, Upgrade upgrade, Money money, Unit unit, Work work, Support support, Trap trap, Reinforcement reinforcement, Entry entry, Supply supply, std::string& error)
+{return applyReceipts(receipts,watermark,apply,promote,upgrade,money,unit,work,support,trap,reinforcement,entry,supply,[](const Receipt&){return false;},[](const Receipt&){return false;},error);}
 
 template<class Apply, class Promote, class Upgrade, class Money, class Unit, class Work, class Support, class Trap, class Reinforcement, class Entry> inline bool applyReceipts(const std::vector<Receipt>& receipts,int& watermark,Apply apply,Promote promote,Upgrade upgrade,Money money,Unit unit,Work work,Support support,Trap trap,Reinforcement reinforcement,Entry entry,std::string& error)
 {return applyReceipts(receipts,watermark,apply,promote,upgrade,money,unit,work,support,trap,reinforcement,entry,[](const Receipt&){return false;},error);}
@@ -628,6 +670,17 @@ inline bool commitSave(const std::string& path, const std::string& bytes, std::s
         if(oldTraps.enabled()&&(!APSequentialTraps::saved(previous,oldTraps,stringField(previous,"seedId"),stringField(previous,"slotName"),beforeTraps,error)
             ||!APSequentialTraps::saved(incoming,newTraps,stringField(incoming,"seedId"),stringField(incoming,"slotName"),afterTraps,error)
             ||!APSequentialTraps::follows(beforeTraps,afterTraps))){error="Trap history/timing rollback refused";return false;}
+        APExpandedRewards::Policy oldExpanded,newExpanded;std::set<int> oldExpIds[3],newExpIds[3];
+        if(!APExpandedRewards::read(previous,oldExpanded,error)||!APExpandedRewards::read(incoming,newExpanded,error)
+            ||!APExpandedRewards::saved(previous,oldExpanded,oldExpIds,error)||!APExpandedRewards::saved(incoming,newExpanded,newExpIds,error))return false;
+        if(!stringField(previous,"seedId").empty()&&oldExpanded.id!=newExpanded.id){error="Expanded reward policy replacement refused";return false;}
+        for(int i=0;i<3;++i)if(!std::includes(newExpIds[i].begin(),newExpIds[i].end(),oldExpIds[i].begin(),oldExpIds[i].end())){error="Expanded reward history rollback refused";return false;}
+        APFillerPolicy::Policy oldFiller,newFiller;std::set<int> oldCash,oldXp,newCash,newXp;
+        if(!APFillerPolicy::read(previous,oldFiller,error)||!APFillerPolicy::read(incoming,newFiller,error)
+            ||!APFillerPolicy::saved(previous,oldFiller,oldCash,oldXp,error)||!APFillerPolicy::saved(incoming,newFiller,newCash,newXp,error))return false;
+        if(!stringField(previous,"seedId").empty()&&oldFiller.id!=newFiller.id){error="Filler policy replacement refused";return false;}
+        if(!std::includes(newCash.begin(),newCash.end(),oldCash.begin(),oldCash.end())
+            ||!std::includes(newXp.begin(),newXp.end(),oldXp.begin(),oldXp.end())){error="Filler history rollback refused";return false;}
     }
     return atomicWrite(path, bytes, error, hooks);
 }

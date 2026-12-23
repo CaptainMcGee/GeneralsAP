@@ -38,16 +38,33 @@ _register_pkg_stubs()
 
 from worlds.generalszh import ap_logic_v2 as lv2
 from worlds.generalszh import ap_logic_v2_data as lv2d
+from worlds.generalszh import expanded_rewards as er
+from worlds.generalszh import filler_rewards as flr
 from worlds.generalszh import free_upgrades as fu
 from worlds.generalszh import individual_unit_catalog as iuc
+from worlds.generalszh import permanent_rewards as prm
 from worlds.generalszh import shared_unit_catalog as suc
 from worlds.generalszh import item_groups as ig
 from worlds.generalszh import promotions as pr
 from worlds.generalszh import roster_catalog as rc
 from worlds.generalszh import roster_scope as rs
-from worlds.generalszh.constants import MAIN_MAP_KEYS, MAP_SLOTS, VICTORY_MEDAL_ITEM_NAMES
+from worlds.generalszh.constants import (
+    CAPTURED_BUILDING_BASE,
+    CAPTURED_BUILDING_STRIDE,
+    CLUSTER_UNIT_BASE,
+    GENERAL_DISPLAY_NAMES,
+    GENERAL_KEYS,
+    ITEM_NAMESPACE_BASE,
+    MAIN_MAP_KEYS,
+    MAP_SLOTS,
+    MISSION_VICTORY_BASE,
+    PAIR_CLUSTER_BASE,
+    PER_GENERAL_VICTORY_BASE,
+    SUPPLY_PILE_BASE,
+    SUPPLY_PILE_STRIDE,
+    VICTORY_MEDAL_ITEM_NAMES,
+)
 from worlds.generalszh.foundry_source import GENERAL_ROUTES, general_key
-from worlds.generalszh.production import GENERAL_KEYS
 
 
 def parse_friendly_camp_names() -> dict[str, str]:
@@ -193,8 +210,9 @@ def main() -> int:
     ]
 
     payload = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "generalKeys": list(GENERAL_KEYS),
+        "generalDisplayNames": dict(GENERAL_DISPLAY_NAMES),
         "generalRoutes": {
             gk: {
                 "faction": GENERAL_ROUTES[gk][0],
@@ -203,10 +221,52 @@ def main() -> int:
             }
             for gk in GENERAL_KEYS
         },
+        "locationBases": {
+            "missionVictory": MISSION_VICTORY_BASE,
+            "perGeneralVictory": PER_GENERAL_VICTORY_BASE,
+            "clusterUnit": CLUSTER_UNIT_BASE,
+            "capturedBuilding": CAPTURED_BUILDING_BASE,
+            "capturedBuildingStride": CAPTURED_BUILDING_STRIDE,
+            "supplyPile": SUPPLY_PILE_BASE,
+            "supplyPileStride": SUPPLY_PILE_STRIDE,
+            "itemNamespace": ITEM_NAMESPACE_BASE,
+            "pairCluster": PAIR_CLUSTER_BASE,
+        },
         "mapSlots": dict(MAP_SLOTS),
         "mainMapKeys": list(MAIN_MAP_KEYS),
         "victoryMedals": dict(VICTORY_MEDAL_ITEM_NAMES),
         "itemBindings": {k: v[0] for k, v in sorted(ig.ITEM_BINDINGS.items())},
+        "permanentRewardItems": {
+            k: {"name": name, "apItemId": ident}
+            for k, (name, ident) in prm.REWARD_ITEMS.items()
+        },
+        "expandedRewardItems": {
+            k: {
+                "name": name,
+                "apItemId": ident,
+                "step": er.EXPANDED_STEPS[k],
+                "maxCap": er.EXPANDED_MAX_CAPS[k],
+            }
+            for k, (name, ident) in er.EXPANDED_REWARD_ITEMS.items()
+        },
+        "fillerItems": {
+            k: {
+                "name": name,
+                "apItemId": ident,
+                "amount": flr.CASH_CRATE_AMOUNT if k == "cash_crate" else flr.XP_CRATE_AMOUNT,
+            }
+            for k, (name, ident) in flr.FILLER_ITEMS.items()
+        },
+        "trapItems": {
+            k: {"name": name, "apItemId": ident}
+            for k, (name, ident) in prm.TRAP_ITEMS.items()
+        },
+        "pausedRewardFamilies": list(prm.PAUSED_REWARD_FAMILIES),
+        "retiredRewardFamilies": sorted(prm.RETIRED_REWARD_FAMILIES),
+        "expandedRewardsPolicyDefaults": er.policy(),
+        "fillerPolicyDefaults": flr.policy(),
+        "techBuildingAllowlist": ["TechOilDerrick", "TechHospital", "TechRepairbay", "TechReinforcementPad"],
+        "techBuildings": list(bundle.get("techBuildings", [])),
         "cashFloors": lv2.MAP_CASH_FLOORS,
         "comfortCashDelta": lv2.COMFORT_CASH_DELTA,
         "progressionUpgradeNames": sorted(lv2.PROGRESSION_UPGRADE_NAMES),

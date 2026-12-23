@@ -7,6 +7,7 @@ import random
 import unittest
 
 from test_foundry_content import c,Route
+import test_foundry_ap_state  # noqa: F401 - ensures real/stubbed AP BaseClasses before world imports
 from roster_fixtures import bundle,reviewed_bundle,scope_policy,slot
 from _foundry_offline import roster_scope as scope
 from _foundry_offline import individual_units as units
@@ -55,6 +56,24 @@ class RosterScopeTests(unittest.TestCase):
         for n in (5,10):
             with self.assertRaises(Exception):CampsPerMission.from_any(n)
 
+    def test_r2_r4_new_yaml_options_and_bounds(self):
+        from _foundry_offline.options import (
+            CampsPerMission, PairSpecificCamps, MedalsRequiredForBoss,
+            CampCheckGranularity, TechBuildingCaptureChecks, PerGeneralVictories,
+        )
+        self.assertEqual(CampsPerMission.from_text('auto').value, 0)
+        self.assertEqual(CampsPerMission.from_any(7).value, 7)
+        self.assertEqual(PairSpecificCamps.default, 0)
+        self.assertEqual(MedalsRequiredForBoss.default, 7)
+        self.assertEqual(MedalsRequiredForBoss.from_any(4).value, 4)
+        for bad_medals in (3, 8):
+            with self.assertRaises(Exception): MedalsRequiredForBoss.from_any(bad_medals)
+        self.assertEqual(CampCheckGranularity.from_text('auto').value, 0)
+        self.assertEqual(CampCheckGranularity.from_text('per_unit').value, 1)
+        self.assertEqual(CampCheckGranularity.from_text('per_camp').value, 2)
+        self.assertEqual(TechBuildingCaptureChecks.default, 1)
+        self.assertEqual(PerGeneralVictories.default, 0)
+
     def test_mission_item_mapping_keeps_exact_general_and_unavailable_items_blocked(self):
         p=scope_policy('grouped_per_general','per_general')
         pack={'mechanics':{'templates':{},'incomeSources':{}},'plans':[
@@ -80,7 +99,7 @@ class RosterScopeTests(unittest.TestCase):
         result=inspect(b,6)
         self.assertTrue(all(v['missing']==1 for v in result['placements'].values()))
         counts={(r['units'],r['upgrades']):r['catalogItemCeiling'] for r in result['choices']}
-        self.assertEqual(counts[('grouped','shared')],256);self.assertEqual(counts[('individual_general','per_general')],446)
+        self.assertEqual(counts[('grouped','shared')],262);self.assertEqual(counts[('individual_general','per_general')],452)
         self.assertEqual(b,before);self.assertFalse(result['generatedSeed']);self.assertFalse(result['gameLaunched'])
 
     def test_options_preserve_old_defaults_and_all_nine_does_not_roll_unused_starters(self):
@@ -96,7 +115,7 @@ class RosterScopeTests(unittest.TestCase):
     def test_all_unit_research_roster_combinations_and_pool_mismatches(self):
         b=reviewed_bundle();before=deepcopy(b)
         # Exact counts for this fixture's build tree and explicit eight-copy starting-money policy.
-        expected={'grouped':(237,319),'grouped_per_general':(298,380),'individual_shared':(329,411),'individual_general':(350,432)}
+        expected={'grouped':(243,325),'grouped_per_general':(304,386),'individual_shared':(335,417),'individual_general':(356,438)}
         for mode,upgrade,roster in product(scope.UNIT_MODES,('shared','per_general'),('one_per_faction','all_nine')):
             p=scope_policy(mode,upgrade,roster);selected=tuple(range(9)) if roster=='all_nine' else (0,3,6)
             active=scope.select_camps(b,p)

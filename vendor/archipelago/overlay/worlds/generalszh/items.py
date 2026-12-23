@@ -12,6 +12,8 @@ from .promotions import PROMOTIONS, BY_ITEM, promotion_mode, referenced_promotio
 from .free_upgrades import UPGRADES, BY_ITEM as UPGRADE_BY_ITEM, selected_items as selected_upgrade_items
 from .optional_promotions import PROMOTIONS as OPTIONAL_PROMOTIONS, BY_ITEM as OPTIONAL_BY_ITEM, selected_items as optional_items
 from .permanent_rewards import REWARD_ITEMS, TRAP_ITEMS
+from .expanded_rewards import EXPANDED_REWARD_ITEMS
+from .filler_rewards import FILLER_ITEMS
 from .individual_unit_catalog import UNITS
 from .shared_unit_catalog import UNITS as SHARED_UNITS
 from .roster_catalog import CATALOG as ROSTER_CATALOG
@@ -40,7 +42,7 @@ ITEM_NAME_TO_ID: dict[str, int] = {
     "Progressive Starting Money": ITEM_ID_BASE + 6,
     "Progressive Production": ITEM_ID_BASE + 7,
     "Supply Cache": ITEM_ID_BASE + 8,
-    **{name: ident for name, ident in (*REWARD_ITEMS.values(), *TRAP_ITEMS.values())},
+    **{name: ident for name, ident in (*REWARD_ITEMS.values(), *EXPANDED_REWARD_ITEMS.values(), *TRAP_ITEMS.values(), *FILLER_ITEMS.values())},
     **{row[4]: row[1] for row in UNITS},
     **{row[2]: row[1] for row in SHARED_UNITS},
     FACTORY_ITEM: ITEM_ID_BASE + 9,
@@ -69,7 +71,8 @@ DEFAULT_ITEM_CLASSIFICATIONS: dict[str, ItemClassification] = {
     "Progressive Starting Money": ItemClassification.useful,
     "Progressive Production": ItemClassification.useful,
     "Supply Cache": ItemClassification.filler,
-    **{name: ItemClassification.useful for name,_ in REWARD_ITEMS.values()},
+    **{name: ItemClassification.useful for name,_ in (*REWARD_ITEMS.values(), *EXPANDED_REWARD_ITEMS.values())},
+    **{name: ItemClassification.filler for name,_ in FILLER_ITEMS.values()},
     **{name: ItemClassification.trap for name,_ in TRAP_ITEMS.values()},
     **{row[4]: ItemClassification.progression for row in UNITS},
     **{row[2]: ItemClassification.progression for row in SHARED_UNITS},
@@ -209,8 +212,12 @@ def item_pool_for_location_count(location_count: int, extra_items=(), promotion_
 
 def get_filler_item_name(world: GeneralsZHWorld) -> str:
     from .reward_pool import selected_policy
-    if getattr(world, 'uses_ap_logic_v2', False) or selected_policy(world) is not None:
-        raise ValueError('Permanent rewards and combat_lab_v2 have no unbounded filler; Supply Cache is retired')
+    if getattr(world, 'uses_ap_logic_v2', False):
+        choices = tuple(name for name, _ in FILLER_ITEMS.values())
+        rng = getattr(world, 'random', None)
+        return rng.choice(choices) if rng is not None else choices[0]
+    if selected_policy(world) is not None:
+        raise ValueError('Permanent rewards have no unbounded filler; Supply Cache is retired')
     return "Supply Cache"
 
 

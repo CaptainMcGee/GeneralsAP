@@ -18,7 +18,25 @@ class SupportTests(unittest.TestCase):
         self.assertIn('paidUnitCost = unitType->calcPurchaseCostToBuild',body)
         self.assertIn('production->m_paidUnitCost = paidUnitCost',body)
         self.assertIn('calcPurchaseCostToBuild',(root/'Common/System/BuildAssistant.cpp').read_text())
-        self.assertIn('calcPurchaseCostToBuild',(root/'GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp').read_text())
+        popup_path = root / 'GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp'
+        if not popup_path.is_file():
+            popup_path = REPO / 'Core/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp'
+        self.assertIn('calcPurchaseCostToBuild', popup_path.read_text())
+
+    def test_additive_expanded_and_filler_policies_preserve_unit_support(self):
+        from _foundry_offline import expanded_rewards as er, filler_rewards as fr
+        p = RewardPolicy()
+        up = s.policy(p)
+        self.assertEqual(set(up), {'schemaVersion', 'id', 'infantry_discount', 'vehicle_discount', 'aircraft_discount', 'capture'})
+        ep = er.policy()
+        er.validate_policy(ep)
+        self.assertEqual(ep['extra_starting_builder']['apItemId'], 270100409)
+        self.assertEqual(ep['secondary_income_boost']['apItemId'], 270100410)
+        self.assertEqual(ep['cooldown_reduction']['apItemId'], 270100411)
+        fp = fr.policy()
+        fr.validate_policy(fp)
+        self.assertEqual(fp['cashCrateAmount'], 125)
+        self.assertEqual(fp['xpCrateAmount'], 200)
     def test_policy_bounds_and_unique_receipt_values(self):
         p=RewardPolicy();policy=s.policy(p)
         self.assertEqual(policy['capture'],{'enabled':True,'step':5,'cap':20})

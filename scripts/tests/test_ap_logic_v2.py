@@ -156,7 +156,7 @@ class ApLogicV2Tests(unittest.TestCase):
         w_eco._reward_configuration_locked = True
         w_eco._locked_reward_policy = self.RewardPolicy(
             initial_cash=5000, starting_money_cap=10000,
-            production_enabled=False, vehicle_discount_enabled=False,
+            production_enabled=True, vehicle_discount_enabled=True,
             supply_economy_enabled=True, supply_economy_version=2,
         )
         st_cap_only = FakeState([*full_gla, "Capture Building"])
@@ -401,9 +401,15 @@ class ApLogicV2Tests(unittest.TestCase):
         pool, report = self.v2.plan_pool_v2(scaled, pol, tuple(range(9)), scope_policy=scope_shared)
 
         expected_deprio = "progression_deprioritized_skip_balancing"
-        for eco_name in ("Capture Building", "Supply Lines", "Worker Shoes", "Progressive Supply Income", "Progressive Supply Reserve"):
+        # When tech_building_checks_enabled=True (default) and bundle has techBuildings, Capture Building is required progression!
+        self.assertEqual(report["classifications"].get("Capture Building"), "progression")
+        for eco_name in ("Supply Lines", "Worker Shoes", "Progressive Supply Income", "Progressive Supply Reserve"):
             if eco_name in report["classifications"]:
                 self.assertEqual(report["classifications"][eco_name], expected_deprio, eco_name)
+        _, report_no_tech = self.v2.plan_pool_v2(
+            scaled, pol, tuple(range(9)), scope_policy=scope_shared, tech_building_checks_enabled=False,
+        )
+        self.assertEqual(report_no_tech["classifications"].get("Capture Building"), expected_deprio)
         self.assertEqual(report["progressionCounts"]["Progressive Supply Income"], 4)
         self.assertEqual(report["progressionCounts"]["Progressive Supply Reserve"], 2)
 
@@ -492,7 +498,7 @@ class ApLogicV2Tests(unittest.TestCase):
         cand_path = REPO / "build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json"
         b8 = json.loads(cand_path.read_text(encoding="utf-8"))
         pol = self.RewardPolicy(
-            initial_cash=5000, production_enabled=False, vehicle_discount_enabled=False,
+            initial_cash=5000, production_enabled=True, vehicle_discount_enabled=True,
             supply_economy_enabled=True, supply_economy_version=2, starting_money_cap=10000,
         )
         for pmode in ("earned", "shuffled_optional"):
@@ -556,6 +562,111 @@ class ApLogicV2Tests(unittest.TestCase):
             self.assertEqual(pool_rep_all9["locationCount"], pool_rep_all9["itemCount"])
             self.assertNotIn("Supply Cache", pool_rep_all9["counts"])
             self.assertGreaterEqual(pool_rep_all9["counts"].get("Progressive Starting Money", 0), 9)
+
+    def test_r2_to_r5_dynamic_camps_tech_buildings_expanded_items_and_overflow(self):
+        import random
+        from worlds.generalszh import reinforcements as reinf_mod, roster_scope
+        from worlds.generalszh.expanded_rewards import EXPANDED_REWARD_ITEMS, ExpandedRewardPolicy
+        from worlds.generalszh.roster_catalog import CATALOG
+
+        cand_path = REPO / "build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json"
+        b8 = json.loads(cand_path.read_text(encoding="utf-8"))
+
+        # 1. R2: Dynamic 6-9 camps selection, deterministic per RNG, zero excluded pairs, default 7 (3E/2M/2H)
+        for count, expected_tiers in ((6, (2, 2, 2)), (7, (3, 2, 2)), (8, (3, 3, 2)), (9, (3, 3, 3))):
+            s1 = self.v2.select_camps_v2(b8, count, random.Random(777))
+            s2 = self.v2.select_camps_v2(b8, count, random.Random(777))
+            self.assertEqual([c["clusterId"] for c in s1["camps"]], [c["clusterId"] for c in s2["camps"]])
+            for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss"):
+                mc = [c for c in s1["camps"] if c["mapKey"] == mk]
+                self.assertEqual(len(mc), count)
+                self.assertEqual(
+                    tuple(sum(1 for c in mc if c["tier"] == t) for t in ("easy", "medium", "hard")),
+                    expected_tiers,
+                )
+                for i, ca in enumerate(mc):
+                    for cb in mc[i + 1:]:
+                        self.assertFalse(self.v2._camps_conflict(ca, cb), (mk, ca["clusterId"], cb["clusterId"]))
+
+        pol_default = self.RewardPolicy(unit_unlock_mode="grouped", initial_cash=5000)
+        resolved = self.v2.choose_dynamic_camp_count_v2(
+            b8, pol_default, (0, 3, 6), rng=random.Random(101),
+        )
+        self.assertEqual(resolved, 7)
+
+        # 2. R4: tech_building_access requires Capture Building + safetyTier + water crossing on islandRestricted
+        world = FakeWorld(b8, cash=-1)
+        tb_open = next(tb for tb in b8["techBuildings"] if tb["mapKey"] == "air_force" and tb["safetyTier"].lower() == "opening")
+        tb_hold = next(tb for tb in b8["techBuildings"] if tb["mapKey"] == "tank" and tb["safetyTier"].lower() == "hold")
+        tb_island = next(tb for tb in b8["techBuildings"] if tb["mapKey"] == "superweapon" and tb.get("islandRestricted"))
+        s_no_cap = FakeState(["Shared War Factories and Arms Dealers", "Shared Tanks"])
+        s_cap = FakeState(["Capture Building", "Shared War Factories and Arms Dealers", "Shared Tanks"])
+        self.assertFalse(self.v2.tech_building_access(world, b8, tb_open, s_no_cap))
+        self.assertTrue(self.v2.tech_building_access(world, b8, tb_open, s_cap))
+        self.assertFalse(self.v2.tech_building_access(world, b8, tb_hold, s_cap))
+        self.assertFalse(self.v2.tech_building_access(world, b8, tb_island, s_cap))
+
+        # 3. R5: unpaused production/vehicle_discount, 3 new expanded items (strictly useful), persistent filler
+        scaled_7 = self.v2.select_camps_v2(b8, 7, random.Random(101))
+        pool_7, rep_7 = self.v2.plan_pool_v2(scaled_7, pol_default, (0, 3, 6), rng=random.Random(101))
+        self.assertEqual(rep_7["locationCount"], rep_7["itemCount"])
+        self.assertIn("Progressive Production", rep_7["counts"])
+        self.assertIn("Vehicle Discount", rep_7["counts"])
+        self.assertEqual(rep_7["classifications"]["Progressive Production"], "useful")
+        self.assertEqual(rep_7["classifications"]["Vehicle Discount"], "useful")
+        for _, (ename, _) in EXPANDED_REWARD_ITEMS.items():
+            self.assertIn(ename, rep_7["counts"])
+            self.assertEqual(rep_7["classifications"][ename], "useful")
+        self.assertGreater(rep_7["fillerCount"], 0)
+        self.assertEqual(
+            rep_7["counts"].get("Supply Drop Cash Crate", 0) + rep_7["counts"].get("General Experience Crate", 0),
+            rep_7["fillerCount"],
+        )
+        self.assertEqual(rep_7["classifications"].get("Supply Drop Cash Crate"), "filler")
+        self.assertEqual(rep_7["classifications"].get("General Experience Crate"), "filler")
+        self.assertNotIn("Supply Cache", rep_7["counts"])
+
+        # 4. R4: per_general_victories adds 56 locations on all_nine (Boss excluded) + per_camp + overflow warning
+        loc_base = self.v2._count_bundle_locations_v2(
+            scaled_7, tuple(range(9)),
+            camp_check_granularity="per_camp", pair_specific_camps=True,
+            tech_building_checks_enabled=True, per_general_victories_enabled=False,
+        )
+        loc_pgv = self.v2._count_bundle_locations_v2(
+            scaled_7, tuple(range(9)),
+            camp_check_granularity="per_camp", pair_specific_camps=True,
+            tech_building_checks_enabled=True, per_general_victories_enabled=True,
+        )
+        self.assertEqual(loc_pgv - loc_base, 56)
+
+        scaled_9 = self.v2.select_camps_v2(b8, 9, random.Random(202))
+        sc_overflow = roster_scope.validate(dict(
+            schemaVersion=1, roster="one_per_faction", units="individual_general",
+            upgrades="per_general", campsPerMission=9, catalogHash=CATALOG["catalogHash"],
+        ))
+        pol_ov = self.RewardPolicy(
+            unit_unlock_mode="individual_general", initial_cash=4000, trap_percent=10,
+            supply_economy_enabled=True, supply_economy_version=2, starting_money_cap=10000,
+        )
+        reinf_all = reinf_mod.selected(
+            types.SimpleNamespace(
+                starting_reinforcements=types.SimpleNamespace(value=1),
+                reinforcement_item_count=types.SimpleNamespace(value=0),
+            ),
+            (0, 3, 6),
+        )
+        with self.assertLogs(level="WARNING"):
+            pool_ov, rep_ov = self.v2.plan_pool_v2(
+                scaled_9, pol_ov, (0, 3, 6), promo_mode="shuffled_optional",
+                scope_policy=sc_overflow, reinforcement_policy=reinf_all,
+                expanded_policy=ExpandedRewardPolicy(),
+                camp_check_granularity="per_camp", pair_specific_camps=True,
+                tech_building_checks_enabled=False, rng=random.Random(202),
+            )
+        self.assertTrue(rep_ov["poolOverflowWarning"])
+        self.assertTrue(rep_ov["warnings"])
+        self.assertGreater(rep_ov["droppedOptionalCount"], 0)
+        self.assertEqual(len(pool_ov), rep_ov["locationCount"])
 
 
 if __name__ == "__main__":

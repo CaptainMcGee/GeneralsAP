@@ -220,12 +220,22 @@ internal static partial class Program
         string workId = WorkPolicyId(slotData);
         string supportId=SupportPolicyId(slotData);
         string trapId=TrapPolicyId(slotData);
+        string expandedId = ExpandedPolicyId(slotData);
+        string fillerId = FillerPolicyId(slotData);
         if(existingSession&&TrapPolicyId(session)!=trapId)throw new InvalidDataException("Trap policy cannot change within a session");
         if(trapId.Length>0)session["trapPolicy"]=slotData["trapPolicy"]!.DeepClone();
         if(existingSession&&SupportPolicyId(session)!=supportId)throw new InvalidDataException("Discount/capture policy cannot change within a session");
         if(supportId.Length>0)session["unitSupportPolicy"]=slotData["unitSupportPolicy"]!.DeepClone();
         if(existingSession && WorkPolicyId(session)!=workId)throw new InvalidDataException("Work policy cannot change within a session");
         if(workId.Length>0)session["workRewardPolicy"]=slotData["workRewardPolicy"]!.DeepClone();
+        if (existingSession && ExpandedPolicyId(session) != expandedId)
+            throw new InvalidDataException("Expanded rewards policy cannot change within a session");
+        ValidateExpandedReceipts(CloneArray(session["receivedItems"]), slotData);
+        if (expandedId.Length > 0) session["expandedRewardsPolicy"] = slotData["expandedRewardsPolicy"]!.DeepClone();
+        if (existingSession && FillerPolicyId(session) != fillerId)
+            throw new InvalidDataException("Filler policy cannot change within a session");
+        ValidateFillerReceipts(CloneArray(session["receivedItems"]), slotData);
+        if (fillerId.Length > 0) session["fillerPolicy"] = slotData["fillerPolicy"]!.DeepClone();
         if(existingSession && UnitPolicyId(session)!=unitId)
             throw new InvalidDataException("Individual-unit policy cannot change within a session");
         if(unitId.Length>0) session["unitUnlockPolicy"]=slotData["unitUnlockPolicy"]!.DeepClone();
@@ -396,9 +406,17 @@ internal static partial class Program
         string workPolicy = WorkPolicyId(slotData);
         string supportPolicy=SupportPolicyId(slotData);
         string trapPolicy=TrapPolicyId(slotData);
+        string expandedPolicy = ExpandedPolicyId(slotData);
+        string fillerPolicy = FillerPolicyId(slotData);
         if(TrapPolicyId(session)!=trapPolicy)throw new InvalidDataException("Trap session policy mismatch");
         if(trapPolicy.Length>0&&(GetString(session,"seedId","")!=GetString(slotData,"seedId","")||GetString(session,"slotName","")!=GetString(slotData,"slotName","")))
             throw new InvalidDataException("Trap session identity mismatch");
+        if (ExpandedPolicyId(session) != expandedPolicy) throw new InvalidDataException("Expanded rewards session policy mismatch");
+        if (expandedPolicy.Length > 0 && (GetString(session, "seedId", "") != GetString(slotData, "seedId", "") || GetString(session, "slotName", "") != GetString(slotData, "slotName", "")))
+            throw new InvalidDataException("Expanded rewards session identity mismatch");
+        if (FillerPolicyId(session) != fillerPolicy) throw new InvalidDataException("Filler session policy mismatch");
+        if (fillerPolicy.Length > 0 && (GetString(session, "seedId", "") != GetString(slotData, "seedId", "") || GetString(session, "slotName", "") != GetString(slotData, "slotName", "")))
+            throw new InvalidDataException("Filler session identity mismatch");
         if(SupportPolicyId(session)!=supportPolicy)throw new InvalidDataException("Discount/capture session policy mismatch");
         if(supportPolicy.Length>0&&(GetString(session,"seedId","")!=GetString(slotData,"seedId","")||GetString(session,"slotName","")!=GetString(slotData,"slotName","")))
             throw new InvalidDataException("Discount/capture session identity mismatch");
@@ -433,6 +451,8 @@ internal static partial class Program
         ValidateSupportReceipts(receipts, slotData);
         ValidateSupplyReceipts(receipts, slotData);
         ValidateTrapReceipts(receipts, slotData);
+        ValidateExpandedReceipts(receipts, slotData);
+        ValidateFillerReceipts(receipts, slotData);
         JsonArray ownedMedals = ReadVictoryMedals(session);
         JsonObject inbound = new()
         {
@@ -470,6 +490,8 @@ internal static partial class Program
         if (workPolicy.Length > 0) inbound["workRewardPolicy"] = slotData["workRewardPolicy"]!.DeepClone();
         if(supportPolicy.Length>0)inbound["unitSupportPolicy"]=slotData["unitSupportPolicy"]!.DeepClone();
         if(trapPolicy.Length>0)inbound["trapPolicy"]=slotData["trapPolicy"]!.DeepClone();
+        if (expandedPolicy.Length > 0) inbound["expandedRewardsPolicy"] = slotData["expandedRewardsPolicy"]!.DeepClone();
+        if (fillerPolicy.Length > 0) inbound["fillerPolicy"] = slotData["fillerPolicy"]!.DeepClone();
         return inbound;
     }
 
@@ -492,18 +514,54 @@ internal static partial class Program
     {
         ValidateFoundrySlotData(slotData);
         Dictionary<string, int> mapping = new(StringComparer.Ordinal);
+        bool pairSpecificCamps = slotData["pairSpecificCamps"] is JsonValue psc && psc.TryGetValue<bool>(out bool pscVal) && pscVal;
+        string defaultGranularity = GetString(slotData, "campCheckGranularity", "per_unit");
         JsonObject maps = RequiredObject(slotData, "maps", "slot data");
         foreach (KeyValuePair<string, JsonNode?> entry in maps)
         {
             JsonObject map = AsObject(entry.Value, $"map {entry.Key}");
             AddLocation(mapping, RequiredObject(map, "missionVictory", entry.Key), $"{entry.Key}.missionVictory");
 
+            foreach (JsonNode? pgvNode in AsArray(map["perGeneralVictories"]))
+            {
+                AddLocation(mapping, AsObject(pgvNode, $"{entry.Key}.perGeneralVictory"), $"{entry.Key}.perGeneralVictory");
+            }
+
+            bool isPairMap = pairSpecificCamps && entry.Key != "boss";
             foreach (JsonNode? clusterNode in AsArray(map["clusters"]))
             {
                 JsonObject cluster = AsObject(clusterNode, $"{entry.Key}.cluster");
-                foreach (JsonNode? unitNode in AsArray(cluster["units"]))
+                string granularity = GetString(cluster, "checkMode", defaultGranularity);
+                bool isPerCamp = granularity == "per_camp";
+                if (isPairMap)
                 {
-                    AddLocation(mapping, AsObject(unitNode, $"{entry.Key}.cluster.unit"), $"{entry.Key}.cluster.unit");
+                    JsonObject pairChecks = RequiredObject(cluster, "pairChecks", $"{entry.Key}.cluster");
+                    foreach ((string gk, JsonNode? pcNode) in pairChecks)
+                    {
+                        JsonObject pcObj = AsObject(pcNode, $"{entry.Key}.cluster.pairChecks.{gk}");
+                        if (isPerCamp)
+                        {
+                            AddClearLocation(mapping, pcObj, $"{entry.Key}.cluster.pairChecks.{gk}");
+                        }
+                        else
+                        {
+                            foreach (JsonNode? pUnitNode in AsArray(pcObj["units"]))
+                            {
+                                AddLocation(mapping, AsObject(pUnitNode, $"{entry.Key}.cluster.pairChecks.{gk}.unit"), $"{entry.Key}.cluster.pairChecks.{gk}.unit");
+                            }
+                        }
+                    }
+                }
+                else if (isPerCamp || (cluster.ContainsKey("clearRuntimeKey") && cluster.ContainsKey("clearApLocationId")))
+                {
+                    AddClearLocation(mapping, cluster, $"{entry.Key}.cluster");
+                }
+                else
+                {
+                    foreach (JsonNode? unitNode in AsArray(cluster["units"]))
+                    {
+                        AddLocation(mapping, AsObject(unitNode, $"{entry.Key}.cluster.unit"), $"{entry.Key}.cluster.unit");
+                    }
                 }
             }
 
@@ -519,6 +577,19 @@ internal static partial class Program
         }
 
         return mapping;
+    }
+
+    private static void AddClearLocation(Dictionary<string, int> mapping, JsonObject container, string context)
+    {
+        string runtimeKey = GetString(container, "clearRuntimeKey", "");
+        int apLocationId = GetInt(container, "clearApLocationId", 0);
+        if (string.IsNullOrWhiteSpace(runtimeKey) || apLocationId <= 0)
+            throw new InvalidOperationException($"{context} missing clearRuntimeKey/clearApLocationId");
+        if (mapping.ContainsKey(runtimeKey))
+            throw new InvalidOperationException($"{context} duplicate runtimeKey: {runtimeKey}");
+        if (mapping.Values.Contains(apLocationId))
+            throw new InvalidOperationException($"{context} duplicate AP location ID: {apLocationId}");
+        mapping.Add(runtimeKey, apLocationId);
     }
 
     private static Dictionary<int, string> BuildLocationIdToRuntimeKeyMap(Dictionary<string, int> runtimeKeyToLocationId)

@@ -25,7 +25,7 @@ REWARD_ITEMS = {
 }
 # Old policies/receipts still decode and apply; only new pool construction retires these.
 RETIRED_REWARD_FAMILIES = frozenset({'repairs'})
-PAUSED_REWARD_FAMILIES = ('production', 'vehicle_discount')
+PAUSED_REWARD_FAMILIES = ()
 TRAP_ITEMS = {'production_delay': ('Production Delay Trap', 270100405),
               'radar_interference': ('Radar Interference Trap', 270100406)}
 

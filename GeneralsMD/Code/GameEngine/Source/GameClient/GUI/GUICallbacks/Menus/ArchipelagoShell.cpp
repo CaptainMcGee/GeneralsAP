@@ -85,7 +85,7 @@ namespace
 	const Int AP_GENERAL_COUNT = 8;
 	const char *const AP_GENERAL_LABELS[AP_GENERAL_COUNT] = { "Air Force", "Laser", "Superweapons", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
 	const char *const AP_GENERAL_HEADINGS[AP_GENERAL_COUNT] = { "AIR FORCE GENERAL", "LASER GENERAL", "SUPERWEAPON GENERAL", "TANK GENERAL", "NUKE GENERAL", "STEALTH GENERAL", "TOXIN GENERAL", "BOSS GENERAL" };
-	const Int AP_MARKER_COUNT = 8;
+	const Int AP_MARKER_COUNT = 9;
 
 	enum APScreenKind
 	{
@@ -577,21 +577,118 @@ namespace
 				next.checks.push_back(victory);
 				selectedIds[victory.id.str()] = map->missionApLocationId;
 				identity.selectedLocations.insert(map->missionApLocationId);
+				for (size_t v = 0; v < map->perGeneralVictories.size(); ++v)
+				{
+					const ArchipelagoSlotPerGeneralVictory& pv = map->perGeneralVictories[v];
+					if (pv.runtimeKey.isEmpty() || pv.apLocationId <= 0) continue;
+					APCheckFixture row;
+					row.id = pv.runtimeKey;
+					row.label = "General victory (";
+					row.label.concat(pv.generalKey);
+					row.label.concat(")");
+					row.source = labels[i];
+					row.checked = TheArchipelagoState->isCheckComplete(row.id);
+					next.checks.push_back(row);
+					selectedIds[row.id.str()] = pv.apLocationId;
+					identity.selectedLocations.insert(pv.apLocationId);
+				}
 				for (size_t c = 0; c < map->clusters.size(); ++c)
-					for (size_t u = 0; u < map->clusters[c].units.size(); ++u)
+				{
+					const ArchipelagoSlotCluster& cluster = map->clusters[c];
+					if (!cluster.pairChecks.empty())
 					{
-						const ArchipelagoSlotUnit& unit = map->clusters[c].units[u];
+						for (std::map<AsciiString, ArchipelagoSlotPairChecks>::const_iterator pit = cluster.pairChecks.begin();
+							pit != cluster.pairChecks.end(); ++pit)
+						{
+							const ArchipelagoSlotPairChecks& pair = pit->second;
+							if (!pair.clearRuntimeKey.isEmpty() && pair.clearApLocationId > 0)
+							{
+								APCheckFixture row;
+								row.id = pair.clearRuntimeKey;
+								row.label = cluster.tier;
+								row.label.concat(" camp clear (");
+								row.label.concat(pair.generalKey);
+								row.label.concat(")");
+								row.source = labels[i];
+								row.checked = TheArchipelagoState->isCheckComplete(row.id);
+								next.checks.push_back(row);
+								selectedIds[row.id.str()] = pair.clearApLocationId;
+								identity.selectedLocations.insert(pair.clearApLocationId);
+							}
+							else
+							{
+								for (size_t u = 0; u < pair.units.size(); ++u)
+								{
+									const ArchipelagoSlotPairUnitCheck& pairUnit = pair.units[u];
+									APCheckFixture row;
+									row.id = pairUnit.runtimeKey;
+									row.label = cluster.tier;
+									row.label.concat(" camp (");
+									row.label.concat(pair.generalKey);
+									row.label.concat(")");
+									for (size_t su = 0; su < cluster.units.size(); ++su)
+									{
+										if (cluster.units[su].unitKey == pairUnit.unitKey)
+										{
+											row.templateName = cluster.units[su].defenderTemplate;
+											break;
+										}
+									}
+									row.source = labels[i];
+									row.checked = TheArchipelagoState->isCheckComplete(row.id);
+									next.checks.push_back(row);
+									selectedIds[row.id.str()] = pairUnit.apLocationId;
+									identity.selectedLocations.insert(pairUnit.apLocationId);
+								}
+							}
+						}
+					}
+					else if (!cluster.clearRuntimeKey.isEmpty() && cluster.clearApLocationId > 0
+						&& cluster.checkMode.compareNoCase("per_camp") == 0)
+					{
 						APCheckFixture row;
-						row.id = unit.runtimeKey;
-						row.label = map->clusters[c].tier;
-						row.label.concat(" camp");
-						row.templateName = unit.defenderTemplate;
+						row.id = cluster.clearRuntimeKey;
+						row.label = cluster.tier;
+						row.label.concat(" camp clear");
 						row.source = labels[i];
 						row.checked = TheArchipelagoState->isCheckComplete(row.id);
 						next.checks.push_back(row);
-						selectedIds[row.id.str()] = unit.apLocationId;
-						identity.selectedLocations.insert(unit.apLocationId);
+						selectedIds[row.id.str()] = cluster.clearApLocationId;
+						identity.selectedLocations.insert(cluster.clearApLocationId);
 					}
+					else
+					{
+						for (size_t u = 0; u < cluster.units.size(); ++u)
+						{
+							const ArchipelagoSlotUnit& unit = cluster.units[u];
+							APCheckFixture row;
+							row.id = unit.runtimeKey;
+							row.label = cluster.tier;
+							row.label.concat(" camp");
+							row.templateName = unit.defenderTemplate;
+							row.source = labels[i];
+							row.checked = TheArchipelagoState->isCheckComplete(row.id);
+							next.checks.push_back(row);
+							selectedIds[row.id.str()] = unit.apLocationId;
+							identity.selectedLocations.insert(unit.apLocationId);
+						}
+					}
+				}
+				for (size_t b = 0; b < map->capturedBuildings.size(); ++b)
+				{
+					const ArchipelagoSlotCapturedBuilding& tb = map->capturedBuildings[b];
+					if (tb.runtimeKey.isEmpty() || tb.apLocationId <= 0) continue;
+					APCheckFixture row;
+					row.id = tb.runtimeKey;
+					row.label = "Tech: ";
+					row.label.concat(tb.label.isEmpty() ? tb.buildingKey : tb.label);
+					row.templateName = tb.templateName;
+					row.source = labels[i];
+					row.checked = TheArchipelagoState->isCheckComplete(row.id);
+					next.checks.push_back(row);
+					selectedIds[row.id.str()] = tb.apLocationId;
+					identity.selectedLocations.insert(tb.apLocationId);
+				}
 			}
 		}
 		APBridgeStatus::Snapshot status = APBridgeStatus::parse(readBridgeStatus(), identity, static_cast<double>(now));

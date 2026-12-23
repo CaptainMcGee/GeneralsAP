@@ -150,6 +150,35 @@ class TrapTypes(OptionSet):
     default = frozenset(valid_keys)
 
 
+class ExtraStartingBuilderCap(Range):
+    """Maximum extra starting Dozer/Worker copies (+1 builder per copy, cap +2)."""
+    display_name = 'Extra Starting Dozer / Worker Cap'
+    range_start = 0
+    range_end = 2
+    default = 2
+
+
+class SecondaryIncomeBoostCap(Choice):
+    """Maximum bonus percent to Oil Derrick, Drop Zone, Hacker, and Black Market income (+10% per item)."""
+    display_name = 'Secondary Income Boost Cap (%)'
+    option_0 = 0
+    option_10 = 10
+    option_20 = 20
+    option_30 = 30
+    default = 30
+
+
+class CooldownReductionCap(Choice):
+    """Maximum Superweapon & General Power cooldown reduction (-5% per item)."""
+    display_name = 'Superweapon & Power Cooldown Reduction Cap (%)'
+    option_0 = 0
+    option_5 = 5
+    option_10 = 10
+    option_15 = 15
+    option_20 = 20
+    default = 20
+
+
 @dataclass
 class RewardOptions:
     unit_unlock_mode: UnitUnlockMode
@@ -175,6 +204,9 @@ class RewardOptions:
     capture_enabled: CaptureEnabled
     capture_step: CaptureStep
     capture_cap: CaptureCap
+    extra_starting_builder_cap: ExtraStartingBuilderCap
+    secondary_income_boost_cap: SecondaryIncomeBoostCap
+    cooldown_reduction_cap: CooldownReductionCap
     trap_percent: TrapPercent
     trap_delay_min_minutes: TrapDelayMin
     trap_delay_max_minutes: TrapDelayMax
@@ -183,10 +215,19 @@ class RewardOptions:
     trap_types: TrapTypes
 
 
+_EXPANDED_OPTION_FIELDS = frozenset({
+    'extra_starting_builder_cap',
+    'secondary_income_boost_cap',
+    'cooldown_reduction_cap',
+})
+
+
 def policy_from_options(options, *, full_world=False):
     defaults = RewardPolicy()
     values = {}
     for field in fields(RewardOptions):
+        if field.name in _EXPANDED_OPTION_FIELDS:
+            continue
         option = getattr(options, field.name, None)
         value = getattr(option, 'value', getattr(defaults, field.name))
         if field.name == 'starting_money_cap' and value == -1:

@@ -355,6 +355,10 @@ void Player::init(const PlayerTemplate* pt)
 {
 	m_apRewardWallet = APRewardFunds::WalletState();
     m_apSupplySeed.clear();m_apSupplySlot.clear();m_apSupplyPolicy.clear();m_apSupplyMap.clear();m_apSupplyCarry=0;m_apSupplyReserveApplied.clear();
+	m_apExtraBuildersGrantedThisMatch = FALSE;
+	m_apSecondaryIncomeCarry = 0u;
+	m_apAppliedFillerCashSequences.clear();
+	m_apAppliedFillerXpSequences.clear();
 
 	DEBUG_ASSERTCRASH(m_playerTeamPrototypes.empty(), ("Player::m_playerTeamPrototypes is not empty at game start!"));
 	m_skillPointsModifier = 1.0f;
@@ -3344,6 +3348,9 @@ void Player::resetOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate *tem
 
 	UnsignedInt lookupID = temp->getID();
 	UnsignedInt now = TheGameLogic->getFrame();
+	UnsignedInt reloadFrames = temp->getReloadTime();
+	if (TheArchipelagoState)
+		reloadFrames = TheArchipelagoState->getScaledSpecialPowerReloadFrames(this, reloadFrames);
 
 	SpecialPowerReadyTimerType *timer;
 	SpecialPowerReadyTimerListIterator it;
@@ -3352,7 +3359,7 @@ void Player::resetOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate *tem
 		timer = &(*it);
 		if ( timer->m_templateID == lookupID )
 		{
-			timer->m_readyFrame = now + temp->getReloadTime();
+			timer->m_readyFrame = now + reloadFrames;
 			return;
 		}
 	}
@@ -4097,11 +4104,44 @@ void Player::xferAPSupplyEconomy(Xfer* xfer)
     if(m_apSupplyPolicy.isNotEmpty()&&(m_apSupplySeed.isEmpty()||m_apSupplySlot.isEmpty()||m_apSupplyMap.isEmpty()))throw SC_INVALID_DATA;
 }
 
+void Player::xferAPExpandedAndFillerState(Xfer* xfer)
+{
+	xfer->xferBool(&m_apExtraBuildersGrantedThisMatch);
+	xfer->xferUnsignedInt(&m_apSecondaryIncomeCarry);
+	if (m_apSecondaryIncomeCarry >= 100u)
+		m_apSecondaryIncomeCarry = 0u;
+	auto xferSeqSet = [&](std::set<int>& seqs) {
+		UnsignedInt count = (UnsignedInt)seqs.size();
+		xfer->xferUnsignedInt(&count);
+		if (count > 100000u) throw SC_INVALID_DATA;
+		if (xfer->getXferMode() == XFER_LOAD)
+		{
+			seqs.clear();
+			for (UnsignedInt i = 0; i < count; ++i)
+			{
+				Int id = -1;
+				xfer->xferInt(&id);
+				if (id < 0 || !seqs.insert(id).second) throw SC_INVALID_DATA;
+			}
+		}
+		else
+		{
+			for (int id : seqs)
+			{
+				Int value = id;
+				xfer->xferInt(&value);
+			}
+		}
+	};
+	xferSeqSet(m_apAppliedFillerCashSequences);
+	xferSeqSet(m_apAppliedFillerXpSequences);
+}
+
 void Player::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 10;
+	const XferVersion currentVersion = 11;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -4113,6 +4153,15 @@ void Player::xfer( Xfer *xfer )
 
     if(version>=10)xferAPSupplyEconomy(xfer);
     else if(xfer->getXferMode()==XFER_LOAD){m_apSupplySeed.clear();m_apSupplySlot.clear();m_apSupplyPolicy.clear();m_apSupplyMap.clear();m_apSupplyCarry=0;m_apSupplyReserveApplied.clear();}
+
+	if (version >= 11) xferAPExpandedAndFillerState(xfer);
+	else if (xfer->getXferMode() == XFER_LOAD)
+	{
+		m_apExtraBuildersGrantedThisMatch = FALSE;
+		m_apSecondaryIncomeCarry = 0u;
+		m_apAppliedFillerCashSequences.clear();
+		m_apAppliedFillerXpSequences.clear();
+	}
 
 	// upgrade list count
 	Upgrade *upgrade;

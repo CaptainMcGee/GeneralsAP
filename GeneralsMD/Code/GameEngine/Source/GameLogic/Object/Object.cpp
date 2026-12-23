@@ -3152,12 +3152,19 @@ void Object::scoreTheKill( const Object *victim )
 	{
 		if ( controller && controller == ThePlayerList->getLocalPlayer() )
 		{
-			Bool isNewCheck = FALSE;
-			if ( TheArchipelagoState && victim->getArchipelagoCheckId().isNotEmpty() )
-				isNewCheck = TheArchipelagoState->grantCheckForKill( victim->getArchipelagoCheckId(), victim->getTemplate()->getName(), TRUE );
-			if (isNewCheck)
-				TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, this, victim);
-			TheUnlockableCheckSpawner->onArchipelagoCheckKilled( victim, isNewCheck );
+			if ( TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isUnitInPerCampCluster( victim->getArchipelagoCheckId() ) )
+			{
+				TheUnlockableCheckSpawner->onPerCampUnitKilled( victim );
+			}
+			else
+			{
+				Bool isNewCheck = FALSE;
+				if ( TheArchipelagoState && victim->getArchipelagoCheckId().isNotEmpty() )
+					isNewCheck = TheArchipelagoState->grantCheckForKill( victim->getArchipelagoCheckId(), victim->getTemplate()->getName(), TRUE );
+				if (isNewCheck)
+					TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, this, victim);
+				TheUnlockableCheckSpawner->onArchipelagoCheckKilled( victim, isNewCheck );
+			}
 		}
 	}
 	// if the other player is not a playable side (i.e. they are civilian, observer, whatever)
@@ -3200,7 +3207,8 @@ void Object::scoreTheKill( const Object *victim )
 	// (spawned units handled above with isSpawnedUnitKill=TRUE; other units use FALSE)
 	if ( controller && controller == ThePlayerList->getLocalPlayer()
 		&& !isSpawnedArchipelagoUnit
-		&& TheArchipelagoState && victim->getArchipelagoCheckId().isNotEmpty() )
+		&& TheArchipelagoState && victim->getArchipelagoCheckId().isNotEmpty()
+		&& !victim->getArchipelagoCheckId().startsWith("capture.") )
 	{
 		Bool isNewCheck = TheArchipelagoState->grantCheckForKill( victim->getArchipelagoCheckId(), victim->getTemplate()->getName(), FALSE );
 		if ( TheUnlockableCheckSpawner )
@@ -4916,6 +4924,8 @@ void Object::onCapture( Player *oldOwner, Player *newOwner )
 		}
 	}
 
+	if (TheArchipelagoState)
+		TheArchipelagoState->onTechBuildingCaptured( this, oldOwner, newOwner );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4946,15 +4956,25 @@ void Object::onDie( DamageInfo *damageInfo )
 			&& BitIsSet(damageInfo->in.m_sourcePlayerMask, localPlayer->getPlayerMask());
 		const Bool recentlyEngagedByLocal = TheUnlockableCheckSpawner != nullptr
 			&& TheUnlockableCheckSpawner->wasRecentlyDamagedByLocalPlayer(this);
-		if (deadLocalSource || recentlyEngagedByLocal)
+		const Bool perCampClusterEngaged = TheUnlockableCheckSpawner != nullptr
+			&& TheUnlockableCheckSpawner->isUnitInPerCampCluster(getArchipelagoCheckId())
+			&& TheUnlockableCheckSpawner->isPerCampClusterEngagedByLocal(getArchipelagoCheckId());
+		if (deadLocalSource || recentlyEngagedByLocal || perCampClusterEngaged)
 		{
-			Bool isSpawnedArchipelagoUnit = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(this);
-			Bool isNewCheck = TheArchipelagoState->grantCheckForKill(
-				getArchipelagoCheckId(), getTemplate()->getName(), isSpawnedArchipelagoUnit);
-			if (isSpawnedArchipelagoUnit && isNewCheck)
-				TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, nullptr, this);
-			if (TheUnlockableCheckSpawner)
-				TheUnlockableCheckSpawner->onArchipelagoCheckKilled(this, isNewCheck);
+			if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isUnitInPerCampCluster(getArchipelagoCheckId()))
+			{
+				TheUnlockableCheckSpawner->onPerCampUnitKilled(this);
+			}
+			else if (!getArchipelagoCheckId().startsWith("capture."))
+			{
+				Bool isSpawnedArchipelagoUnit = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isSpawnedUnit(this);
+				Bool isNewCheck = TheArchipelagoState->grantCheckForKill(
+					getArchipelagoCheckId(), getTemplate()->getName(), isSpawnedArchipelagoUnit);
+				if (isSpawnedArchipelagoUnit && isNewCheck)
+					TheArchipelagoState->recordTankHold(ArchipelagoState::HOLD_ROOT, nullptr, this);
+				if (TheUnlockableCheckSpawner)
+					TheUnlockableCheckSpawner->onArchipelagoCheckKilled(this, isNewCheck);
+			}
 		}
 	}
 

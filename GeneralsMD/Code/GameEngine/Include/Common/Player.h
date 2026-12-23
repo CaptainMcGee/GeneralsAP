@@ -242,6 +242,11 @@ public:
     UnsignedInt m_apSupplyCarry;
     std::set<int> m_apSupplyReserveApplied;
     void xferAPSupplyEconomy(Xfer* xfer);
+	Bool m_apExtraBuildersGrantedThisMatch;
+	UnsignedInt m_apSecondaryIncomeCarry;
+	std::set<int> m_apAppliedFillerCashSequences;
+	std::set<int> m_apAppliedFillerXpSequences;
+	void xferAPExpandedAndFillerState(Xfer* xfer);
 
 	UnsignedInt getSupplyBoxValue();///< Many things can affect the value of a crate, but at heart it is a GlobalData ratio.
 

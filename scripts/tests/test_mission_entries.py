@@ -378,6 +378,41 @@ class MissionEntryTests(unittest.TestCase):
                     self.assertEqual(camp_check.can_reach(state), reachable)
                     self.assertEqual(spheres, [{starter.name}] if reachable else [])
 
+    def test_v2_pair_specific_camps_multi_pair_starters_and_medals_required(self):
+        p_all9 = e.make_policy('pair_specific', tuple(range(9)), random.Random(7), pair_specific_camps=True)
+        self.assertEqual(p_all9['schemaVersion'], 2)
+        self.assertEqual(len(p_all9['startingPairs']), 3)
+        self.assertEqual({p['general'] // 3 for p in p_all9['startingPairs']}, {0, 1, 2})
+        self.assertEqual(e.validate(p_all9, tuple(range(9))), p_all9)
+        self.assertEqual(len(e.starting_items(p_all9)), 6)
+
+        p_3gen = e.make_policy('pair_specific', (0, 3, 6), random.Random(11), pair_specific_camps=True)
+        self.assertEqual(p_3gen['schemaVersion'], 2)
+        self.assertTrue(2 <= len(p_3gen['startingPairs']) <= 3)
+
+        state = self.state()
+        self.give(state, e.general_item('tank'))
+        medals = list(e.VICTORY_MEDAL_ITEM_NAMES.values())
+        self.give(state, *medals[:4])
+        self.assertTrue(e.can_enter(p_3gen, state, 1, 'tank', 'boss', medals_required=4))
+        self.assertFalse(e.can_enter(p_3gen, state, 1, 'tank', 'boss', medals_required=5))
+
+    def test_world_requires_pair_specific_camps_for_per_general_modes(self):
+        from _foundry_offline.world import GeneralsZHWorld
+        from _foundry_offline import options
+        for field, val in (('unit_unlock_mode', 'grouped_per_general'), ('unit_unlock_mode', 'individual_general'),
+                           ('upgrade_unlock_mode', 'per_general'), ('mission_entry_mode', 'pair_specific')):
+            multi = MultiWorld(1); multi.set_seed(55)
+            world = GeneralsZHWorld(multi, 1); multi.worlds[1] = world
+            world.options = SimpleNamespace(**{name: cls.from_any(cls.default)
+                for name, cls in GeneralsZHWorld.options_dataclass.type_hints.items()})
+            world.options.content_mode = options.ContentMode.from_any('combat_lab_v2')
+            world.options.reward_mode = options.RewardMode.from_any('permanent')
+            world.options.pair_specific_camps = options.PairSpecificCamps.from_any(0)
+            setattr(world.options, field, GeneralsZHWorld.options_dataclass.type_hints[field].from_any(val))
+            with self.assertRaisesRegex(ValueError, 'pair_specific_camps'):
+                world.generate_early()
+
 
 if __name__ == '__main__':
     unittest.main()

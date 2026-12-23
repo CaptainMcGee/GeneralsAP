@@ -42,5 +42,13 @@ class WorkRewardTests(unittest.TestCase):
         self.assertTrue('newInstance(DozerPrimaryStateMachine)' in worker)
         self.assertIn('m_repairHealthPercentPerSecond',worker)
 
+    def test_production_and_vehicle_discount_unpaused_in_r5(self):
+        from _foundry_offline import permanent_rewards as pr
+        self.assertEqual(pr.PAUSED_REWARD_FAMILIES, ())
+        econ = pr.current_world_economy(RewardPolicy())
+        self.assertTrue(econ.production_enabled)
+        self.assertTrue(econ.vehicle_discount_enabled)
+        self.assertEqual(w.policy(econ)['id'], 'work-rewards-v1:production:1:25:100:repairs:1:10:50')
+
 
 if __name__=='__main__':unittest.main()

@@ -42,6 +42,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/DeletionUpdate.h"
@@ -373,8 +374,21 @@ Real SpecialPowerModule::getPercentReady() const
 	}
 
 	// calculate the percent
-	Real percent = 1.0f - ((readyFrame - TheGameLogic->getFrame()) /
-												 (Real)modData->m_specialPowerTemplate->getReloadTime());
+	UnsignedInt reloadFrames = modData->m_specialPowerTemplate->getReloadTime();
+	if (obj && TheArchipelagoState)
+		reloadFrames = TheArchipelagoState->getScaledSpecialPowerReloadFrames(obj->getControllingPlayer(), reloadFrames);
+	Real percent = 1.0f;
+	if (reloadFrames > 0)
+	{
+		const UnsignedInt now = TheGameLogic->getFrame();
+		percent = (readyFrame > now)
+			? (1.0f - ((readyFrame - now) / (Real)reloadFrames))
+			: 1.0f;
+		if (percent < 0.0f)
+			percent = 0.0f;
+		else if (percent > 1.0f)
+			percent = 1.0f;
+	}
 
 	return percent;
 #else
@@ -389,7 +403,10 @@ Real SpecialPowerModule::getPercentReady() const
 	{
 		const UnsignedInt readyFrame = getReadyFrame();
 		const UnsignedInt now = TheGameLogic->getFrame();
-		percent = (readyFrame > now) ? 1.0f - (readyFrame - now) / (Real)getSpecialPowerTemplate()->getReloadTime() : 1.0f;
+		UnsignedInt reloadFrames = getSpecialPowerTemplate()->getReloadTime();
+		if (TheArchipelagoState && getObject())
+			reloadFrames = TheArchipelagoState->getScaledSpecialPowerReloadFrames(getObject()->getControllingPlayer(), reloadFrames);
+		percent = (readyFrame > now && reloadFrames > 0) ? 1.0f - (readyFrame - now) / (Real)reloadFrames : 1.0f;
 	}
 
 	return clamp(0.0f, percent, 0.99999f);
@@ -457,7 +474,10 @@ void SpecialPowerModule::startPowerRecharge()
 	else
 	{
 		// set the frame we will be 100% available on now
-		m_availableOnFrame = TheGameLogic->getFrame() + getSpecialPowerTemplate()->getReloadTime();
+		UnsignedInt reloadFrames = getSpecialPowerTemplate()->getReloadTime();
+		if (TheArchipelagoState)
+			reloadFrames = TheArchipelagoState->getScaledSpecialPowerReloadFrames(player, reloadFrames);
+		m_availableOnFrame = TheGameLogic->getFrame() + reloadFrames;
 	}
 }
 

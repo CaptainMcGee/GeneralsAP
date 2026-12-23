@@ -138,6 +138,17 @@ public:
 	void updateSequentialTraps();
 	Int getUnitDiscountPercent( const Player *player, const ThingTemplate *unit ) const;
 	UnsignedInt getCapturePreparationFrames( const Object *unit, Int specialPowerType, UnsignedInt nativeFrames ) const;
+	Bool expandedRewardsReady( const Player *player ) const;
+	Bool fillerRewardsReady( const Player *player ) const;
+	Int getExtraStartingBuilderCount( const Player *player ) const;
+	Int getSecondaryIncomeBoostPercent( const Player *player ) const;
+	UnsignedInt applySecondaryIncomeBonus( Player *player, UnsignedInt baseAmount );
+	Int getCooldownReductionPercent( const Player *player ) const;
+	UnsignedInt getScaledSpecialPowerReloadFrames( const Player *player, UnsignedInt nativeFrames ) const;
+	Int getMedalsRequiredForBoss( void ) const;
+	void recordInitialTechBuildingsForCurrentMap( void );
+	void onTechBuildingCaptured( const Object *obj, Player *oldOwner, Player *newOwner );
+	const std::set<AsciiString>& getCapturedBuildingState( void ) const { return m_capturedBuildingState; }
 	Bool isZoomLimitDisabled( void ) const;
 	AsciiString getLastUnlockGroupId( void ) const;
 	AsciiString getLastUnlockSource( void ) const;
@@ -202,6 +213,10 @@ private:
 	void reconcileFreeUpgrades( void );
 	void reconcileStartingMoney( void );
 	void deployStartingReinforcements( void );
+	void deployExtraStartingBuilders( void );
+	void reconcileFillerRewards( void );
+	void rebuildCapturedBuildingStateJson( void );
+	void parseCapturedBuildingStateJson( const std::string &rawJson );
 	Bool freeUpgradeContext( const Player *player ) const;
 	Bool ownsFreeUpgrade( const Player *player, const char *key ) const;
 	void initializeBridgePaths( void );
@@ -266,6 +281,21 @@ private:
 	APReinforcements::Policy m_reinforcementPolicy;
 	APReinforcements::State m_receivedReinforcements;
 	APReinforcements::Opening m_reinforcementOpening;
+	APExpandedRewards::Policy m_expandedRewardsPolicy;
+	std::set<Int> m_receivedExpandedSequences[3];
+	APFillerPolicy::Policy m_fillerPolicy;
+	std::set<Int> m_receivedFillerCashSequences;
+	std::set<Int> m_receivedFillerXpSequences;
+	struct InitialTechBuildingEntry
+	{
+		ObjectID objectId;
+		AsciiString templateName;
+		Coord3D position;
+		AsciiString runtimeKey;
+		AsciiString label;
+	};
+	std::vector<InitialTechBuildingEntry> m_initialTechBuildings;
+	std::set<AsciiString> m_capturedBuildingState;
 	UnsignedInt m_trapLastFrame=0, m_trapPendingFrames=0;
 	std::set<Int> m_receivedMoneySequences;
 	AsciiString m_upgradeMode;

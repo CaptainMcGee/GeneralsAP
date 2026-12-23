@@ -59,6 +59,7 @@
 #include "Common/RandomValue.h"
 #include "Common/Player.h"
 #include "Common/Xfer.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AutoDepositUpdate.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -165,8 +166,11 @@ UpdateSleepTime AutoDepositUpdate::update()
 
 		if( modData->m_isActualMoney )
 		{
-			getObject()->getControllingPlayer()->getMoney()->deposit( moneyAmount );
-			getObject()->getControllingPlayer()->getScoreKeeper()->addMoneyEarned( modData->m_depositAmount);
+			Player *ownerPlayer = getObject()->getControllingPlayer();
+			if (TheArchipelagoState && ownerPlayer && moneyAmount > 0)
+				moneyAmount = (int)TheArchipelagoState->applySecondaryIncomeBonus(ownerPlayer, (UnsignedInt)moneyAmount);
+			ownerPlayer->getMoney()->deposit( moneyAmount );
+			ownerPlayer->getScoreKeeper()->addMoneyEarned( moneyAmount );
 		}
 
 		if (moneyAmount > 0 && getObject()->isLogicallyVisible())

@@ -29,8 +29,8 @@ class TestAnalyzeApHoldItems(unittest.TestCase):
         self.assertEqual(inv["sequentialTraps"]["count"], 2)
 
         perm_by_key = {x["key"]: x for x in inv["permanentRewards"]["items"]}
-        self.assertEqual(perm_by_key["vehicle_discount"]["status"], "paused")
-        self.assertEqual(perm_by_key["production"]["status"], "paused")
+        self.assertEqual(perm_by_key["vehicle_discount"]["status"], "active")
+        self.assertEqual(perm_by_key["production"]["status"], "active")
         self.assertEqual(perm_by_key["repairs"]["status"], "retired")
         self.assertEqual(perm_by_key["supply_yield"]["status"], "active")
 

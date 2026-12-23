@@ -393,49 +393,7 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	if (isChallengeCampaign && TheCampaignManager && TheCampaignManager->isVictorious()
 		&& TheArchipelagoState)
 	{
-		const Mission* mission = TheCampaignManager->getCurrentMission();
-		if ( TheArchipelagoState->hasVerifiedSlotData() )
-		{
-			const ArchipelagoSlotData* slotData = TheArchipelagoState->getSlotData();
-			const std::string leaf = APMapNames::leafFromPath(mission ? mission->m_mapName.str() : NULL);
-			const ArchipelagoSlotMap* selectedMap = slotData != NULL
-				? slotData->findMapByLeafName(AsciiString(leaf.c_str())) : NULL;
-			const std::string loadedLeaf = APMapNames::leafFromPath(TheGlobalData ? TheGlobalData->m_mapName.str() : NULL);
-			const ArchipelagoSlotMap* loadedMap = slotData != NULL
-				? slotData->findMapByLeafName(AsciiString(loadedLeaf.c_str())) : NULL;
-			// Boss is a mission, not a playable-general index. Only emit a selected
-			// mission key from verified slot data after the natural victory event.
-			if ( selectedMap && selectedMap == loadedMap && slotData->isMissionRuntimeKey(selectedMap->missionRuntimeKey) )
-				TheArchipelagoState->markRuntimeCheckComplete(selectedMap->missionRuntimeKey, AsciiString("mission-victory"));
-			else
-				DEBUG_LOG(("[Archipelago] No selected mission victory key for map %s", leaf.c_str()));
-		}
-		else if ( TheArchipelagoState->hasSlotDataReference() )
-		{
-			DEBUG_LOG(("[Archipelago] Mission victory ignored because slot-data reference is present but not verified"));
-		}
-		else if ( mission != NULL )
-		{
-			// Fallback local/demo mode: resolve canonical player-general-independent map slot
-			// (0..7, including Boss = 7) rather than (generalIndex * 10) + (missionNumber + 1) (HIGH-01).
-			static const char* const kCanonicalMapKeys[8] = {
-				"air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss"
-			};
-			const std::string fallbackLeaf = APMapNames::leafFromPath(mission->m_mapName.str());
-			Int mapSlot = -1;
-			for (Int slotIndex = 0; slotIndex < 8; ++slotIndex)
-			{
-				if (APMapNames::matches(kCanonicalMapKeys[slotIndex], fallbackLeaf.c_str()))
-				{
-					mapSlot = slotIndex;
-					break;
-				}
-			}
-			if (mapSlot >= 0)
-			{
-				TheArchipelagoState->markLocationComplete(270000000 + mapSlot);
-			}
-		}
+		TheArchipelagoState->recordChallengeMissionVictoryIfApplicable();
 	}
 
 

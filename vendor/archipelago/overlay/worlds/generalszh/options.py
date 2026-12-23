@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from Options import Choice, NamedRange, PerGameCommonOptions
+from Options import Choice, DefaultOnToggle, NamedRange, PerGameCommonOptions, Range, Toggle
 from .reward_options import RewardOptions
 
 
@@ -147,12 +147,47 @@ class UpgradeUnlockMode(Choice):
 
 
 class CampsPerMission(NamedRange):
-    """Choose 6-9 placed camps per mission. Authored preserves historical packages."""
+    """Choose 6-9 placed camps per mission. Auto resolves 7 (3E/2M/2H) and scales up to 9 by budget."""
     display_name='Camps Per Mission'
     range_start=6
     range_end=9
-    special_range_names={'authored':0}
+    special_range_names={'auto':0,'authored':0}
     default=0
+
+
+class PairSpecificCamps(Toggle):
+    """Make non-Boss camp checks separate per playable general and opponent pairing."""
+    display_name = 'Pair-Specific Camps'
+    default = 0
+
+
+class MedalsRequiredForBoss(Range):
+    """Number of Challenge General Victory Medals required to unlock the Boss General map."""
+    display_name = 'Victory Medals Required for Boss'
+    range_start = 4
+    range_end = 7
+    default = 7
+
+
+class CampCheckGranularity(Choice):
+    """Whether camp checks trigger per defeated unit or once on full camp clear."""
+    display_name = 'Camp Check Granularity'
+    option_auto = 0
+    option_per_unit = 1
+    option_per_camp = 2
+    default = option_auto
+
+
+class TechBuildingCaptureChecks(DefaultOnToggle):
+    """Include shared neutral Tech Building capture checks on each map."""
+    display_name = 'Tech Building Capture Checks'
+    default = 1
+
+
+class PerGeneralVictories(Toggle):
+    """Add additive per-general victory checks for every legal non-mirror matchup (Boss excluded)."""
+    display_name = 'Per-General Mission Victories'
+    default = 0
 
 
 class StartingReinforcements(Choice):
@@ -181,6 +216,11 @@ class ReinforcementItemCount(NamedRange):
 @dataclass
 class GeneralsZHOptions(RewardOptions, PerGameCommonOptions):
     mission_entry_mode: MissionEntryMode
+    pair_specific_camps: PairSpecificCamps
+    medals_required_for_boss: MedalsRequiredForBoss
+    camp_check_granularity: CampCheckGranularity
+    tech_building_capture_checks: TechBuildingCaptureChecks
+    per_general_victories: PerGeneralVictories
     starting_reinforcements: StartingReinforcements
     reinforcement_item_count: ReinforcementItemCount
     general_roster: GeneralRoster

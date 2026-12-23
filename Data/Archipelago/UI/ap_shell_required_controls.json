@@ -43,7 +43,8 @@
     "APMissionIntel.wnd:ButtonClusterMarker05",
     "APMissionIntel.wnd:ButtonClusterMarker06",
     "APMissionIntel.wnd:ButtonClusterMarker07",
-    "APMissionIntel.wnd:ButtonClusterMarker08"
+    "APMissionIntel.wnd:ButtonClusterMarker08",
+    "APMissionIntel.wnd:ButtonClusterMarker09"
   ],
   "APCheckTracker.wnd": [
     "APCheckTracker.wnd:APCheckTrackerParent",

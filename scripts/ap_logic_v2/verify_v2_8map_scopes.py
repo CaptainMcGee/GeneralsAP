@@ -1,74 +1,121 @@
-"""Build isolated 8-map Foundry candidate from terrain-audited Cluster Editor placements and verify all scopes.
+"""Verify 8-map Foundry candidate (9-12 candidate camps/map + Tech Buildings) across all scopes.
 
 Verifies headlessly (no game launch, no browser, no audio):
-  1. `foundry-content-v2-8maps.json` incorporates the exact terrain-audited `(x, y)` coordinates from `cluster-editor-8maps.json`
-     and passes `foundry_content.validate_bundle()`.
-  2. Exhaustive 54 `(USA, China, GLA)` general-trio x `(grouped, individual_shared)` + `all_nine` reachability check
-     (including the new `Income Buildings` + Hacker / Strategy Center / Palace Win gate on `superweapon` & `boss`!).
-  3. Real Archipelago `Main.main()` seed generation across ALL roster/item scopes:
-       - `one_per_faction` + `grouped` (`shared` entry) -> scaled cleanly to ~125 checks, 0 filler!
-       - `one_per_faction` + `individual_shared` (`shared` entry) -> scaled cleanly to ~155 checks, 0 filler!
-       - `all_nine` + `grouped` + `shared` research -> scaled cleanly to ~252 checks, 0 filler!
-       - `all_nine` + `grouped_per_general` + `shared` research -> scaled cleanly to ~308 checks, 0 filler!
-       - `all_nine` + `individual_shared` + `shared` research -> scaled cleanly to ~339 checks, 0 filler!
-       - `all_nine` + `individual_general` + `per_general` research -> full 354 checks, 0 filler!
-  4. Compiled `GeneralsAPBridge.exe --once` contract verification on BOTH `one_per_faction` (scaled camps/roots)
-     AND `all_nine` (`rosterScopePolicy` + `per_general` research + 48 camps)!
+  1. Reads `build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json`
+     read-only (never overwrites it), validates `foundry_content.validate_bundle()`,
+     verifies 9-12 camps/map (>=3E/3M/3H), 5-8 defenders/camp, `<1050u` mutual exclusion
+     metadata, and Tech Buildings allowlist.
+  2. Exhaustive 54 `(USA, China, GLA)` general-trio x `(grouped, individual_shared)` + `all_nine`
+     reachability check.
+  3. Real Archipelago `Main.main()` seed generation across R2-R5 scopes:
+       - default 3-gen (`7/map` shared, `per_unit`, ~30-40% persistent filler)
+       - `pair_specific_camps: on` (3-gen & `all_nine`, `per_camp` default, multi-pair Sphere-0)
+       - `camps_per_mission: 6..9`, `per_general_victories`, and maxed-out overflow warning
+  4. Compiled `GeneralsAPBridge.dll --once` contract verification across generated scopes.
 """
 from __future__ import annotations
 
-from copy import deepcopy
+import argparse
 import importlib
 import json
+import math
 import os
 from pathlib import Path
+import random as _py_random
 import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
 import types
-from zipfile import ZipFile
 
 REPO_19F6 = Path(__file__).resolve().parents[2]
 CAND_DIR = REPO_19F6 / "build/archipelago/v2-8map-candidate-20261205"
 AP_ROOT = REPO_19F6 / "build/archipelago/archipelago-worktree"
-PACKAGE_ZIP = REPO_19F6 / "build/archipelago/release-implementation-20261204-a/player-inspection/package/GeneralsAP-0.1.2-local-player-inspection.zip"
-
-sys.path.insert(0, str(REPO_19F6 / "scripts"))
-from ap_logic_v2.audit_50_seeds import BASE_BUNDLE_PATH, build_8map_48camp_bundle
+CAND_BUNDLE_PATH = CAND_DIR / "foundry-content-v2-8maps.json"
+BRIDGE_RELEASE_DIR = REPO_19F6 / "tools/bridge/GeneralsAPBridge/bin/Release/net8.0"
 
 
-def build_placed_8map_bundle() -> dict:
-    base_bundle = json.loads(BASE_BUNDLE_PATH.read_text(encoding="utf-8"))
-    bundle = build_8map_48camp_bundle(base_bundle)
-    editor_doc = json.loads((CAND_DIR / "cluster-editor-8maps.json").read_text(encoding="utf-8"))
-
-    pos_by_id = {}
-    for map_state in editor_doc["maps"].values():
-        for cl in map_state["clusters"]:
-            pos_by_id[cl["cluster_id"]] = cl
-
-    # Apply exact terrain-audited coordinates & radii to all 48 camps!
-    for camp in bundle["camps"]:
-        cid = camp["clusterId"]
-        assert cid in pos_by_id, f"Missing editor placement for {cid}"
-        pl = pos_by_id[cid]
-        camp["center"] = {"x": pl["x"], "y": pl["y"], "radius": pl["spread"]}
-        camp["defendRadius"] = pl["defend_radius"]
-        camp["maxChaseRadius"] = pl["chase_radius"]
-
-    # Recompute bundleHash and validate_bundle
-    sys.path.insert(0, str(AP_ROOT))
+def _ensure_overlay_imports():
+    if str(AP_ROOT) not in sys.path:
+        sys.path.insert(0, str(AP_ROOT))
     if "worlds" not in sys.modules:
         wpkg = types.ModuleType("worlds")
         wpkg.__path__ = [str(REPO_19F6 / "vendor/archipelago/overlay/worlds"), str(AP_ROOT / "worlds")]
         sys.modules["worlds"] = wpkg
-    fc_mod = importlib.import_module("worlds.generalszh.foundry_content")
-    bundle["bundleHash"] = fc_mod.digest({k: v for k, v in bundle.items() if k != "bundleHash"})
+    return importlib.import_module("worlds.generalszh.foundry_content")
+
+
+def _camps_conflict(a: dict, b: dict) -> bool:
+    if a["clusterId"] in (b.get("excludesClusterIds") or ()):
+        return True
+    if b["clusterId"] in (a.get("excludesClusterIds") or ()):
+        return True
+    ag = a.get("exclusionGroup")
+    bg = b.get("exclusionGroup")
+    return bool(ag and bg and ag == bg)
+
+
+def load_verified_8map_bundle() -> dict:
+    if not CAND_BUNDLE_PATH.is_file():
+        raise FileNotFoundError(f"Missing 8-map candidate bundle: {CAND_BUNDLE_PATH}")
+    bundle = json.loads(CAND_BUNDLE_PATH.read_text(encoding="utf-8"))
+    fc_mod = _ensure_overlay_imports()
     fc_mod.validate_bundle(bundle)
 
-    out_path = CAND_DIR / "foundry-content-v2-8maps.json"
-    out_path.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    constants = importlib.import_module("worlds.generalszh.constants")
+    ap_v2 = importlib.import_module("worlds.generalszh.ap_logic_v2")
+
+    by_map: dict[str, list[dict]] = {mk: [] for mk in constants.MAP_SLOTS}
+    for camp in bundle["camps"]:
+        by_map[camp["mapKey"]].append(camp)
+        assert 5 <= len(camp["units"]) <= 8, f"{camp['clusterId']} unit count {len(camp['units'])} outside 5..8"
+
+    summary_path = CAND_DIR / "placement-audit-summary.json"
+    thresholds_by_map = {mk: 520.0 for mk in constants.MAP_SLOTS}
+    if summary_path.is_file():
+        for entry in json.loads(summary_path.read_text(encoding="utf-8")):
+            thresholds_by_map[entry["mapKey"]] = float(entry["exclusionThreshold"])
+
+    for mk, camps in by_map.items():
+        assert 9 <= len(camps) <= 12, f"{mk}: expected 9..12 candidate camps, got {len(camps)}"
+        tiers = {t: sum(1 for c in camps if c["tier"] == t) for t in ("easy", "medium", "hard")}
+        for t in ("easy", "medium", "hard"):
+            assert tiers[t] >= 3, f"{mk}: expected >=3 {t} candidates, got {tiers[t]}"
+        threshold = thresholds_by_map.get(mk, 520.0)
+        for i in range(len(camps)):
+            ca = camps[i]
+            for cid in (ca.get("excludesClusterIds") or ()):
+                peer = next((c for c in camps if c["clusterId"] == cid), None)
+                assert peer is not None and ca["clusterId"] in (peer.get("excludesClusterIds") or ()), (
+                    f"{mk}: asymmetric excludesClusterIds between {ca['clusterId']} and {cid}"
+                )
+            for j in range(i + 1, len(camps)):
+                cb = camps[j]
+                dx = float(ca["center"]["x"]) - float(cb["center"]["x"])
+                dy = float(ca["center"]["y"]) - float(cb["center"]["y"])
+                dist = math.hypot(dx, dy)
+                if dist < threshold:
+                    assert _camps_conflict(ca, cb), (
+                        f"{mk}: {ca['clusterId']} & {cb['clusterId']} are {dist:.1f}u apart (<{threshold:.0f}u) without mutual exclusion"
+                    )
+
+    tech_buildings = bundle.get("techBuildings", [])
+    assert len(tech_buildings) >= 46, f"Expected >=46 authored Tech Buildings, got {len(tech_buildings)}"
+
+    # Verify seeded non-conflicting selection across 6..9 camps/map
+    for count in (6, 7, 8, 9):
+        sel = ap_v2.select_camps_v2(bundle, count, _py_random.Random(20261223 + count))
+        for mk in constants.MAP_SLOTS:
+            chosen = [c for c in sel["camps"] if c["mapKey"] == mk]
+            assert len(chosen) == count, f"{mk}: expected {count} selected camps, got {len(chosen)}"
+            for i in range(len(chosen)):
+                for j in range(i + 1, len(chosen)):
+                    assert not _camps_conflict(chosen[i], chosen[j]), (
+                        f"{mk} count={count}: selected mutually excluded pair {chosen[i]['clusterId']} & {chosen[j]['clusterId']}"
+                    )
+            if mk == "superweapon":
+                assert any(c["tier"] == "easy" and float(c["center"]["y"]) <= 1340.0 for c in chosen)
+
     return bundle
 
 
@@ -81,21 +128,14 @@ def verify_bridge(slot_data: dict, tag: str) -> str:
     bridge_dir.mkdir(parents=True)
     ap_dir.mkdir(parents=True)
 
-    built_bridge = REPO_19F6 / "tools/bridge/GeneralsAPBridge/bin/Release/net8.0"
-    if (built_bridge / "GeneralsAPBridge.dll").is_file():
-        for src in built_bridge.iterdir():
-            if src.is_file():
-                shutil.copy2(src, bridge_dir / src.name)
-    else:
-        with ZipFile(PACKAGE_ZIP) as zf:
-            for entry in zf.infolist():
-                if entry.filename.startswith("payload/Bridge/") and not entry.is_dir():
-                    dest = bridge_dir / entry.filename.removeprefix("payload/Bridge/")
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(zf.read(entry))
+    if not (BRIDGE_RELEASE_DIR / "GeneralsAPBridge.dll").is_file():
+        raise FileNotFoundError(f"Release GeneralsAPBridge.dll missing at {BRIDGE_RELEASE_DIR}")
+    for src in BRIDGE_RELEASE_DIR.iterdir():
+        if src.is_file():
+            shutil.copy2(src, bridge_dir / src.name)
 
     (ap_dir / "Seed-Slot-Data.json").write_text(json.dumps(slot_data, indent=2) + "\n", encoding="utf-8")
-    dotnet = shutil.which("dotnet")
+    dotnet = shutil.which("dotnet") or r"C:\Program Files\dotnet\dotnet.exe"
     proc = subprocess.run(
         [dotnet, str(bridge_dir / "GeneralsAPBridge.dll"), "--archipelago-dir", str(ap_dir), "--once"],
         capture_output=True, text=True, check=False, creationflags=0x08000000,
@@ -105,8 +145,12 @@ def verify_bridge(slot_data: dict, tag: str) -> str:
     return proc.stdout.strip()
 
 
-def main() -> None:
-    bundle = build_placed_8map_bundle()
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--skip-bridge", action="store_true", help="Skip running compiled GeneralsAPBridge.dll")
+    cli_args = parser.parse_args(argv)
+
+    bundle = load_verified_8map_bundle()
     ap_v2 = importlib.import_module("worlds.generalszh.ap_logic_v2")
     pr_mod = importlib.import_module("worlds.generalszh.permanent_rewards")
 
@@ -209,7 +253,7 @@ def main() -> None:
     from BaseClasses import CollectionState
 
     scope_matrix = [
-        ("one_per_faction_grouped", {
+        ("one_per_faction_grouped_default_7", {
             "reward_mode": "permanent", "content_mode": "combat_lab_v2", "mission_entry_mode": "shared",
             "general_roster": "one_per_faction", "unit_unlock_mode": "grouped",
             "upgrade_unlock_mode": "shared", "general_promotions": "shuffled_optional", "initial_cash": 5000,
@@ -229,13 +273,22 @@ def main() -> None:
             "general_roster": "one_per_faction", "unit_unlock_mode": "individual_shared",
             "upgrade_unlock_mode": "shared", "general_promotions": "shuffled_optional", "initial_cash": 5000,
         }),
+        ("one_per_faction_pair_specific_per_camp", {
+            "reward_mode": "permanent", "content_mode": "combat_lab_v2",
+            "pair_specific_camps": True, "mission_entry_mode": "pair_specific",
+            "camp_check_granularity": "auto", "medals_required_for_boss": 5,
+            "general_roster": "one_per_faction", "unit_unlock_mode": "grouped",
+            "upgrade_unlock_mode": "shared", "general_promotions": "shuffled_optional", "initial_cash": 5000,
+        }),
         ("all_nine_grouped_shared", {
             "reward_mode": "permanent", "content_mode": "combat_lab_v2", "mission_entry_mode": "shared",
             "general_roster": "all_nine", "camps_per_mission": 6, "unit_unlock_mode": "grouped",
             "upgrade_unlock_mode": "shared", "general_promotions": "shuffled_optional", "initial_cash": 5000,
         }),
-        ("all_nine_grouped_per_general", {
-            "reward_mode": "permanent", "content_mode": "combat_lab_v2", "mission_entry_mode": "shared",
+        ("all_nine_grouped_per_general_pair", {
+            "reward_mode": "permanent", "content_mode": "combat_lab_v2",
+            "pair_specific_camps": True, "mission_entry_mode": "pair_specific",
+            "per_general_victories": True, "medals_required_for_boss": 4,
             "general_roster": "all_nine", "camps_per_mission": 6, "unit_unlock_mode": "grouped_per_general",
             "upgrade_unlock_mode": "shared", "general_promotions": "shuffled_optional", "initial_cash": 5000,
         }),
@@ -245,9 +298,19 @@ def main() -> None:
             "upgrade_unlock_mode": "shared", "general_promotions": "shuffled_optional", "initial_cash": 5000,
         }),
         ("all_nine_individual_general_per_gen_upg", {
-            "reward_mode": "permanent", "content_mode": "combat_lab_v2", "mission_entry_mode": "shared",
-            "general_roster": "all_nine", "camps_per_mission": 6, "unit_unlock_mode": "individual_general",
+            "reward_mode": "permanent", "content_mode": "combat_lab_v2",
+            "pair_specific_camps": True, "mission_entry_mode": "pair_specific",
+            "general_roster": "all_nine", "camps_per_mission": 7, "unit_unlock_mode": "individual_general",
             "upgrade_unlock_mode": "per_general", "general_promotions": "shuffled_optional", "initial_cash": 4000,
+        }),
+        ("one_per_faction_maxed_overflow_warning", {
+            "reward_mode": "permanent", "content_mode": "combat_lab_v2",
+            "pair_specific_camps": True, "mission_entry_mode": "pair_specific",
+            "camp_check_granularity": "per_camp", "tech_building_capture_checks": False,
+            "general_roster": "one_per_faction", "camps_per_mission": 9,
+            "unit_unlock_mode": "individual_general", "upgrade_unlock_mode": "per_general",
+            "general_promotions": "shuffled_optional", "starting_reinforcements": "per_general",
+            "reinforcement_item_count": "all", "trap_percent": 10, "initial_cash": 4000,
         }),
     ]
 
@@ -256,6 +319,7 @@ def main() -> None:
     gen_dir = stage_dir / "Generated"
 
     for idx, (label, opts) in enumerate(scope_matrix):
+        print(f"[verify_v2_8map_scopes] ({idx + 1}/{len(scope_matrix)}) {label}...", flush=True)
         if players_dir.exists():
             shutil.rmtree(players_dir)
         players_dir.mkdir(parents=True)
@@ -280,7 +344,7 @@ def main() -> None:
         args.race = False
         args, rolled_seed = roll_options(args)
         args.outputname = f"{label}_{seed_num}"
-        args.skip_output = idx not in (0, 3, 5)
+        args.skip_output = idx not in (0, 4, 6)
 
         multi = generate_ap(args, seed=rolled_seed)
         assert multi.fulfills_accessibility(), f"{label} failed fulfills_accessibility()!"
@@ -293,9 +357,24 @@ def main() -> None:
         assert "Superweapon Buildings" in pool_rep["counts"] or "Superweapon Buildings" in pool_rep["precollected"], f"{label} missing Superweapon Buildings!"
         assert pool_rep["classifications"].get("Superweapon Buildings") == "progression", f"{label} Superweapon Buildings must be progression!"
         assert pool_rep["locationCount"] == pool_rep["itemCount"], f"{label} location/item mismatch!"
+        if label == "one_per_faction_grouped_default_7":
+            active_camps = sum(len(m["clusters"]) for m in world.fill_slot_data()["maps"].values())
+            assert active_camps == 56, f"Default 7/map expected 56 camps, got {active_camps}"
+            assert pool_rep["campCheckGranularity"] == "per_unit"
+            assert "Progressive Production" in pool_rep["counts"]
+            assert "Vehicle Discount" in pool_rep["counts"]
+            assert pool_rep["fillerCount"] > 0, "Expected persistent filler on default 7-camp seed"
+            assert (
+                pool_rep["counts"].get("Supply Drop Cash Crate", 0)
+                + pool_rep["counts"].get("General Experience Crate", 0)
+                == pool_rep["fillerCount"]
+            ), "Filler items must consist solely of Supply Drop Cash Crate and General Experience Crate"
+        if label == "one_per_faction_maxed_overflow_warning":
+            assert pool_rep["poolOverflowWarning"], f"{label} expected poolOverflowWarning=True!"
+            assert pool_rep["warnings"], f"{label} expected explicit overflow warning!"
 
         slot_data = dict(world.fill_slot_data())
-        bridge_out = verify_bridge(slot_data, label)
+        bridge_out = "skipped (--skip-bridge)" if cli_args.skip_bridge else verify_bridge(slot_data, label)
 
         s0 = [loc.name for loc in multi.get_reachable_locations(CollectionState(multi), 1) if loc.address is not None]
         spheres = list(multi.get_spheres())
@@ -304,8 +383,13 @@ def main() -> None:
             "seed": seed_num,
             "comfort": pool_rep.get("logicComfort", "standard"),
             "activeCamps": sum(len(m["clusters"]) for m in slot_data["maps"].values()),
+            "campCheckGranularity": pool_rep.get("campCheckGranularity"),
+            "pairSpecificCamps": pool_rep.get("pairSpecificCamps"),
             "totalLocations": pool_rep["locationCount"],
             "totalRealPermanentItems": pool_rep["itemCount"],
+            "fillerCount": pool_rep.get("fillerCount", 0),
+            "fillerRatio": pool_rep.get("fillerRatio", 0.0),
+            "poolOverflowWarning": bool(pool_rep.get("poolOverflowWarning")),
             "supplyCacheCount": pool_rep["counts"].get("Supply Cache", 0),
             "startingMoneyCopies": pool_rep["counts"].get("Progressive Starting Money", 0),
             "droppedOptionalCount": pool_rep.get("droppedOptionalCount", 0),
@@ -316,35 +400,46 @@ def main() -> None:
             "bridgeStatus": bridge_out,
         })
 
-    # Verify negative control: content_mode=combat_lab_v2 + reward_mode=existing MUST fail closed!
-    if players_dir.exists():
-        shutil.rmtree(players_dir)
-    players_dir.mkdir(parents=True)
-    (players_dir / "P1.json").write_text(json.dumps({
-        "name": "BadRewardMode",
-        "game": "Command & Conquer Generals: Zero Hour",
-        "Command & Conquer Generals: Zero Hour": {"reward_mode": "existing", "content_mode": "combat_lab_v2"},
-    }, indent=2) + "\n", encoding="utf-8")
-    bad_args = mystery_argparse([
-        "--player_files_path", str(players_dir), "--weights_file_path", "weights.yaml",
-        "--meta_file_path", "meta.yaml", "--outputpath", str(gen_dir), "--seed", "2026120799",
-        "--multi", "1", "--spoiler", "0", "--plando", "",
-    ])
-    bad_args.race = False
-    bad_args, bad_seed = roll_options(bad_args)
-    bad_args.skip_output = True
-    existing_refused = False
-    try:
-        generate_ap(bad_args, seed=bad_seed)
-    except ValueError as exc:
-        existing_refused = "reward_mode: permanent" in str(exc)
-    assert existing_refused, "combat_lab_v2 with reward_mode=existing must fail closed!"
+    # Verify negative controls:
+    # 1) content_mode=combat_lab_v2 + reward_mode=existing MUST fail closed!
+    # 2) pair_specific_camps=False with per-general modes MUST fail closed!
+    neg_cases = [
+        ("BadRewardMode", {"reward_mode": "existing", "content_mode": "combat_lab_v2"}, "reward_mode: permanent"),
+        ("BadUnitModeNoPair", {"reward_mode": "permanent", "content_mode": "combat_lab_v2", "unit_unlock_mode": "grouped_per_general", "pair_specific_camps": False}, "pair_specific_camps"),
+        ("BadUpgradeModeNoPair", {"reward_mode": "permanent", "content_mode": "combat_lab_v2", "upgrade_unlock_mode": "per_general", "pair_specific_camps": False}, "pair_specific_camps"),
+        ("BadEntryModeNoPair", {"reward_mode": "permanent", "content_mode": "combat_lab_v2", "mission_entry_mode": "pair_specific", "pair_specific_camps": False}, "pair_specific_camps"),
+    ]
+    neg_verified = {}
+    for neg_name, neg_opts, expected_substr in neg_cases:
+        if players_dir.exists():
+            shutil.rmtree(players_dir)
+        players_dir.mkdir(parents=True)
+        (players_dir / "P1.json").write_text(json.dumps({
+            "name": neg_name,
+            "game": "Command & Conquer Generals: Zero Hour",
+            "Command & Conquer Generals: Zero Hour": neg_opts,
+        }, indent=2) + "\n", encoding="utf-8")
+        bad_args = mystery_argparse([
+            "--player_files_path", str(players_dir), "--weights_file_path", "weights.yaml",
+            "--meta_file_path", "meta.yaml", "--outputpath", str(gen_dir), "--seed", "2026120799",
+            "--multi", "1", "--spoiler", "0", "--plando", "",
+        ])
+        bad_args.race = False
+        bad_args, bad_seed = roll_options(bad_args)
+        bad_args.skip_output = True
+        refused = False
+        try:
+            generate_ap(bad_args, seed=bad_seed)
+        except ValueError as exc:
+            refused = expected_substr in str(exc)
+        assert refused, f"{neg_name} did not fail closed with '{expected_substr}'"
+        neg_verified[neg_name] = refused
 
     report = {
         "ok": True,
         "reachabilityGapsAcross54Trios": 0,
         "negativeControlIncomeGateVerified": True,
-        "negativeControlExistingRewardModeRefused": existing_refused,
+        "negativeControlsVerified": neg_verified,
         "scopeMatrixResults": results,
     }
     (CAND_DIR / "multi_scope_verification.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

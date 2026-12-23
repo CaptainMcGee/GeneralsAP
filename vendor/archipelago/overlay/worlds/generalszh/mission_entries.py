@@ -21,18 +21,51 @@ ITEM_IDS.update({entry_item(m, g): 270190200 + i * 8 + MAP_SLOTS[m]
 
 
 def validate(policy, enabled=None):
-    if (not isinstance(policy, dict) or set(policy) != {
-            'schemaVersion', 'mode', 'startingGeneral', 'startingOpponent', 'enabledGenerals'}
-            or type(policy['schemaVersion']) is not int or policy['schemaVersion'] != 1
-            or policy['mode'] not in ('shared', 'pair_specific')):
+    if not isinstance(policy, dict) or type(policy.get('schemaVersion')) is not int:
         raise ValueError('Unsupported mission entry policy')
-    roster = validate_starter_generals(policy['enabledGenerals'])
-    g = policy['startingGeneral']
-    if (type(g) is not int or g not in roster or policy['startingOpponent'] not in MAIN_MAP_KEYS
-            or not native_general_can_enter(policy['startingOpponent'], GENERAL_KEYS[g])
-            or enabled is not None and tuple(enabled) != roster):
-        raise ValueError('Mission entry policy requires a compatible starting pair and enabled roster')
-    return policy
+    version = policy['schemaVersion']
+    if version == 1:
+        if (set(policy) != {'schemaVersion', 'mode', 'startingGeneral', 'startingOpponent', 'enabledGenerals'}
+                or policy['mode'] not in ('shared', 'pair_specific')):
+            raise ValueError('Unsupported mission entry policy')
+        roster = validate_starter_generals(policy['enabledGenerals'])
+        g = policy['startingGeneral']
+        if (type(g) is not int or g not in roster or policy['startingOpponent'] not in MAIN_MAP_KEYS
+                or not native_general_can_enter(policy['startingOpponent'], GENERAL_KEYS[g])
+                or enabled is not None and tuple(enabled) != roster):
+            raise ValueError('Mission entry policy requires a compatible starting pair and enabled roster')
+        return policy
+    if version == 2:
+        expected = {
+            'schemaVersion', 'mode', 'startingGeneral', 'startingOpponent',
+            'startingGenerals', 'startingPairs', 'enabledGenerals',
+        }
+        if set(policy) != expected or policy['mode'] not in ('shared', 'pair_specific'):
+            raise ValueError('Unsupported mission entry policy v2')
+        roster = validate_starter_generals(policy['enabledGenerals'])
+        pairs = policy['startingPairs']
+        if not isinstance(pairs, list) or not pairs:
+            raise ValueError('Mission entry policy v2 requires non-empty startingPairs')
+        seen_pairs = set()
+        for pair in pairs:
+            if not isinstance(pair, dict) or set(pair) != {'general', 'opponent'}:
+                raise ValueError('Invalid starting pair in mission entry policy v2')
+            pg, popp = pair['general'], pair['opponent']
+            if (type(pg) is not int or pg not in roster or popp not in MAIN_MAP_KEYS
+                    or not native_general_can_enter(popp, GENERAL_KEYS[pg])):
+                raise ValueError('Mission entry policy v2 has incompatible starting pair')
+            if (pg, popp) in seen_pairs:
+                raise ValueError('Duplicate starting pair in mission entry policy v2')
+            seen_pairs.add((pg, popp))
+        expected_gens = sorted({p['general'] for p in pairs})
+        if policy['startingGenerals'] != expected_gens:
+            raise ValueError('Mission entry policy v2 startingGenerals mismatch')
+        if (policy['startingGeneral'] != pairs[0]['general']
+                or policy['startingOpponent'] != pairs[0]['opponent']
+                or (enabled is not None and tuple(enabled) != roster)):
+            raise ValueError('Mission entry policy v2 startingGeneral/startingOpponent/roster mismatch')
+        return policy
+    raise ValueError('Unsupported mission entry policy')
 
 
 def selected(world):
@@ -42,7 +75,7 @@ def selected(world):
     return policy
 
 
-def make_policy(mode, enabled, rng, *, reachable=None, allow_external_start=False):
+def make_policy(mode, enabled, rng, *, reachable=None, allow_external_start=False, pair_specific_camps=False):
     roster = validate_starter_generals(enabled)
     legal = [(g, m) for g in roster for m in MAIN_MAP_KEYS if native_general_can_enter(m, GENERAL_KEYS[g])]
     eligible = legal if reachable is None else [(g, m) for g, m in legal if reachable(g, m)]
@@ -50,9 +83,43 @@ def make_policy(mode, enabled, rng, *, reachable=None, allow_external_start=Fals
         if not allow_external_start:
             raise ValueError('No legal starting pair has a reachable authored first check with the actual starting inventory')
         eligible = legal  # Other AP worlds may deliver the missing progression.
-    g, opponent = rng.choice(eligible)
-    return validate(dict(schemaVersion=1, mode=mode, startingGeneral=g,
-                         startingOpponent=opponent, enabledGenerals=list(roster)))
+    if not pair_specific_camps:
+        g, opponent = rng.choice(eligible)
+        return validate(dict(schemaVersion=1, mode=mode, startingGeneral=g,
+                             startingOpponent=opponent, enabledGenerals=list(roster)))
+
+    # Sphere-0 pacing for pair_specific_camps:
+    # - 1 entry per faction (3 pairings) on all_nine
+    # - 2-3 unlocked entries across distinct factions on 3-gen rosters
+    chosen = []
+    used_opponents = set()
+    by_faction = {}
+    for pair in eligible:
+        by_faction.setdefault(pair[0] // 3, []).append(pair)
+    for faction_idx in sorted(by_faction):
+        candidates = [p for p in by_faction[faction_idx] if p[1] not in used_opponents]
+        if not candidates:
+            candidates = by_faction[faction_idx]
+        pick = rng.choice(candidates)
+        chosen.append(pick)
+        used_opponents.add(pick[1])
+    if len(chosen) < 2 and len(eligible) >= 2:
+        remaining = [p for p in eligible if p not in chosen and p[1] not in used_opponents]
+        if not remaining:
+            remaining = [p for p in eligible if p not in chosen]
+        chosen.append(rng.choice(remaining))
+    chosen.sort(key=lambda pair: (pair[0], MAIN_MAP_KEYS.index(pair[1])))
+    starting_pairs = [{'general': g, 'opponent': opp} for g, opp in chosen]
+    starting_generals = sorted({g for g, _ in chosen})
+    return validate(dict(
+        schemaVersion=2,
+        mode=mode,
+        startingGeneral=starting_pairs[0]['general'],
+        startingOpponent=starting_pairs[0]['opponent'],
+        startingGenerals=starting_generals,
+        startingPairs=starting_pairs,
+        enabledGenerals=list(roster),
+    ))
 
 
 def start_predicate(world, entry_mode='shared'):
@@ -106,11 +173,19 @@ def pool_items(policy):
 
 def starting_items(policy):
     validate(policy)
-    g = GENERAL_KEYS[policy['startingGeneral']]
-    return (general_item(g), entry_item(policy['startingOpponent'], g if policy['mode'] == 'pair_specific' else None))
+    if policy['schemaVersion'] == 1:
+        g = GENERAL_KEYS[policy['startingGeneral']]
+        return (general_item(g), entry_item(policy['startingOpponent'], g if policy['mode'] == 'pair_specific' else None))
+    items = []
+    for g_idx in policy['startingGenerals']:
+        items.append(general_item(GENERAL_KEYS[g_idx]))
+    for pair in policy['startingPairs']:
+        g = GENERAL_KEYS[pair['general']]
+        items.append(entry_item(pair['opponent'], g if policy['mode'] == 'pair_specific' else None))
+    return tuple(dict.fromkeys(items))
 
 
-def can_enter(policy, state, player, general, opponent):
+def can_enter(policy, state, player, general, opponent, *, medals_required=7):
     if not native_general_can_enter(opponent, general):
         return False
     if policy is None:
@@ -119,7 +194,7 @@ def can_enter(policy, state, player, general, opponent):
     if GENERAL_KEYS.index(general) not in policy['enabledGenerals'] or not state.has(general_item(general), player):
         return False
     if opponent == 'boss':
-        return state.has_all(tuple(VICTORY_MEDAL_ITEM_NAMES.values()), player)
+        return sum(1 for m in VICTORY_MEDAL_ITEM_NAMES.values() if state.has(m, player)) >= medals_required
     return state.has(entry_item(opponent, general if policy['mode'] == 'pair_specific' else None), player)
 
 

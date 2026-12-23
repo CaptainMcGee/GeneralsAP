@@ -1,14 +1,16 @@
 """Headless 50-Seed Archipelago Fill, Sphere Playthrough, and Bridge Contract Audit for AP Logic v2.
 
 Runs 100% offline/headless (no game window, no audio, no network sockets):
-  - 25 seeds on the current 3-camp Tank slice (31 locations, mixed entry/promotion/cash options).
-  - 25 seeds on a full 8-map, 48-camp (2 Easy + 2 Medium + 2 Hard per map) Zero Hour candidate world
-    with `mission_entry_mode: shared` and random USA/China/GLA general trios.
-  - Verifies generated `slot_data` directly through the compiled `GeneralsAPBridge.exe --once` binary.
+  - 25 seeds on the 8-map 94-candidate-camp + 46-Tech-Building world (3-general modes across
+    dynamic 6-9 camps/map, shared/pair_specific, per_unit/per_camp, tight/standard/comfortable, low cash).
+  - 25 seeds on the full 8-map 94-candidate-camp + 46-Tech-Building world (all_nine & mixed scopes,
+    per_general_victories, medals_required_for_boss 4..7, tech_building_capture_checks, random trios).
+  - Verifies generated `slot_data` directly through the compiled `GeneralsAPBridge.dll --once` binary.
   - Records sphere counts, Sphere-0 reachable check counts, zero-softlock proof, and sample war-plan walkthroughs.
 """
 from __future__ import annotations
 
+import argparse
 from collections import Counter
 from copy import deepcopy
 import json
@@ -18,14 +20,13 @@ import shutil
 import subprocess
 import sys
 import types
-from zipfile import ZipFile
 
 REPO_19F6 = Path(__file__).resolve().parents[2]
 OUT_DIR = REPO_19F6 / "build/archipelago/ap-logic-v2-20261205"
 AUDIT_DIR = OUT_DIR / "seed-audit-50"
 AP_ROOT = REPO_19F6 / "build/archipelago/archipelago-worktree"
-PACKAGE_ZIP = REPO_19F6 / "build/archipelago/release-implementation-20261204-a/player-inspection/package/GeneralsAP-0.1.2-local-player-inspection.zip"
-BASE_BUNDLE_PATH = REPO_19F6 / "build/archipelago/release-implementation-20261204-a/current-apworld/generalszh/data/foundry-content.json"
+BRIDGE_RELEASE_DIR = REPO_19F6 / "tools/bridge/GeneralsAPBridge/bin/Release/net8.0"
+CAND_8MAP_BUNDLE_PATH = REPO_19F6 / "build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json"
 
 # Authentic themed 6-camp rosters per Challenge map (2 Easy, 2 Medium, 2 Hard) using verified defender templates
 THEMED_8MAP_CAMPS = {
@@ -379,16 +380,16 @@ def verify_bridge_accepts_slot_data(slot_data: dict, work_dir: Path) -> str:
     bridge_dir.mkdir(parents=True)
     ap_dir.mkdir(parents=True)
 
-    with ZipFile(PACKAGE_ZIP) as zf:
-        for entry in zf.infolist():
-            if entry.filename.startswith("payload/Bridge/") and not entry.is_dir():
-                target = bridge_dir / entry.filename.removeprefix("payload/Bridge/")
-                target.write_bytes(zf.read(entry))
+    if not (BRIDGE_RELEASE_DIR / "GeneralsAPBridge.dll").is_file():
+        raise FileNotFoundError(f"Release GeneralsAPBridge.dll missing at {BRIDGE_RELEASE_DIR}")
+    for src in BRIDGE_RELEASE_DIR.iterdir():
+        if src.is_file():
+            shutil.copy2(src, bridge_dir / src.name)
 
     slot_path = ap_dir / "Seed-Slot-Data.json"
     slot_path.write_text(json.dumps(slot_data, indent=2) + "\n", encoding="utf-8")
 
-    dotnet = shutil.which("dotnet")
+    dotnet = shutil.which("dotnet") or r"C:\Program Files\dotnet\dotnet.exe"
     proc = subprocess.run(
         [dotnet, str(bridge_dir / "GeneralsAPBridge.dll"), "--archipelago-dir", str(ap_dir), "--once"],
         capture_output=True,
@@ -401,29 +402,40 @@ def verify_bridge_accepts_slot_data(slot_data: dict, work_dir: Path) -> str:
     return proc.stdout.strip()
 
 
-def main():
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--skip-bridge", action="store_true", help="Skip compiled GeneralsAPBridge.dll checks")
+    cli_args = parser.parse_args(argv)
+
     if AUDIT_DIR.exists():
         shutil.rmtree(AUDIT_DIR)
     AUDIT_DIR.mkdir(parents=True)
 
-    base_bundle = json.loads(BASE_BUNDLE_PATH.read_text(encoding="utf-8"))
+    full_bundle = json.loads(CAND_8MAP_BUNDLE_PATH.read_text(encoding="utf-8"))
 
-    # 1. 25 seeds on the current 3-camp Tank slice (31 locations)
-    stage_tank = AUDIT_DIR / "stage-tank-31"
-    stage_apworld_dir(stage_tank, base_bundle)
-    tank_configs = []
+    # 1. 25 seeds on the full 8-map bundle across 3-general options (comfort, entry, per_unit/per_camp, low cash)
+    stage_3gen = AUDIT_DIR / "stage-8map-3gen"
+    stage_apworld_dir(stage_3gen, full_bundle)
+    configs_3gen = []
     for i in range(25):
         promo = ("earned", "shuffled", "shuffled_optional")[i % 3]
         cash = 3500 if (i % 5 == 4) else 5000
-        # A 31-location single-map slice has 29 core items when `shared` entry (+8 items) is active;
-        # use `legacy` entry when also stacking shuffled promotions (+5) or low-cash (+3) on the 31-loc slice.
-        entry = "legacy" if (promo == "shuffled" or cash < 5000 or i % 2 == 1) else "shared"
-        tank_configs.append({
+        comfort = ("tight", "standard", "comfortable")[i % 3]
+        pair_camps = (i % 3 == 2)
+        entry_mode = "pair_specific" if pair_camps else ("legacy" if i % 6 == 1 else "shared")
+        gran = "per_camp" if (pair_camps and i % 2 == 0) else "per_unit"
+        configs_3gen.append({
             "seed": 2026120500 + i,
             "options": {
                 "content_mode": "combat_lab_v2",
                 "reward_mode": "permanent",
-                "mission_entry_mode": entry,
+                "logic_comfort": comfort,
+                "mission_entry_mode": entry_mode,
+                "pair_specific_camps": pair_camps,
+                "camp_check_granularity": gran,
+                "camps_per_mission": ("auto", 6, 7, 8, 9)[i % 5],
+                "medals_required_for_boss": 4 + (i % 4),
+                "tech_building_capture_checks": (i % 5 != 3),
                 "general_promotions": promo,
                 "initial_cash": cash,
                 "starting_generals_usa": "random",
@@ -431,25 +443,37 @@ def main():
                 "starting_generals_gla": "random",
             },
         })
-    res_tank = run_seed_batch("tank_slice_31_locs", stage_tank, tank_configs)
-    tank_slot = res_tank.pop("_firstSlotData")
-    bridge_tank_msg = verify_bridge_accepts_slot_data(tank_slot, AUDIT_DIR / "bridge-verify-tank")
+    res_3gen = run_seed_batch("full_8map_3gen_25", stage_3gen, configs_3gen)
+    slot_3gen = res_3gen.pop("_firstSlotData")
+    bridge_3gen_msg = (
+        "skipped (--skip-bridge)"
+        if cli_args.skip_bridge
+        else verify_bridge_accepts_slot_data(slot_3gen, AUDIT_DIR / "bridge-verify-3gen")
+    )
 
-    # 2. 25 seeds on the full 8-map, 48-camp (351+ locations) Zero Hour candidate world!
-    full_bundle = build_8map_48camp_bundle(base_bundle)
-    stage_full = AUDIT_DIR / "stage-8map-48camps"
+    # 2. 25 seeds on the full 8-map 94-candidate-camp + 46-Tech-Building Zero Hour world (all_nine & mixed scopes)
+    stage_full = AUDIT_DIR / "stage-8map-v2"
     stage_apworld_dir(stage_full, full_bundle)
     full_configs = []
     for i in range(25):
         promo = ("shuffled_optional", "earned", "shuffled")[i % 3]
-        unit_mode = "individual_shared" if (i % 4 == 3) else "grouped"
+        pair_camps = (i % 5 == 4)
+        entry_mode = "pair_specific" if pair_camps else "shared"
+        unit_mode = "grouped_per_general" if pair_camps else ("individual_shared" if (i % 4 == 3) else "grouped")
+        camps_opt = ("auto", 6, 7, 8, 9)[i % 5]
         cash = 4000 if (i % 6 == 5) else 5000
         full_configs.append({
             "seed": 2026120600 + i,
             "options": {
                 "content_mode": "combat_lab_v2",
                 "reward_mode": "permanent",
-                "mission_entry_mode": "shared",
+                "general_roster": "all_nine" if (i % 3 == 0) else "one_per_faction",
+                "pair_specific_camps": pair_camps,
+                "mission_entry_mode": entry_mode,
+                "camps_per_mission": camps_opt,
+                "medals_required_for_boss": 4 + (i % 4),
+                "tech_building_capture_checks": (i % 7 != 6),
+                "per_general_victories": (i % 6 == 0),
                 "general_promotions": promo,
                 "unit_unlock_mode": unit_mode,
                 "initial_cash": cash,
@@ -459,18 +483,22 @@ def main():
                 "starting_generals_gla": "random",
             },
         })
-    res_full = run_seed_batch("full_8map_48camps", stage_full, full_configs)
+    res_full = run_seed_batch("full_8map_v2_dynamic", stage_full, full_configs)
     full_slot = res_full.pop("_firstSlotData")
-    bridge_full_msg = verify_bridge_accepts_slot_data(full_slot, AUDIT_DIR / "bridge-verify-8map")
+    bridge_full_msg = (
+        "skipped (--skip-bridge)"
+        if cli_args.skip_bridge
+        else verify_bridge_accepts_slot_data(full_slot, AUDIT_DIR / "bridge-verify-8map")
+    )
 
     report = {
         "totalSeedsRun": 50,
-        "totalSeedsPassed": res_tank["seedsPassed"] + res_full["seedsPassed"],
+        "totalSeedsPassed": res_3gen["seedsPassed"] + res_full["seedsPassed"],
         "bridgeVerification": {
-            "tank31SlotAccepted": bridge_tank_msg,
-            "full8Map48CampSlotAccepted": bridge_full_msg,
+            "full8Map3GenSlotAccepted": bridge_3gen_msg,
+            "full8MapV2SlotAccepted": bridge_full_msg,
         },
-        "batches": [res_tank, res_full],
+        "batches": [res_3gen, res_full],
     }
     (OUT_DIR / "audit_50_seeds_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))

@@ -245,6 +245,14 @@ void ArchipelagoSlotData::reset()
 	m_upgradeMode = "legacy";
 	m_seedStarters.clear();
 	m_missionEntryPolicy = APMissionEntry::Policy();
+	m_expandedRewardsPolicy = APExpandedRewards::Policy();
+	m_fillerPolicy = APFillerPolicy::Policy();
+	m_medalsRequiredForBoss = 7;
+	m_campCheckGranularity = "per_unit";
+	m_pairSpecificCamps = FALSE;
+	m_techBuildingChecksEnabled = FALSE;
+	m_perGeneralVictoriesEnabled = FALSE;
+	m_warnings.clear();
 	m_moneyPolicy = APMoneyPolicy::Policy();
 	m_unitPolicy = APIndividualUnits::Policy();
 	m_workPolicy = APWorkRewards::Policy();
@@ -389,6 +397,23 @@ Bool ArchipelagoSlotData::loadFromFile(
 	if ( m_version == 3 )
 	{
 		if (!APMissionEntry::read(root, m_missionEntryPolicy, error)) { errorMessage = error.c_str(); return FALSE; }
+		if (!APExpandedRewards::read(root, m_expandedRewardsPolicy, error)) { errorMessage = error.c_str(); return FALSE; }
+		if (!APFillerPolicy::read(root, m_fillerPolicy, error)) { errorMessage = error.c_str(); return FALSE; }
+		if (const JsonValue* mrb = root.get("medalsRequiredForBoss"))
+			m_medalsRequiredForBoss = (Int)mrb->numberValue;
+		if (const JsonValue* ccg = root.get("campCheckGranularity"))
+			m_campCheckGranularity = AsciiString(ccg->stringValue.c_str());
+		if (const JsonValue* psc = root.get("pairSpecificCamps"))
+			m_pairSpecificCamps = psc->boolValue ? TRUE : FALSE;
+		if (const JsonValue* tbce = root.get("techBuildingChecksEnabled"))
+			m_techBuildingChecksEnabled = tbce->boolValue ? TRUE : FALSE;
+		if (const JsonValue* pgve = root.get("perGeneralVictoriesEnabled"))
+			m_perGeneralVictoriesEnabled = pgve->boolValue ? TRUE : FALSE;
+		if (const JsonValue* warns = root.get("warnings"))
+		{
+			for (size_t wi = 0; wi < warns->arrayValue.size(); ++wi)
+				m_warnings.push_back(AsciiString(warns->arrayValue[wi].stringValue.c_str()));
+		}
 		if(!APMoneyPolicy::read(root,m_moneyPolicy,error)) {errorMessage=error.c_str();return FALSE;}
 		if(!APIndividualUnits::read(root,m_unitPolicy,error)) {errorMessage=error.c_str();return FALSE;}
 		if(!APSupplyEconomy::read(root,m_supplyPolicy,error)) {errorMessage=error.c_str();return FALSE;}
@@ -409,7 +434,7 @@ Bool ArchipelagoSlotData::loadFromFile(
 		for (const auto& general : root.get("starterGenerals")->arrayValue)
 			m_seedStarters.insert((Int)general.numberValue);
 	}
-	else if (root.get("rosterScopePolicy") || root.get("trapPolicy") || root.get("unitSupportPolicy") || root.get("supplyEconomyPolicy") || root.get("workRewardPolicy") || root.get("unitUnlockPolicy") || root.get("startingMoneyPolicy") || root.get("promotionPolicy") || root.get("upgradePolicy"))
+	else if (root.get("expandedRewardsPolicy") || root.get("fillerPolicy") || root.get("rosterScopePolicy") || root.get("trapPolicy") || root.get("unitSupportPolicy") || root.get("supplyEconomyPolicy") || root.get("workRewardPolicy") || root.get("unitUnlockPolicy") || root.get("startingMoneyPolicy") || root.get("promotionPolicy") || root.get("upgradePolicy"))
 	{
 		errorMessage = "Promotion policy requires Foundry v3";
 		return FALSE;
@@ -516,6 +541,24 @@ Bool ArchipelagoSlotData::loadFromFile(
 				readRequiredInt(scaling, "veterancyRank", cluster.veterancyRank, error);
 				readRequiredReal(clusterObj, "defendRadius", cluster.defendRadius, error);
 				readRequiredReal(clusterObj, "maxChaseRadius", cluster.maxChaseRadius, error);
+				cluster.checkMode = m_campCheckGranularity;
+				readOptionalString(clusterObj, "checkMode", cluster.checkMode);
+				if (cluster.checkMode.isEmpty())
+					cluster.checkMode = m_campCheckGranularity;
+				readOptionalString(clusterObj, "clearRuntimeKey", cluster.clearRuntimeKey);
+				Bool hasClearLoc = FALSE;
+				readOptionalInt(clusterObj, "clearApLocationId", cluster.clearApLocationId, hasClearLoc);
+			}
+
+			const Bool isPairMap = m_pairSpecificCamps && mapData.mapKey.compareNoCase("boss") != 0;
+			const Bool isPerCamp = cluster.checkMode.compareNoCase("per_camp") == 0;
+			if (!isPairMap && isPerCamp && cluster.clearRuntimeKey.isNotEmpty())
+			{
+				if (!m_runtimeKeys.insert(cluster.clearRuntimeKey).second)
+				{
+					errorMessage.format("duplicate runtime key: %s", cluster.clearRuntimeKey.str());
+					return FALSE;
+				}
 			}
 
 			const JsonValue* units = clusterObj.get( "units" );
@@ -550,12 +593,70 @@ Bool ArchipelagoSlotData::loadFromFile(
 					for (const JsonValue& value : unitObj.get("weaponSetFlags")->arrayValue)
 						unit.weaponSetFlags.push_back(AsciiString(value.stringValue.c_str()));
 				}
-				if ( !m_runtimeKeys.insert( unit.runtimeKey ).second )
+				if ( !isPairMap && !isPerCamp )
 				{
-					errorMessage.format( "duplicate runtime key: %s", unit.runtimeKey.str() );
-					return FALSE;
+					if ( !m_runtimeKeys.insert( unit.runtimeKey ).second )
+					{
+						errorMessage.format( "duplicate runtime key: %s", unit.runtimeKey.str() );
+						return FALSE;
+					}
 				}
 				cluster.units.push_back( unit );
+			}
+
+			if ( isPairMap )
+			{
+				const JsonValue* pairChecks = clusterObj.get( "pairChecks" );
+				if ( pairChecks != NULL && pairChecks->type == JsonValue::JSON_OBJECT )
+				{
+					for ( std::map<std::string, JsonValue>::const_iterator pcIt = pairChecks->objectValue.begin(); pcIt != pairChecks->objectValue.end(); ++pcIt )
+					{
+						const JsonValue& pcObj = pcIt->second;
+						ArchipelagoSlotPairChecks pc;
+						if ( !readRequiredInt( pcObj, "general", pc.general, error )
+							|| !readRequiredString( pcObj, "generalKey", pc.generalKey, error ) )
+						{
+							errorMessage = error.c_str();
+							return FALSE;
+						}
+						if ( isPerCamp )
+						{
+							if ( !readRequiredString( pcObj, "clearRuntimeKey", pc.clearRuntimeKey, error )
+								|| !readRequiredInt( pcObj, "clearApLocationId", pc.clearApLocationId, error ) )
+							{
+								errorMessage = error.c_str();
+								return FALSE;
+							}
+							if ( !m_runtimeKeys.insert( pc.clearRuntimeKey ).second )
+							{
+								errorMessage.format( "duplicate runtime key: %s", pc.clearRuntimeKey.str() );
+								return FALSE;
+							}
+						}
+						else if ( const JsonValue* pcUnits = pcObj.get( "units" ) )
+						{
+							for ( size_t uIdx = 0; uIdx < pcUnits->arrayValue.size(); ++uIdx )
+							{
+								const JsonValue& puObj = pcUnits->arrayValue[uIdx];
+								ArchipelagoSlotPairUnitCheck pu;
+								if ( !readRequiredString( puObj, "unitKey", pu.unitKey, error )
+									|| !readRequiredString( puObj, "runtimeKey", pu.runtimeKey, error )
+									|| !readRequiredInt( puObj, "apLocationId", pu.apLocationId, error ) )
+								{
+									errorMessage = error.c_str();
+									return FALSE;
+								}
+								if ( !m_runtimeKeys.insert( pu.runtimeKey ).second )
+								{
+									errorMessage.format( "duplicate runtime key: %s", pu.runtimeKey.str() );
+									return FALSE;
+								}
+								pc.units.push_back( pu );
+							}
+						}
+						cluster.pairChecks[pc.generalKey] = pc;
+					}
+				}
 			}
 			mapData.clusters.push_back( cluster );
 		}
@@ -587,12 +688,47 @@ Bool ArchipelagoSlotData::loadFromFile(
 				}
 				readOptionalString( capturedObj, "template", captured.templateName );
 				readOptionalString( capturedObj, "authorStatus", captured.authorStatus );
+				readOptionalString( capturedObj, "safetyTier", captured.safetyTier );
+				if ( const JsonValue* posObj = capturedObj.get( "position" ); posObj && posObj->type == JsonValue::JSON_OBJECT )
+				{
+					Bool hasX = FALSE, hasY = FALSE;
+					readOptionalReal( *posObj, "x", captured.position.x, hasX );
+					readOptionalReal( *posObj, "y", captured.position.y, hasY );
+					captured.hasPosition = hasX && hasY;
+				}
+				if ( const JsonValue* irVal = capturedObj.get( "islandRestricted" ); irVal && irVal->type == JsonValue::JSON_BOOL )
+					captured.islandRestricted = irVal->boolValue ? TRUE : FALSE;
 				if ( !m_runtimeKeys.insert( captured.runtimeKey ).second )
 				{
 					errorMessage.format( "duplicate runtime key: %s", captured.runtimeKey.str() );
 					return FALSE;
 				}
 				mapData.capturedBuildings.push_back( captured );
+			}
+		}
+
+		const JsonValue* perGeneralVictories = mapObj.get( "perGeneralVictories" );
+		if ( perGeneralVictories != NULL && perGeneralVictories->type == JsonValue::JSON_ARRAY )
+		{
+			for ( size_t pgvIndex = 0; pgvIndex < perGeneralVictories->arrayValue.size(); ++pgvIndex )
+			{
+				const JsonValue& pgvObj = perGeneralVictories->arrayValue[pgvIndex];
+				ArchipelagoSlotPerGeneralVictory pgv;
+				if ( !readRequiredInt( pgvObj, "general", pgv.general, error )
+					|| !readRequiredString( pgvObj, "generalKey", pgv.generalKey, error )
+					|| !readRequiredString( pgvObj, "runtimeKey", pgv.runtimeKey, error )
+					|| !readRequiredInt( pgvObj, "apLocationId", pgv.apLocationId, error ) )
+				{
+					errorMessage = error.c_str();
+					return FALSE;
+				}
+				if ( !m_runtimeKeys.insert( pgv.runtimeKey ).second )
+				{
+					errorMessage.format( "duplicate runtime key: %s", pgv.runtimeKey.str() );
+					return FALSE;
+				}
+				m_missionRuntimeKeys.insert( pgv.runtimeKey );
+				mapData.perGeneralVictories.push_back( pgv );
 			}
 		}
 
@@ -663,7 +799,8 @@ Int ArchipelagoSlotData::getFutureLocationCount() const
 	Int count = 0;
 	for ( size_t i = 0; i < m_maps.size(); ++i )
 	{
-		count += static_cast<Int>( m_maps[i].capturedBuildings.size() );
+		if ( !m_techBuildingChecksEnabled )
+			count += static_cast<Int>( m_maps[i].capturedBuildings.size() );
 		count += static_cast<Int>( m_maps[i].supplyPileThresholds.size() );
 	}
 	return count;

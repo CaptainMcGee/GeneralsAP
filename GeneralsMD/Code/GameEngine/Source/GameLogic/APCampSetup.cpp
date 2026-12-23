@@ -39,7 +39,7 @@ void APCampSetup::reset()
     m_preparedRoot.clear();
 }
 
-Bool APCampSetup::configure(const ArchipelagoSlotMap& map)
+Bool APCampSetup::configure(const ArchipelagoSlotMap& map, const AsciiString& playingGeneralKey, Bool pairSpecificCamps)
 {
     reset();
     // The generated correction is separate from retail objects and is only loaded
@@ -59,26 +59,53 @@ Bool APCampSetup::configure(const ArchipelagoSlotMap& map)
     try { ini.load("Data\\APCampMarauder.ini", INI_LOAD_CREATE_OVERRIDES, NULL); }
     catch (...) { reset(); return FALSE; }
     if (!TheThingFactory->findTemplate("CombatLab_GLATankMarauder")) return FALSE;
+    const Bool usePair = pairSpecificCamps && map.mapKey.compareNoCase("boss") != 0;
     for (const auto& source : map.clusters) m_camps.insert(std::make_pair(source.clusterKey, source));
-    for (const auto& pair : m_camps) for (const auto& unit : pair.second.units)
+    for (const auto& pair : m_camps)
     {
         const auto& camp = pair.second;
-        const ThingTemplate* original = TheThingFactory->findTemplate(unit.defenderTemplate);
-        if (!original || !correctedTemplate(original)) { reset(); return FALSE; }
-        for (const auto& upgrade : unit.upgrades)
-            if (!TheUpgradeCenter || !TheUpgradeCenter->findUpgrade(upgrade)) { reset(); return FALSE; }
-        std::vector<std::string> upgrades, flags;
-        for (const auto& value : unit.upgrades) upgrades.push_back(value.str());
-        for (const auto& value : unit.weaponSetFlags) flags.push_back(value.str());
-        if (!APCampLoadout::validate(unit.defenderTemplate.str(), upgrades, flags)) { reset(); return FALSE; }
-        bool one = false, two = false;
-        for (const auto& flag : unit.weaponSetFlags)
+        const Bool isPerCamp = camp.checkMode.compareNoCase("per_camp") == 0;
+        std::map<AsciiString, ArchipelagoSlotPairChecks>::const_iterator pcIt = usePair
+            ? camp.pairChecks.find(playingGeneralKey) : camp.pairChecks.end();
+        if (usePair && !camp.pairChecks.empty() && pcIt == camp.pairChecks.end())
         {
-            const int kind = APCampProfile::weaponFlag(flag.str());
-            if (!kind) { reset(); return FALSE; }
-            one |= kind == 1; two |= kind == 2;
+            reset();
+            return FALSE;
         }
-        if ((one && two) || !m_roots.insert(std::make_pair(unit.runtimeKey, Root{unit, &camp})).second) { reset(); return FALSE; }
+        for (size_t uIdx = 0; uIdx < camp.units.size(); ++uIdx)
+        {
+            ArchipelagoSlotUnit unit = camp.units[uIdx];
+            if (usePair && pcIt != camp.pairChecks.end())
+            {
+                if (!isPerCamp)
+                {
+                    if (uIdx >= pcIt->second.units.size()) { reset(); return FALSE; }
+                    unit.runtimeKey = pcIt->second.units[uIdx].runtimeKey;
+                    unit.apLocationId = pcIt->second.units[uIdx].apLocationId;
+                }
+                else
+                {
+                    unit.runtimeKey.format("cluster.%s.g%s.%s.%s",
+                        map.mapKey.str(), playingGeneralKey.str(), camp.clusterKey.str(), unit.unitKey.str());
+                }
+            }
+            const ThingTemplate* original = TheThingFactory->findTemplate(unit.defenderTemplate);
+            if (!original || !correctedTemplate(original)) { reset(); return FALSE; }
+            for (const auto& upgrade : unit.upgrades)
+                if (!TheUpgradeCenter || !TheUpgradeCenter->findUpgrade(upgrade)) { reset(); return FALSE; }
+            std::vector<std::string> upgrades, flags;
+            for (const auto& value : unit.upgrades) upgrades.push_back(value.str());
+            for (const auto& value : unit.weaponSetFlags) flags.push_back(value.str());
+            if (!APCampLoadout::validate(unit.defenderTemplate.str(), upgrades, flags)) { reset(); return FALSE; }
+            bool one = false, two = false;
+            for (const auto& flag : unit.weaponSetFlags)
+            {
+                const int kind = APCampProfile::weaponFlag(flag.str());
+                if (!kind) { reset(); return FALSE; }
+                one |= kind == 1; two |= kind == 2;
+            }
+            if ((one && two) || !m_roots.insert(std::make_pair(unit.runtimeKey, Root{unit, &camp})).second) { reset(); return FALSE; }
+        }
     }
     m_ready = TRUE; return TRUE;
 }

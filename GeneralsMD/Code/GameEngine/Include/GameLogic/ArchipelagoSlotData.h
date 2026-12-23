@@ -24,11 +24,14 @@
 #include "GameLogic/APSequentialTraps.h"
 #include "GameLogic/APReinforcements.h"
 #include "GameLogic/APMissionEntry.h"
+#include "GameLogic/APExpandedRewards.h"
+#include "GameLogic/APFillerPolicy.h"
 
 #include "Lib/BaseType.h"
 #include "Common/AsciiString.h"
 #include "Common/Geometry.h"
 
+#include <map>
 #include <set>
 #include <vector>
 
@@ -46,6 +49,26 @@ struct ArchipelagoSlotUnit
 	ArchipelagoSlotUnit() : apLocationId( 0 ) {}
 };
 
+struct ArchipelagoSlotPairUnitCheck
+{
+	AsciiString unitKey;
+	AsciiString runtimeKey;
+	Int apLocationId;
+
+	ArchipelagoSlotPairUnitCheck() : apLocationId( 0 ) {}
+};
+
+struct ArchipelagoSlotPairChecks
+{
+	Int general;
+	AsciiString generalKey;
+	AsciiString clearRuntimeKey;
+	Int clearApLocationId;
+	std::vector<ArchipelagoSlotPairUnitCheck> units;
+
+	ArchipelagoSlotPairChecks() : general( -1 ), clearApLocationId( 0 ) {}
+};
+
 struct ArchipelagoSlotCluster
 {
 	AsciiString clusterKey;
@@ -53,6 +76,9 @@ struct ArchipelagoSlotCluster
 	AsciiString clusterClass;
 	AsciiString primaryRequirement;
 	AsciiString requiredMissionGate;
+	AsciiString checkMode;
+	AsciiString clearRuntimeKey;
+	Int clearApLocationId;
 	Coord3D center;
 	Real radius;
 	Real hpMult;
@@ -61,8 +87,9 @@ struct ArchipelagoSlotCluster
 	Real defendRadius;
 	Real maxChaseRadius;
 	std::vector<ArchipelagoSlotUnit> units;
+	std::map<AsciiString, ArchipelagoSlotPairChecks> pairChecks;
 
-	ArchipelagoSlotCluster() : radius( 0.0f ), hpMult( 3.0f ), damageMult( 1.0f ),
+	ArchipelagoSlotCluster() : clearApLocationId( 0 ), radius( 0.0f ), hpMult( 3.0f ), damageMult( 1.0f ),
 		veterancyRank( 3 ), defendRadius( 375.0f ), maxChaseRadius( 500.0f )
 	{
 		center.zero();
@@ -77,8 +104,25 @@ struct ArchipelagoSlotCapturedBuilding
 	AsciiString label;
 	AsciiString templateName;
 	AsciiString authorStatus;
+	AsciiString safetyTier;
+	Coord3D position;
+	Bool hasPosition;
+	Bool islandRestricted;
 
-	ArchipelagoSlotCapturedBuilding() : apLocationId( 0 ) {}
+	ArchipelagoSlotCapturedBuilding() : apLocationId( 0 ), hasPosition( FALSE ), islandRestricted( FALSE )
+	{
+		position.zero();
+	}
+};
+
+struct ArchipelagoSlotPerGeneralVictory
+{
+	Int general;
+	AsciiString generalKey;
+	AsciiString runtimeKey;
+	Int apLocationId;
+
+	ArchipelagoSlotPerGeneralVictory() : general( -1 ), apLocationId( 0 ) {}
 };
 
 struct ArchipelagoSlotSupplyPileThreshold
@@ -118,6 +162,7 @@ struct ArchipelagoSlotMap
 	Int missionApLocationId;
 	std::vector<ArchipelagoSlotCluster> clusters;
 	std::vector<ArchipelagoSlotCapturedBuilding> capturedBuildings;
+	std::vector<ArchipelagoSlotPerGeneralVictory> perGeneralVictories;
 	std::vector<ArchipelagoSlotSupplyPileThreshold> supplyPileThresholds;
 
 	ArchipelagoSlotMap() : mapSlot( -1 ), missionApLocationId( 0 ) {}
@@ -154,6 +199,15 @@ public:
 	const APSequentialTraps::Policy& getTrapPolicy() const { return m_trapPolicy; }
 	const APReinforcements::Policy& getReinforcementPolicy() const { return m_reinforcementPolicy; }
 	const APMissionEntry::Policy& getMissionEntryPolicy() const { return m_missionEntryPolicy; }
+	const APExpandedRewards::Policy& getExpandedRewardsPolicy() const { return m_expandedRewardsPolicy; }
+	const APFillerPolicy::Policy& getFillerPolicy() const { return m_fillerPolicy; }
+	Int getMedalsRequiredForBoss() const { return m_medalsRequiredForBoss; }
+	const AsciiString& getCampCheckGranularity() const { return m_campCheckGranularity; }
+	Bool isPerCampGranularity() const { return m_campCheckGranularity.compareNoCase("per_camp") == 0; }
+	Bool isPairSpecificCamps() const { return m_pairSpecificCamps; }
+	Bool isTechBuildingChecksEnabled() const { return m_techBuildingChecksEnabled; }
+	Bool isPerGeneralVictoriesEnabled() const { return m_perGeneralVictoriesEnabled; }
+	const std::vector<AsciiString>& getWarnings() const { return m_warnings; }
 	Bool hasShuffledPromotions() const { return isFoundry() && m_shuffledPromotions; }
 	const std::string& getPromotionMode() const { return m_promotionMode; }
 	Bool hasFreeUpgrades() const { return isFoundry() && m_freeUpgrades; }
@@ -186,6 +240,14 @@ private:
 	APSequentialTraps::Policy m_trapPolicy;
 	APReinforcements::Policy m_reinforcementPolicy;
 	APMissionEntry::Policy m_missionEntryPolicy;
+	APExpandedRewards::Policy m_expandedRewardsPolicy;
+	APFillerPolicy::Policy m_fillerPolicy;
+	Int m_medalsRequiredForBoss;
+	AsciiString m_campCheckGranularity;
+	Bool m_pairSpecificCamps;
+	Bool m_techBuildingChecksEnabled;
+	Bool m_perGeneralVictoriesEnabled;
+	std::vector<AsciiString> m_warnings;
 	Bool m_shuffledPromotions;
 	std::string m_promotionMode;
 	Bool m_freeUpgrades;

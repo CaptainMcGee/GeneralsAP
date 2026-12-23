@@ -32,7 +32,10 @@
 #include "Common/AudioEventRTS.h"
 #include "Common/MiscAudio.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
+#include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/MoneyCrateCollide.h"
 
@@ -56,6 +59,13 @@ Bool MoneyCrateCollide::executeCrateBehavior( Object *other )
 	UnsignedInt money = getMoneyCrateCollideModuleData()->m_moneyProvided;
 
 	money += getUpgradedSupplyBoost(other);
+
+	if (TheArchipelagoState && other && getObject() && getObject()->getTemplate()
+		&& getObject()->getTemplate()->getName().compareNoCase("SupplyDropZoneCrate") == 0
+		&& ThePlayerList && other->getControllingPlayer() == ThePlayerList->getLocalPlayer())
+	{
+		money = TheArchipelagoState->applySecondaryIncomeBonus(other->getControllingPlayer(), money);
+	}
 
 	other->getControllingPlayer()->getMoney()->deposit( money );
 	other->getControllingPlayer()->getScoreKeeper()->addMoneyEarned( money );

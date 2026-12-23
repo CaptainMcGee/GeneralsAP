@@ -170,12 +170,12 @@ class FollowupTests(unittest.TestCase):
         bridge = (ROOT / 'tools/bridge/GeneralsAPBridge/ApNetworkBridge.cs').read_text()
         known = set(re.findall(r'^UnlockGroup (\w+)', ini, re.M))
         bridge_pairs = dict(re.findall(r'\["([^"]+)"\] = "([^"]+)"', bridge))
-        self.assertEqual(len(c.ITEM_BINDINGS), 15)
-        self.assertEqual(len({binding[1] for binding in c.ITEM_BINDINGS.values()}), 15)
+        self.assertEqual(len(c.ITEM_BINDINGS), 17)
+        self.assertEqual(len({binding[1] for binding in c.ITEM_BINDINGS.values()}), 17)
         for key, (name, ap_id) in c.ITEM_BINDINGS.items():
             self.assertIn(key, known)
             self.assertEqual(bridge_pairs[name], key)
-            self.assertTrue(270100001 <= ap_id <= 270100018)
+            self.assertTrue(270100001 <= ap_id <= 270100020)
         self.assertEqual(c.ITEM_BINDINGS['Shared_Tanks'], ('Shared Tanks', 270100002))
         self.assertEqual(c.ITEM_BINDINGS['Shared_BaseDefenses'][1], 270100011)
 

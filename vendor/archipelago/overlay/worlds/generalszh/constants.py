@@ -7,13 +7,27 @@ LOGIC_MODEL = "generalszh-alpha-grouped-v1"
 SLOT_DATA_VERSION = 2
 LOCATION_NAMESPACE_BASE = 270000000
 MISSION_VICTORY_BASE = 270000000
+PER_GENERAL_VICTORY_BASE = 270001000
 CLUSTER_UNIT_BASE = 270010000
 CAPTURED_BUILDING_BASE = 270090000
 SUPPLY_PILE_BASE = 270095000
 ITEM_NAMESPACE_BASE = 270100000
+PAIR_CLUSTER_BASE = 270200000
 
 CAPTURED_BUILDING_STRIDE = 500
 SUPPLY_PILE_STRIDE = 500
+
+GENERAL_KEYS: tuple[str, ...] = (
+    "air_force",
+    "laser",
+    "superweapon",
+    "tank",
+    "infantry",
+    "nuke",
+    "toxin",
+    "demolition",
+    "stealth",
+)
 
 MAP_SLOTS: dict[str, int] = {
     "air_force": 0,
@@ -39,6 +53,12 @@ MAP_DISPLAY_NAMES: dict[str, str] = {
     "boss": "Boss General",
 }
 
+GENERAL_DISPLAY_NAMES: dict[str, str] = {
+    **{key: MAP_DISPLAY_NAMES[key] for key in MAIN_MAP_KEYS},
+    "infantry": "Infantry General",
+    "demolition": "Demolition General",
+}
+
 VICTORY_MEDAL_ITEM_NAMES: dict[str, str] = {
     key: f"{MAP_DISPLAY_NAMES[key]} Medal" for key in MAIN_MAP_KEYS
 }
@@ -47,6 +67,18 @@ VICTORY_MEDAL_ITEM_NAMES: dict[str, str] = {
 def validate_map_key(map_key: str) -> None:
     if map_key not in MAP_SLOTS:
         raise ValueError(f"Unknown GeneralsZH map key: {map_key!r}")
+
+
+def validate_general_key(gen_key: str) -> int:
+    if gen_key not in GENERAL_KEYS:
+        raise ValueError(f"Unknown GeneralsZH general key: {gen_key!r}")
+    return GENERAL_KEYS.index(gen_key)
+
+
+def validate_general_index(gen_idx: int) -> str:
+    if type(gen_idx) is not int or not 0 <= gen_idx < len(GENERAL_KEYS):
+        raise ValueError(f"gen_idx must be 0..{len(GENERAL_KEYS) - 1}, got {gen_idx!r}")
+    return GENERAL_KEYS[gen_idx]
 
 
 def victory_medal_item_name(map_key: str) -> str:
@@ -61,6 +93,30 @@ def mission_victory_location_id(map_key: str) -> int:
     return MISSION_VICTORY_BASE + MAP_SLOTS[map_key]
 
 
+def per_general_victory_location_id(map_key: str, gen_idx: int) -> int:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss victory is shared, not per-general")
+    validate_general_index(gen_idx)
+    return PER_GENERAL_VICTORY_BASE + (MAP_SLOTS[map_key] * 10) + gen_idx
+
+
+def per_general_victory_runtime_key(map_key: str, gen_key: str) -> str:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss victory is shared, not per-general")
+    validate_general_key(gen_key)
+    return f"mission.{map_key}.g{gen_key}.victory"
+
+
+def per_general_victory_location_name(map_key: str, gen_key: str) -> str:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss victory is shared, not per-general")
+    validate_general_key(gen_key)
+    return f"Mission Victory - {MAP_DISPLAY_NAMES[map_key]} ({GENERAL_DISPLAY_NAMES[gen_key]})"
+
+
 def cluster_unit_location_id(map_key: str, cluster_index: int, unit_index: int) -> int:
     validate_map_key(map_key)
     if not 0 <= cluster_index <= 99:
@@ -68,6 +124,35 @@ def cluster_unit_location_id(map_key: str, cluster_index: int, unit_index: int) 
     if not 1 <= unit_index <= 99:
         raise ValueError(f"unit_index must be 1..99, got {unit_index!r}")
     return CLUSTER_UNIT_BASE + (MAP_SLOTS[map_key] * 10000) + (cluster_index * 100) + unit_index
+
+
+def cluster_clear_location_id(map_key: str, cluster_index: int) -> int:
+    validate_map_key(map_key)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    return CLUSTER_UNIT_BASE + (MAP_SLOTS[map_key] * 10000) + (cluster_index * 100)
+
+
+def pair_cluster_unit_location_id(gen_idx: int, map_key: str, cluster_index: int, unit_index: int) -> int:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss camps stay shared, not pair-specific")
+    validate_general_index(gen_idx)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    if type(unit_index) is not int or not 1 <= unit_index <= 99:
+        raise ValueError(f"unit_index must be 1..99, got {unit_index!r}")
+    return PAIR_CLUSTER_BASE + (gen_idx * 100000) + (MAP_SLOTS[map_key] * 10000) + (cluster_index * 100) + unit_index
+
+
+def pair_cluster_clear_location_id(gen_idx: int, map_key: str, cluster_index: int) -> int:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss camps stay shared, not pair-specific")
+    validate_general_index(gen_idx)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    return PAIR_CLUSTER_BASE + (gen_idx * 100000) + (MAP_SLOTS[map_key] * 10000) + (cluster_index * 100)
 
 
 def captured_building_location_id(map_key: str, building_index: int) -> int:
@@ -100,6 +185,35 @@ def cluster_runtime_key(map_key: str, cluster_index: int, unit_index: int) -> st
     return f"cluster.{map_key}.c{cluster_index:02d}.u{unit_index:02d}"
 
 
+def cluster_clear_runtime_key(map_key: str, cluster_index: int) -> str:
+    validate_map_key(map_key)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    return f"cluster.{map_key}.c{cluster_index:02d}.clear"
+
+
+def pair_cluster_unit_runtime_key(gen_key: str, map_key: str, cluster_index: int, unit_index: int) -> str:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss camps stay shared, not pair-specific")
+    validate_general_key(gen_key)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    if type(unit_index) is not int or not 1 <= unit_index <= 99:
+        raise ValueError(f"unit_index must be 1..99, got {unit_index!r}")
+    return f"cluster.{map_key}.g{gen_key}.c{cluster_index:02d}.u{unit_index:02d}"
+
+
+def pair_cluster_clear_runtime_key(gen_key: str, map_key: str, cluster_index: int) -> str:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss camps stay shared, not pair-specific")
+    validate_general_key(gen_key)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    return f"cluster.{map_key}.g{gen_key}.c{cluster_index:02d}.clear"
+
+
 def captured_building_runtime_key(map_key: str, building_index: int) -> str:
     validate_map_key(map_key)
     if not 1 <= building_index <= CAPTURED_BUILDING_STRIDE - 1:
@@ -123,6 +237,35 @@ def cluster_location_name(map_key: str, cluster_index: int, unit_index: int) -> 
     if not 1 <= unit_index <= 99:
         raise ValueError(f"unit_index must be 1..99, got {unit_index!r}")
     return f"Cluster Unit - {MAP_DISPLAY_NAMES[map_key]} c{cluster_index:02d} u{unit_index:02d}"
+
+
+def cluster_clear_location_name(map_key: str, cluster_index: int) -> str:
+    validate_map_key(map_key)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    return f"Cluster Clear - {MAP_DISPLAY_NAMES[map_key]} c{cluster_index:02d}"
+
+
+def pair_cluster_unit_location_name(gen_key: str, map_key: str, cluster_index: int, unit_index: int) -> str:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss camps stay shared, not pair-specific")
+    validate_general_key(gen_key)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    if type(unit_index) is not int or not 1 <= unit_index <= 99:
+        raise ValueError(f"unit_index must be 1..99, got {unit_index!r}")
+    return f"Cluster Unit - {MAP_DISPLAY_NAMES[map_key]} ({GENERAL_DISPLAY_NAMES[gen_key]}) c{cluster_index:02d} u{unit_index:02d}"
+
+
+def pair_cluster_clear_location_name(gen_key: str, map_key: str, cluster_index: int) -> str:
+    validate_map_key(map_key)
+    if map_key == "boss":
+        raise ValueError("Boss camps stay shared, not pair-specific")
+    validate_general_key(gen_key)
+    if type(cluster_index) is not int or not 0 <= cluster_index <= 99:
+        raise ValueError(f"cluster_index must be 0..99, got {cluster_index!r}")
+    return f"Cluster Clear - {MAP_DISPLAY_NAMES[map_key]} ({GENERAL_DISPLAY_NAMES[gen_key]}) c{cluster_index:02d}"
 
 
 def captured_building_location_name(map_key: str, building_index: int) -> str:

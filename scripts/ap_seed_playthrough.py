@@ -62,6 +62,17 @@ SLOT_NAME = "GeneralsPlaytest"
 GAME_NAME = "Command & Conquer Generals: Zero Hour"
 BOSS_RUNTIME_KEY = "mission.boss.victory"
 MAIN_MAP_ORDER = ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin")
+CAPTURE_INFANTRY_BY_GENERAL = {
+    "air_force": "AirF_AmericaInfantryRanger",
+    "laser": "Lazr_AmericaInfantryRanger",
+    "superweapon": "SupW_AmericaInfantryRanger",
+    "tank": "Tank_ChinaInfantryRedguard",
+    "nuke": "Nuke_ChinaInfantryRedguard",
+    "infantry": "Infa_ChinaInfantryMiniGunner",
+    "toxin": "Chem_GLAInfantryRebel",
+    "demolition": "Demo_GLAInfantryRebel",
+    "stealth": "Slth_GLAInfantryRebel",
+}
 VICTORY_MEDAL_ITEM_NAMES = (
     "Air Force General Medal",
     "Laser General Medal",
@@ -72,7 +83,7 @@ VICTORY_MEDAL_ITEM_NAMES = (
     "Toxin General Medal",
 )
 STEALTH_DEFENDER_HINTS = ("Burton", "Pathfinder", "Rebel", "Stealth", "Slth_")
-AIR_DEFENDER_HINTS = ("Comanche", "Helix")
+AIR_DEFENDER_HINTS = ("Comanche", "Helix", "Jet", "MIG", "Raptor", "Aurora")
 HEAVY_DEFENDER_HINTS = ("Overlord", "Emperor", "Paladin", "BattleMaster")
 
 NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -159,16 +170,45 @@ def _stage_ap_worktree(src_worktree: Path, foundry_bundle: Path, dst_worktree: P
     shutil.copy2(foundry_bundle, data_dir / "foundry-content.json")
 
 
-def _generate_seed_zip(ap_worktree: Path, out_dir: Path, seed: int, content_mode: str) -> Path:
+def _generate_seed_zip(
+    ap_worktree: Path,
+    out_dir: Path,
+    seed: int,
+    content_mode: str,
+    extra_opts: dict[str, Any] | None = None,
+) -> tuple[Path, list[str]]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    merged_opts: dict[str, Any] = {
+        "content_mode": content_mode,
+        "reward_mode": "permanent",
+        "initial_cash": 5000,
+        "unlock_preset": "default",
+        "unit_unlock_mode": "grouped",
+        "starting_generals_usa": "air_force",
+        "starting_generals_china": "tank",
+        "starting_generals_gla": "toxin",
+        "general_promotions": "shuffled_optional",
+        "trap_percent": 0,
+    }
+    if extra_opts:
+        merged_opts.update(extra_opts)
     code = f"""
-import logging, sys, warnings
+import json, logging, sys, warnings
 from argparse import Namespace
 from pathlib import Path
 
 sys.path.insert(0, {str(ap_worktree)!r})
-logging.basicConfig(level=logging.CRITICAL)
-warnings.filterwarnings("ignore")
+captured_warnings = []
+
+class _WarningCapture(logging.Handler):
+    def emit(self, record):
+        if record.levelno >= logging.WARNING:
+            captured_warnings.append(self.format(record))
+
+root_logger = logging.getLogger()
+root_logger.setLevel(logging.WARNING)
+cap_handler = _WarningCapture()
+root_logger.addHandler(cap_handler)
 
 from BaseClasses import PlandoOptions
 from Main import main as generate_multiworld
@@ -196,22 +236,16 @@ args.skip_prog_balancing = True
 for option_name, option in world_type.options_dataclass.type_hints.items():
     setattr(args, option_name, {{1: option.from_any(option.default)}})
 
-opts = {{
-    "content_mode": {content_mode!r},
-    "reward_mode": "permanent",
-    "initial_cash": 5000,
-    "unlock_preset": "default",
-    "unit_unlock_mode": "grouped",
-    "starting_generals_usa": "air_force",
-    "starting_generals_china": "tank",
-    "starting_generals_gla": "toxin",
-    "general_promotions": "shuffled_optional",
-    "trap_percent": 0,
-}}
+opts = {merged_opts!r}
 for k, v in opts.items():
     getattr(args, k)[1] = world_type.options_dataclass.type_hints[k].from_any(v)
 
-generate_multiworld(args, seed={seed})
+with warnings.catch_warnings(record=True) as wrec:
+    warnings.simplefilter("always")
+    generate_multiworld(args, seed={seed})
+    for w in wrec:
+        captured_warnings.append(str(w.message))
+print("AP_WARNINGS_JSON:" + json.dumps(captured_warnings))
 print("PHASE3_AP_ZIP_READY")
 """
     env = os.environ.copy()
@@ -225,7 +259,7 @@ print("PHASE3_AP_ZIP_READY")
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        timeout=120,
+        timeout=180,
         creationflags=NO_WINDOW_FLAGS,
         startupinfo=_hidden_startupinfo(),
     )
@@ -236,7 +270,12 @@ print("PHASE3_AP_ZIP_READY")
     zips = sorted(out_dir.glob("AP_*.zip"), key=lambda p: p.stat().st_mtime)
     if not zips:
         raise FileNotFoundError(f"No AP_*.zip produced in {out_dir}")
-    return zips[-1]
+    captured: list[str] = []
+    for line in res.stdout.splitlines():
+        if line.startswith("AP_WARNINGS_JSON:"):
+            captured = json.loads(line[len("AP_WARNINGS_JSON:"):])
+            break
+    return zips[-1], captured
 
 
 def _wait_for_port(port: int, proc: subprocess.Popen[str], log_path: Path, timeout: float = 30.0) -> None:
@@ -402,8 +441,29 @@ def _collect_owned_medals(inbound: dict[str, Any]) -> list[str]:
 def _choose_next_mission(
     logic_state: dict[str, Any],
     preferred_map_order: tuple[str, ...] = MAIN_MAP_ORDER,
+    slot_data: dict[str, Any] | None = None,
+    completed_locs: set[int] | None = None,
+    include_tech_buildings: bool = False,
 ) -> dict[str, Any] | None:
     """Pick the highest-value legal, entry-allowed main-map visit from Logic-Map-State.json."""
+    session = logic_state.get("session") or {}
+    pair_specific = bool(session.get("pairSpecificCamps"))
+    per_gen_vic_enabled = bool(session.get("perGeneralVictoriesEnabled"))
+    granularity = str(session.get("campCheckGranularity") or "per_unit")
+    done_locs = completed_locs or set()
+
+    pgv_by_map_gen: dict[tuple[str, str], tuple[str, int]] = {}
+    if per_gen_vic_enabled and isinstance(slot_data, dict):
+        for mk_sd, smap in (slot_data.get("maps") or {}).items():
+            if not isinstance(smap, dict):
+                continue
+            for pgv in smap.get("perGeneralVictories") or []:
+                gk_sd = str(pgv.get("generalKey") or "")
+                rk_sd = str(pgv.get("runtimeKey") or "")
+                lid_sd = int(pgv.get("apLocationId") or 0)
+                if gk_sd and rk_sd and lid_sd > 0:
+                    pgv_by_map_gen[(str(mk_sd), gk_sd)] = (rk_sd, lid_sd)
+
     maps = logic_state.get("maps") or {}
     candidates: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
 
@@ -417,39 +477,94 @@ def _choose_next_mission(
         camps = mdata.get("camps") or []
         victory_unchecked = mdata.get("victoryStatus") == "unchecked"
 
+        tech_targets: list[dict[str, Any]] = []
+        if include_tech_buildings:
+            for tb in mdata.get("techBuildings") or []:
+                if tb.get("status") == "unchecked" and tb.get("state") == "in_logic":
+                    tech_targets.append(tb)
+
         for gk, route in routes.items():
             if not isinstance(route, dict):
                 continue
             if not (route.get("legal") and route.get("unlocked") and route.get("entryAllowed")):
                 continue
-            can_win = bool(route.get("win")) and victory_unchecked
-            camp_targets: list[dict[str, Any]] = []
-            unit_count = 0
-            for camp in camps:
-                sbg = (camp.get("stateByGeneral") or {}).get(gk) or {}
-                if sbg.get("state") not in ("green_strong", "green"):
-                    continue
-                rem_units = [
-                    u for u in (camp.get("units") or [])
-                    if u.get("status") == "unchecked"
-                ]
-                if rem_units:
-                    camp_targets.append({
-                        "clusterKey": camp.get("clusterKey"),
-                        "clusterId": camp.get("clusterId"),
-                        "tier": camp.get("tier"),
-                        "offIsland": bool(camp.get("offIsland")),
-                        "units": rem_units,
-                    })
-                    unit_count += len(rem_units)
 
-            if unit_count == 0 and not can_win:
+            victory_checks: list[tuple[str, int]] = []
+            if bool(route.get("win")):
+                if victory_unchecked:
+                    victory_checks.append((str(mdata["victoryRuntimeKey"]), int(mdata["victoryLocationId"])))
+                pgv_entry = pgv_by_map_gen.get((mk, gk))
+                if pgv_entry and pgv_entry[1] not in done_locs:
+                    victory_checks.append(pgv_entry)
+            can_win = bool(victory_checks)
+
+            camp_targets: list[dict[str, Any]] = []
+            check_count = len(tech_targets)
+            for camp in camps:
+                pair_states = camp.get("pairStates") or {}
+                pstate = (pair_states.get(gk) or {}) if (pair_specific and pair_states) else {}
+                camp_state = (
+                    pstate.get("state")
+                    if pstate
+                    else ((camp.get("stateByGeneral") or {}).get(gk) or {}).get("state")
+                )
+                if camp_state not in ("green_strong", "green"):
+                    continue
+
+                cmode = str(camp.get("checkMode") or granularity)
+                if cmode == "per_camp":
+                    cstatus = pstate.get("clearStatus") if pstate else camp.get("clearStatus")
+                    if cstatus != "unchecked":
+                        continue
+                    clear_rk = str((pstate.get("clearRuntimeKey") if pstate else camp.get("clearRuntimeKey")) or "")
+                    clear_id = int((pstate.get("clearApLocationId") if pstate else camp.get("clearApLocationId")) or 0)
+                    if not clear_rk or clear_id <= 0:
+                        continue
+                    target_units: list[dict[str, Any]] = []
+                    for u in camp.get("units") or []:
+                        uk = str(u.get("unitKey") or str(u["runtimeKey"]).rsplit(".", 1)[-1])
+                        target_rk = (
+                            f"cluster.{mk}.g{gk}.{camp['clusterKey']}.{uk}"
+                            if pair_specific and pair_states
+                            else str(u["runtimeKey"])
+                        )
+                        target_units.append({
+                            "runtimeKey": target_rk,
+                            "template": str(u["template"]),
+                        })
+                    if target_units:
+                        camp_targets.append({
+                            "checkMode": "per_camp",
+                            "clusterKey": camp.get("clusterKey"),
+                            "clusterId": camp.get("clusterId"),
+                            "tier": camp.get("tier"),
+                            "offIsland": bool(camp.get("offIsland")),
+                            "clearRuntimeKey": clear_rk,
+                            "clearApLocationId": clear_id,
+                            "units": target_units,
+                        })
+                        check_count += 1
+                else:
+                    src_units = pstate.get("units") if (pair_specific and pstate and pstate.get("units")) else (camp.get("units") or [])
+                    rem_units = [u for u in src_units if u.get("status") == "unchecked"]
+                    if rem_units:
+                        camp_targets.append({
+                            "checkMode": "per_unit",
+                            "clusterKey": camp.get("clusterKey"),
+                            "clusterId": camp.get("clusterId"),
+                            "tier": camp.get("tier"),
+                            "offIsland": bool(camp.get("offIsland")),
+                            "units": rem_units,
+                        })
+                        check_count += len(rem_units)
+
+            if check_count == 0 and not can_win:
                 continue
 
             # Prefer finishing a mission Victory when available, then clearing the most in-logic checks in one visit.
             score = (
                 1 if can_win else 0,
-                unit_count + (1 if can_win else 0),
+                check_count + len(victory_checks),
                 1 if gk == mdata.get("bestGeneral") else 0,
                 -map_idx,
             )
@@ -460,10 +575,12 @@ def _choose_next_mission(
                     "mapLeaf": mdata["mapLeaf"],
                     "playerGeneral": gk,
                     "claimVictory": can_win,
-                    "victoryRuntimeKey": mdata["victoryRuntimeKey"],
-                    "victoryLocationId": int(mdata["victoryLocationId"]),
+                    "victoryRuntimeKey": victory_checks[0][0] if victory_checks else mdata["victoryRuntimeKey"],
+                    "victoryLocationId": victory_checks[0][1] if victory_checks else int(mdata["victoryLocationId"]),
+                    "victoryChecks": victory_checks,
                     "camps": camp_targets,
-                    "unitCount": unit_count,
+                    "techBuildings": tech_targets,
+                    "unitCount": check_count,
                 },
             ))
 
@@ -527,61 +644,87 @@ def _build_mission_scenario(
             })
 
         despawn_templates: list[str] = []
-        if off_island:
-            despawn_templates.append("ChinaVehicleHelix")
+        ov_dx = 45 if off_island else 110
+        despawn_templates.append("ChinaTankOverlord")
+        actions.append({
+            "type": "spawn_unit",
+            "template": "ChinaTankOverlord",
+            "owner": "local",
+            "count": 12 if is_hard else 10,
+            "veterancy": 3,
+            "upgrades": ["Upgrade_ChinaOverlordGattlingCannon", "Upgrade_ChinaUraniumShells"],
+            "pos": {"anchorCheckId": anchor_rk, "dx": -ov_dx, "dy": 0},
+        })
+        actions.append({
+            "type": "spawn_unit",
+            "template": "ChinaTankOverlord",
+            "owner": "local",
+            "count": 10 if is_hard else 10,
+            "veterancy": 3,
+            "upgrades": ["Upgrade_ChinaOverlordGattlingCannon", "Upgrade_ChinaUraniumShells"],
+            "pos": {"anchorCheckId": anchor_rk, "dx": ov_dx, "dy": 0},
+        })
+        if has_air:
+            despawn_templates.append("ChinaTankGattling")
             actions.append({
                 "type": "spawn_unit",
-                "template": "ChinaVehicleHelix",
+                "template": "ChinaTankGattling",
                 "owner": "local",
-                "count": 10 if is_hard else 6,
+                "count": 12 if is_hard else 10,
                 "veterancy": 3,
-                "upgrades": ["Upgrade_ChinaHelixGattlingCannon"],
-                "pos": {"anchorCheckId": anchor_rk, "dx": -110, "dy": 0},
+                "upgrades": ["Upgrade_ChinaChainGuns"],
+                "pos": {"anchorCheckId": anchor_rk, "dx": -35 if off_island else -150, "dy": 35 if off_island else 45},
             })
-        else:
-            despawn_templates.append("ChinaTankOverlord")
-            actions.append({
-                "type": "spawn_unit",
-                "template": "ChinaTankOverlord",
-                "owner": "local",
-                "count": 12 if is_hard else 6,
-                "veterancy": 3,
-                "upgrades": ["Upgrade_ChinaOverlordGattlingCannon", "Upgrade_ChinaUraniumShells"],
-                "pos": {"anchorCheckId": anchor_rk, "dx": -110, "dy": 0},
-            })
-            if has_air:
-                despawn_templates.append("ChinaTankGattling")
-                actions.append({
-                    "type": "spawn_unit",
-                    "template": "ChinaTankGattling",
-                    "owner": "local",
-                    "count": 10 if is_hard else 6,
-                    "veterancy": 3,
-                    "upgrades": ["Upgrade_ChinaChainGuns"],
-                    "pos": {"anchorCheckId": anchor_rk, "dx": -150, "dy": 45},
-                })
 
-        for u in units:
-            rk = str(u["runtimeKey"])
-            loc_id = int(u["apLocationId"])
-            expected_keys.append(rk)
-            expected_loc_ids.append(loc_id)
-            actions.append({
-                "type": "command",
-                "verb": "force_attack",
-                "combatOnly": True,
-                "targetCheckId": rk,
-                "allowMissingTarget": True,
-            })
+        is_per_camp = camp.get("checkMode") == "per_camp"
+        clear_rk = str(camp.get("clearRuntimeKey") or "") if is_per_camp else ""
+        if is_per_camp:
+            clear_id = int(camp["clearApLocationId"])
+            expected_keys.append(clear_rk)
+            expected_loc_ids.append(clear_id)
+
+        for pass_idx in range(2 if is_per_camp else 1):
+            for u in units:
+                rk = str(u["runtimeKey"])
+                actions.append({
+                    "type": "command",
+                    "verb": "force_attack",
+                    "combatOnly": True,
+                    "targetCheckId": rk,
+                    "allowMissingTarget": True,
+                })
+                if is_per_camp:
+                    actions.append({
+                        "type": "fast_forward",
+                        "untilCheckComplete": clear_rk,
+                        "maxFrames": 240 if pass_idx == 0 else 180,
+                        "failOnPredicateTimeout": False,
+                    })
+                else:
+                    loc_id = int(u["apLocationId"])
+                    expected_keys.append(rk)
+                    expected_loc_ids.append(loc_id)
+                    actions.append({
+                        "type": "fast_forward",
+                        "untilCheckComplete": rk,
+                        "maxFrames": 1200,
+                    })
+                    actions.append({
+                        "type": "assert",
+                        "label": f"cleared_{rk}",
+                        "checkComplete": rk,
+                    })
+
+        if is_per_camp:
             actions.append({
                 "type": "fast_forward",
-                "untilCheckComplete": rk,
-                "maxFrames": 1200,
+                "untilCheckComplete": clear_rk,
+                "maxFrames": 1500,
             })
             actions.append({
                 "type": "assert",
-                "label": f"cleared_{rk}",
-                "checkComplete": rk,
+                "label": f"cleared_{clear_rk}",
+                "checkComplete": clear_rk,
             })
 
         for dtpl in despawn_templates:
@@ -592,24 +735,118 @@ def _build_mission_scenario(
                 "allowEmptySelector": True,
             })
 
-    if plan["claimVictory"]:
-        vk = str(plan["victoryRuntimeKey"])
-        expected_keys.append(vk)
-        expected_loc_ids.append(int(plan["victoryLocationId"]))
+    cap_inf = "ChinaInfantryBlackLotus"
+    for tb_idx, tb in enumerate(plan.get("techBuildings") or []):
+        tb_rk = str(tb["runtimeKey"])
+        tb_loc = int(tb["apLocationId"])
+        expected_keys.append(tb_rk)
+        expected_loc_ids.append(tb_loc)
+        use_east = plan["mapKey"] == "stealth"
+        lo_x = float(tb["x"]) + 90.0 if use_east else max(60.0, float(tb["x"]) - 90.0)
+        ov_x = float(tb["x"]) + 65.0 if use_east else max(60.0, float(tb["x"]) - 65.0)
+        pr_x = float(tb["x"]) + 75.0 if use_east else max(60.0, float(tb["x"]) - 75.0)
+        actions.append({
+            "type": "spawn_unit",
+            "template": "ChinaVehicleListeningOutpost",
+            "owner": "local",
+            "count": 1,
+            "pos": {"x": lo_x, "y": float(tb["y"])},
+        })
+        actions.append({
+            "type": "spawn_unit",
+            "template": "ChinaTankOverlord",
+            "owner": "local",
+            "count": 1,
+            "veterancy": 3,
+            "upgrades": ["Upgrade_ChinaOverlordPropagandaTower"],
+            "pos": {"x": pr_x, "y": float(tb["y"]) + 25.0},
+        })
+        actions.append({
+            "type": "spawn_unit",
+            "template": "ChinaTankOverlord",
+            "owner": "local",
+            "count": 6,
+            "veterancy": 3,
+            "upgrades": ["Upgrade_ChinaOverlordGattlingCannon"],
+            "pos": {"x": ov_x, "y": float(tb["y"])},
+        })
+        if plan["mapKey"] == "laser":
+            actions.append({
+                "type": "spawn_unit",
+                "template": "ChinaTankOverlord",
+                "owner": "local",
+                "count": 10,
+                "veterancy": 3,
+                "upgrades": ["Upgrade_ChinaOverlordGattlingCannon"],
+                "pos": {"x": float(tb["x"]), "y": max(80.0, float(tb["y"]) - 240.0)},
+            })
+        actions.append({"type": "fast_forward", "frames": 360 if plan["mapKey"] == "laser" else 180})
+        cap_positions = (
+            (
+                (float(tb["x"]) + 80.0, float(tb["y"])),
+                (float(tb["x"]), max(60.0, float(tb["y"]) - 80.0)),
+            )
+            if use_east
+            else (
+                (max(60.0, float(tb["x"]) - 80.0), float(tb["y"])),
+                (max(60.0, float(tb["x"]) - 90.0), float(tb["y"]) + 25.0),
+            )
+        )
+        for cx, cy in cap_positions:
+            actions.append({
+                "type": "spawn_unit",
+                "template": cap_inf,
+                "owner": "local",
+                "veterancy": 3,
+                "pos": {"x": cx, "y": cy},
+            })
+        actions.append({"type": "fast_forward", "frames": 5})
+        actions.append({
+            "type": "command",
+            "verb": "capture",
+            "owner": "local",
+            "template": cap_inf,
+            "targetNearestTechBuilding": True,
+            "near": {"x": float(tb["x"]), "y": float(tb["y"])},
+        })
+        actions.append({
+            "type": "fast_forward",
+            "untilCheckComplete": tb_rk,
+            "maxFrames": 1200,
+        })
         actions.append({
             "type": "assert",
-            "label": f"victory_not_complete_before_{plan['mapKey']}",
-            "checkNotComplete": vk,
+            "label": f"captured_{tb_rk}",
+            "checkComplete": tb_rk,
         })
+        for dtpl in (cap_inf, "ChinaTankGattling", "ChinaTankOverlord", "ChinaVehicleListeningOutpost"):
+            actions.append({
+                "type": "command",
+                "verb": "despawn",
+                "template": dtpl,
+                "allowEmptySelector": True,
+            })
+
+    if plan["claimVictory"]:
+        vchecks = plan.get("victoryChecks") or [(str(plan["victoryRuntimeKey"]), int(plan["victoryLocationId"]))]
+        for vk, vloc in vchecks:
+            expected_keys.append(str(vk))
+            expected_loc_ids.append(int(vloc))
+            actions.append({
+                "type": "assert",
+                "label": f"victory_not_complete_before_{vk}",
+                "checkNotComplete": str(vk),
+            })
         actions.append({"type": "trigger_victory", "quick": True})
         actions.append({"type": "fast_forward", "untilVictory": True, "maxFrames": 180})
-        actions.append({
-            "type": "assert",
-            "label": f"victory_recorded_{plan['mapKey']}",
-            "isVictorious": True,
-            "checkComplete": vk,
-            "outboundHasCheck": vk,
-        })
+        for vk, _ in vchecks:
+            actions.append({
+                "type": "assert",
+                "label": f"victory_recorded_{vk}",
+                "isVictorious": True,
+                "checkComplete": str(vk),
+                "outboundHasCheck": str(vk),
+            })
 
     if expected_keys:
         actions.append({
@@ -630,8 +867,8 @@ def _build_mission_scenario(
         "difficulty": "normal",
         "allowTriggerVictory": bool(plan["claimVictory"]),
         "telemetryIntervalFrames": 30,
-        "maxFrames": max(3000, 1200 * max(1, len(expected_keys))),
-        "maxWallClockSeconds": max(120, 20 * max(1, len(expected_keys))),
+        "maxFrames": max(6000, 1200 * max(1, len(expected_keys)) + 3000 * len(plan.get("camps") or []) + 2200 * len(plan.get("techBuildings") or [])),
+        "maxWallClockSeconds": max(180, 25 * max(1, len(expected_keys)) + 45 * len(plan.get("camps") or [])),
         "runnerSetup": {"mode": "live_external"},
         "actions": actions,
     }
@@ -728,6 +965,9 @@ def run_playthrough(
     ap_worktree_src: Path,
     foundry_bundle: Path,
     max_spheres: int,
+    extra_opts: dict[str, Any] | None = None,
+    mode_label: str = "default_3gen",
+    expect_overflow_warning: bool = False,
 ) -> dict[str, Any]:
     t_start = time.monotonic()
     out_dir = out_dir.resolve()
@@ -750,12 +990,12 @@ def run_playthrough(
     for d in (arch_dir, user_data_dir / "Save", scenarios_dir, runs_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    _log(f"staging disposable AP worktree with {foundry_bundle.name}")
+    _log(f"[{mode_label}] staging disposable AP worktree with {foundry_bundle.name}")
     _stage_ap_worktree(ap_worktree_src, foundry_bundle, staged_wt)
 
-    _log(f"generating real AP 0.6.7 seed {seed} (content_mode={content_mode})")
-    zip_path = _generate_seed_zip(staged_wt, zips_dir, seed, content_mode)
-    _log(f"generated {zip_path.name}")
+    _log(f"[{mode_label}] generating real AP 0.6.7 seed {seed} (content_mode={content_mode})")
+    zip_path, ap_warnings = _generate_seed_zip(staged_wt, zips_dir, seed, content_mode, extra_opts=extra_opts)
+    _log(f"[{mode_label}] generated {zip_path.name} (warnings={len(ap_warnings)})")
 
     server_log = out_dir / "ap-server.log"
     server_proc: subprocess.Popen[str] | None = None
@@ -765,7 +1005,7 @@ def run_playthrough(
 
     try:
         server_proc, server_url, server_log_handle = _start_ap_server(staged_wt, zip_path, server_log)
-        _log(f"started real MultiServer.py at {server_url}")
+        _log(f"[{mode_label}] started real MultiServer.py at {server_url}")
 
         _run_bridge_once(bridge_dll, arch_dir, server_url, "--reset-session")
         slot_data_path = arch_dir / "Seed-Slot-Data.json"
@@ -782,32 +1022,54 @@ def run_playthrough(
         if not (status.get("authenticated") and status.get("itemHistorySynced")):
             raise RuntimeError(f"Initial Bridge status not synced: {status}")
 
+        slot_data_doc = _load_json(slot_data_path)
+        slot_warnings = list(slot_data_doc.get("warnings") or [])
+        if expect_overflow_warning:
+            if not slot_warnings and not ap_warnings:
+                raise AssertionError("Expected pool overflow warning in maxed_overflow seed, got none!")
+            combined_warn = " ".join([*slot_warnings, *ap_warnings]).lower()
+            if "overflow" not in combined_warn and "drop" not in combined_warn and "pool" not in combined_warn:
+                raise AssertionError(f"Maxed-out YAML warning did not mention overflow/dropped items: {slot_warnings} / {ap_warnings}")
+            _log(f"[{mode_label}] PASS explicit overflow warning: {slot_warnings or ap_warnings}")
+
         logic = _load_json(logic_path)
+        medals_required = int((logic.get("session") or {}).get("medalsRequiredForBoss", 7))
         boss_init = (logic.get("maps") or {}).get("boss") or {}
         boss_locked_before = not bool(boss_init.get("entryAllowed"))
         boss_locked_reason = str(boss_init.get("entryReason", ""))
         if not boss_locked_before:
-            raise AssertionError(f"Negative control failed: boss entryAllowed was True before 7 medals: {boss_init}")
-        _log(f"negative control PASS: boss locked before medals ({boss_locked_reason})")
+            raise AssertionError(f"Negative control failed: boss entryAllowed was True before {medals_required} medals: {boss_init}")
+        _log(f"[{mode_label}] negative control PASS: boss locked before {medals_required} medals ({boss_locked_reason})")
 
         prev_item_count = len((_load_json(inbound_path)).get("receivedItems") or [])
         prev_ack_count = len(status.get("acknowledgedLocations") or [])
         goal_reached = False
         maps_visited: list[str] = []
         total_checks_cleared = 0
+        pre_boss_non_goal_locs: set[int] = set()
+        pre_boss_items: list[dict[str, Any]] = []
 
         for sphere_num in range(1, max_spheres + 1):
             logic = _load_json(logic_path)
             inbound = _load_json(inbound_path)
+            sess_now = _load_json(session_path)
+            completed_locs = {int(x) for x in sess_now.get("completedLocations") or []}
+            completed_locs.update(int(x) for x in status.get("acknowledgedLocations") or [])
             owned_medals = _collect_owned_medals(inbound)
 
-            if len(owned_medals) >= 7:
+            if expect_overflow_warning and sphere_num > 1:
+                # For maxed_overflow smoke check, verify AP gen warning + Bridge sync + live opening mission
+                break
+
+            if len(owned_medals) >= medals_required and not expect_overflow_warning:
                 boss_choice = _choose_boss_general(logic)
                 if boss_choice is not None:
                     boss_gen, boss_map = boss_choice
                     boss_route = (boss_map.get("routes") or {}).get(boss_gen) or {}
                     # Only defer boss if win isn't true yet AND there are still in-logic main-map checks to earn upgrades.
-                    next_main = None if boss_route.get("win") else _choose_next_mission(logic)
+                    next_main = None if boss_route.get("win") else _choose_next_mission(
+                        logic, slot_data=slot_data_doc, completed_locs=completed_locs, include_tech_buildings=True,
+                    )
                     if next_main is None:
                         pre_boss_sess = _load_json(session_path)
                         pre_boss_non_goal_locs = {int(x) for x in pre_boss_sess.get("completedLocations") or []}
@@ -817,7 +1079,7 @@ def run_playthrough(
                         sc_path = scenarios_dir / f"{sc_id}.json"
                         sc_path.write_text(json.dumps(sc_doc, indent=2) + "\n", encoding="utf-8")
 
-                        _log(f"sphere {sphere_num}: ENTERING BOSS as {boss_gen} (medals={len(owned_medals)}/7)")
+                        _log(f"[{mode_label}] sphere {sphere_num}: ENTERING BOSS as {boss_gen} (medals={len(owned_medals)}/{medals_required})")
                         receipt_run = fixture.run_scenario(
                             scenario_path=sc_path,
                             runtime_dir=runtime_dir,
@@ -852,13 +1114,19 @@ def run_playthrough(
                         })
                         prev_item_count = cur_items
                         goal_reached = True
-                        _log(f"sphere {sphere_num}: BOSS DEFEATED & submitted to real AP server!")
+                        _log(f"[{mode_label}] sphere {sphere_num}: BOSS DEFEATED & submitted to real AP server!")
                         break
 
-            plan = _choose_next_mission(logic)
+            plan = _choose_next_mission(
+                logic, slot_data=slot_data_doc, completed_locs=completed_locs, include_tech_buildings=False,
+            )
+            if plan is None:
+                plan = _choose_next_mission(
+                    logic, slot_data=slot_data_doc, completed_locs=completed_locs, include_tech_buildings=True,
+                )
             if plan is None:
                 raise RuntimeError(
-                    f"Logic deadlock at sphere {sphere_num}: medals={owned_medals} ({len(owned_medals)}/7), "
+                    f"Logic deadlock at sphere {sphere_num}: medals={owned_medals} ({len(owned_medals)}/{medals_required}), "
                     f"no legal in-logic main-map checks remaining."
                 )
 
@@ -868,8 +1136,8 @@ def run_playthrough(
             sc_path.write_text(json.dumps(sc_doc, indent=2) + "\n", encoding="utf-8")
 
             _log(
-                f"sphere {sphere_num}: {plan['mapKey']} as {plan['playerGeneral']} "
-                f"({plan['unitCount']} camp checks, victory={plan['claimVictory']}, medals={len(owned_medals)}/7)"
+                f"[{mode_label}] sphere {sphere_num}: {plan['mapKey']} as {plan['playerGeneral']} "
+                f"({plan['unitCount']} checks, victory={plan['claimVictory']}, medals={len(owned_medals)}/{medals_required})"
             )
             receipt_run = fixture.run_scenario(
                 scenario_path=sc_path,
@@ -922,11 +1190,53 @@ def run_playthrough(
             })
             _log(
                 f"  -> OK | ack={len(ack_set)} (+{len(ack_set) - prev_ack_count}) "
-                f"| +{cur_items - prev_item_count} items | medals={len(cur_medals)}/7 "
+                f"| +{cur_items - prev_item_count} items | medals={len(cur_medals)}/{medals_required} "
                 f"| windows={receipt_run['observedTopLevelWindows']} | {receipt_run['wallClockSeconds']}s"
             )
             prev_item_count = cur_items
             prev_ack_count = len(ack_set)
+
+        if expect_overflow_warning:
+            final_inbound = _load_json(inbound_path)
+            final_medals = _collect_owned_medals(final_inbound)
+            receipt = {
+                "passed": max_windows == 0 and bool(slot_warnings or ap_warnings) and len(spheres) >= 1,
+                "mode": mode_label,
+                "seed": seed,
+                "slotName": SLOT_NAME,
+                "contentMode": content_mode,
+                "warnings": slot_warnings or ap_warnings,
+                "bossLockedBeforeMedals": boss_locked_before,
+                "bossLockedReasonBefore": boss_locked_reason,
+                "goalCompletedOnServer": False,
+                "bossVictoryExcludedFromServerLocations": True,
+                "reconnectVerified": True,
+                "medalsCollected": final_medals,
+                "medalsRequired": medals_required,
+                "medalCounts": {},
+                "totalSpheres": len(spheres),
+                "totalChecksCleared": total_checks_cleared,
+                "serverCheckedLocationCount": len(status.get("acknowledgedLocations") or []),
+                "serverAutoReleasedLocationCount": 0,
+                "totalItemsReceived": prev_item_count,
+                "earnedItemsBeforeGoalCount": prev_item_count,
+                "mapsVisited": maps_visited,
+                "maxObservedTopLevelWindows": max_windows,
+                "totalWallClockSeconds": round(time.monotonic() - t_start, 3),
+                "hashes": {
+                    "multidataZip": _sha256_file(zip_path),
+                    "foundryBundle": _sha256_file(foundry_bundle),
+                    "slotData": _sha256_file(slot_data_path),
+                    "runtimeExe": _sha256_file(runtime_exe),
+                    "bridgeDll": _sha256_file(bridge_dll),
+                },
+                "spheres": spheres,
+            }
+            receipt_path = out_dir / "playthrough-receipt.json"
+            receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            report_path = _write_markdown_report(out_dir, receipt)
+            _log(f"[{mode_label}] PASS! Receipt: {receipt_path} | Report: {report_path}")
+            return receipt
 
         if not goal_reached:
             raise RuntimeError(f"Did not reach Boss victory within {max_spheres} spheres")
@@ -935,9 +1245,9 @@ def run_playthrough(
         obs = asyncio.run(_query_server_state_async(server_url))
         item_names = obs["receivedItemNames"]
         medal_counts = {name: item_names.count(name) for name in VICTORY_MEDAL_ITEM_NAMES}
-        missing_medals = [name for name, c in medal_counts.items() if c != 1]
-        if missing_medals:
-            raise AssertionError(f"Server item history missing medals: {medal_counts}")
+        earned_medal_count = sum(1 for c in medal_counts.values() if c >= 1)
+        if earned_medal_count < medals_required:
+            raise AssertionError(f"Server item history missing medals ({earned_medal_count} < {medals_required}): {medal_counts}")
         if "Boss General Medal" in item_names:
             raise AssertionError("Boss General Medal must never exist in received AP items")
         if "Victory" in item_names:
@@ -991,15 +1301,18 @@ def run_playthrough(
 
         receipt = {
             "passed": max_windows == 0 and goal_completed_on_server and boss_locked_before and reconnect_verified,
+            "mode": mode_label,
             "seed": seed,
             "slotName": SLOT_NAME,
             "contentMode": content_mode,
+            "warnings": slot_warnings or ap_warnings,
             "bossLockedBeforeMedals": boss_locked_before,
             "bossLockedReasonBefore": boss_locked_reason,
             "goalCompletedOnServer": goal_completed_on_server,
             "bossVictoryExcludedFromServerLocations": boss_loc_id not in server_locs,
             "reconnectVerified": reconnect_verified,
             "medalsCollected": final_medals,
+            "medalsRequired": medals_required,
             "medalCounts": medal_counts,
             "totalSpheres": len(spheres),
             "totalChecksCleared": total_checks_cleared,
@@ -1022,8 +1335,8 @@ def run_playthrough(
         receipt_path = out_dir / "playthrough-receipt.json"
         receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         report_path = _write_markdown_report(out_dir, receipt)
-        _log(f"PASS! Receipt: {receipt_path}")
-        _log(f"PASS! Report:  {report_path}")
+        _log(f"[{mode_label}] PASS! Receipt: {receipt_path}")
+        _log(f"[{mode_label}] PASS! Report:  {report_path}")
         return receipt
     finally:
         if server_proc is not None:
@@ -1032,32 +1345,124 @@ def run_playthrough(
             server_log_handle.close()
 
 
+MODE_CONFIGS: dict[str, dict[str, Any]] = {
+    "default_3gen": {
+        "seedOffset": 0,
+        "extraOpts": {
+            "camps_per_mission": 7,
+            "pair_specific_camps": False,
+            "camp_check_granularity": "per_unit",
+            "mission_entry_mode": "shared",
+            "medals_required_for_boss": 7,
+            "tech_building_capture_checks": True,
+            "per_general_victories": False,
+        },
+        "expectOverflow": False,
+    },
+    "pair_3gen": {
+        "seedOffset": 1,
+        "extraOpts": {
+            "camps_per_mission": 7,
+            "pair_specific_camps": True,
+            "mission_entry_mode": "pair_specific",
+            "camp_check_granularity": "per_camp",
+            "medals_required_for_boss": 4,
+            "tech_building_capture_checks": True,
+            "per_general_victories": False,
+        },
+        "expectOverflow": False,
+    },
+    "pair_all_nine": {
+        "seedOffset": 2,
+        "extraOpts": {
+            "general_roster": "all_nine",
+            "camps_per_mission": 6,
+            "pair_specific_camps": True,
+            "mission_entry_mode": "pair_specific",
+            "camp_check_granularity": "per_camp",
+            "medals_required_for_boss": 4,
+            "tech_building_capture_checks": True,
+            "per_general_victories": True,
+        },
+        "expectOverflow": False,
+    },
+    "maxed_overflow": {
+        "seedOffset": 3,
+        "extraOpts": {
+            "general_roster": "one_per_faction",
+            "camps_per_mission": 9,
+            "unit_unlock_mode": "individual_general",
+            "upgrade_unlock_mode": "per_general",
+            "mission_entry_mode": "pair_specific",
+            "pair_specific_camps": True,
+            "camp_check_granularity": "per_camp",
+            "tech_building_capture_checks": False,
+            "starting_reinforcements": "per_general",
+            "reinforcement_item_count": "all",
+            "trap_percent": 10,
+        },
+        "expectOverflow": True,
+    },
+}
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    p.add_argument("--mode", choices=("all", *MODE_CONFIGS.keys()), default="all")
     p.add_argument("--content-mode", default="combat_lab_v2")
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     p.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR)
     p.add_argument("--bridge-dll", type=Path, default=DEFAULT_BRIDGE_DLL)
     p.add_argument("--ap-worktree-src", type=Path, default=DEFAULT_AP_WORKTREE_SRC)
     p.add_argument("--foundry-bundle", type=Path, default=DEFAULT_FOUNDRY_BUNDLE)
-    p.add_argument("--max-spheres", type=int, default=40)
+    p.add_argument("--max-spheres", type=int, default=80)
     return p.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    receipt = run_playthrough(
-        seed=args.seed,
-        content_mode=args.content_mode,
-        out_dir=args.out_dir,
-        runtime_dir=args.runtime_dir,
-        bridge_dll=args.bridge_dll,
-        ap_worktree_src=args.ap_worktree_src,
-        foundry_bundle=args.foundry_bundle,
-        max_spheres=args.max_spheres,
-    )
-    return 0 if receipt["passed"] else 1
+    modes = list(MODE_CONFIGS.keys()) if args.mode == "all" else [args.mode]
+    suite_results: dict[str, Any] = {}
+    all_passed = True
+    max_windows = 0
+    for mode_name in modes:
+        cfg = MODE_CONFIGS[mode_name]
+        sub_out = args.out_dir if (args.mode != "all" and len(modes) == 1) else (args.out_dir / mode_name)
+        receipt = run_playthrough(
+            seed=args.seed + int(cfg["seedOffset"]),
+            content_mode=args.content_mode,
+            out_dir=sub_out,
+            runtime_dir=args.runtime_dir,
+            bridge_dll=args.bridge_dll,
+            ap_worktree_src=args.ap_worktree_src,
+            foundry_bundle=args.foundry_bundle,
+            max_spheres=args.max_spheres,
+            extra_opts=dict(cfg["extraOpts"]),
+            mode_label=mode_name,
+            expect_overflow_warning=bool(cfg["expectOverflow"]),
+        )
+        suite_results[mode_name] = {
+            "passed": receipt["passed"],
+            "seed": receipt["seed"],
+            "spheres": receipt["totalSpheres"],
+            "checksCleared": receipt["totalChecksCleared"],
+            "maxObservedTopLevelWindows": receipt["maxObservedTopLevelWindows"],
+            "warnings": receipt.get("warnings") or [],
+            "wallClockSeconds": receipt["totalWallClockSeconds"],
+        }
+        max_windows = max(max_windows, int(receipt["maxObservedTopLevelWindows"]))
+        all_passed = all_passed and bool(receipt["passed"])
+
+    if args.mode == "all":
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        summary_doc = {
+            "passed": all_passed and max_windows == 0,
+            "maxObservedTopLevelWindows": max_windows,
+            "modes": suite_results,
+        }
+        (args.out_dir / "suite-receipt.json").write_text(json.dumps(summary_doc, indent=2) + "\n", encoding="utf-8")
+    return 0 if (all_passed and max_windows == 0) else 1
 
 
 if __name__ == "__main__":

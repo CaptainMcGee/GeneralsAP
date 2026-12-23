@@ -34,6 +34,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/GameText.h"
+#include "GameLogic/ArchipelagoState.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -545,6 +546,8 @@ StateReturnType HackInternetState::update()
 						amount = 1;
 						break;
 				}
+				if (TheArchipelagoState && owner->getControllingPlayer() && amount > 0)
+					amount = TheArchipelagoState->applySecondaryIncomeBonus(owner->getControllingPlayer(), amount);
 				money->deposit( amount );
 				owner->getControllingPlayer()->getScoreKeeper()->addMoneyEarned( amount );
 

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +90,7 @@ def _import_world_modules():
     from worlds.generalszh import ap_logic_v2 as lv2
     from worlds.generalszh import free_upgrades as fu
     from worlds.generalszh import individual_unit_catalog as iuc
+    from worlds.generalszh import mission_entries as me
     from worlds.generalszh import permanent_rewards as pmr
     from worlds.generalszh import promotions as pr
     from worlds.generalszh import reward_pool as rp
@@ -98,7 +100,7 @@ def _import_world_modules():
     from worlds.generalszh.foundry_source import GENERAL_ROUTES
     from worlds.generalszh.production import GENERAL_KEYS
 
-    return lv2, fu, iuc, suc, pmr, pr, rp, rs, VICTORY_MEDAL_ITEM_NAMES, GENERAL_ROUTES, GENERAL_KEYS
+    return lv2, fu, iuc, suc, pmr, pr, rp, rs, VICTORY_MEDAL_ITEM_NAMES, GENERAL_ROUTES, GENERAL_KEYS, me
 
 
 class FakeCollectionState:
@@ -168,6 +170,16 @@ def _make_fake_world(case: dict, pmr_mod):
         w.scope_policy = lambda: scope_dict
     else:
         w.scope_policy = lambda: None
+    if case.get("hasMissionEntry"):
+        start_gen = case["enabledGenerals"][0]
+        entry_pol = {
+            "schemaVersion": 1,
+            "mode": case["entryMode"],
+            "startingGeneral": start_gen,
+            "startingOpponent": "laser" if start_gen == 0 else "air_force",
+            "enabledGenerals": list(case["enabledGenerals"]),
+        }
+        w.mission_entry_policy = lambda ep=entry_pol: ep
     w._test_policy = _make_fake_policy(case, pmr_mod) if (case["initialCash"] >= 0 or case["unitUnlockMode"] != "grouped" or case.get("supplyEconomyPolicy") is not None) else None
     return w
 
@@ -177,7 +189,7 @@ def main() -> int:
         print(f"ERROR: Bridge DLL missing: {BRIDGE_DLL}", file=sys.stderr)
         return 2
 
-    lv2, fu, iuc, suc, pmr, pr, rp, rs, medal_names, gen_routes, gen_keys = _import_world_modules()
+    lv2, fu, iuc, suc, pmr, pr, rp, rs, medal_names, gen_routes, gen_keys, me = _import_world_modules()
     bundle = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
     slot_data = json.loads(SLOT_DATA_PATH.read_text(encoding="utf-8"))
 
@@ -335,6 +347,17 @@ def main() -> int:
             }
             for c in sample_camps
         ]
+        all_tech_buildings = bundle.get("techBuildings", [])
+        tech_queries = [
+            {
+                "mapKey": tb["mapKey"],
+                "safetyTier": tb.get("safetyTier", "Opening"),
+                "y": float(tb.get("position", tb).get("y", 0.0)),
+                "islandRestricted": bool(tb.get("islandRestricted", False)),
+                "activeGenerals": enabled_keys[:3],
+            }
+            for tb in (rng.sample(all_tech_buildings, k=min(4, len(all_tech_buildings))) if all_tech_buildings else [])
+        ]
 
         cases.append(
             {
@@ -353,6 +376,7 @@ def main() -> int:
                 "items": items,
                 "missionQueries": mission_queries,
                 "campQueries": camp_queries,
+                "techQueries": tech_queries,
             }
         )
 
@@ -662,8 +686,107 @@ def main() -> int:
                 {"mapKey": "superweapon", "general": "air_force"},
             ],
             "campQueries": [],
+            "techQueries": [],
         }
     )
+
+    # 6) R4/R5 parity: all 46 Tech Buildings + per_general Capture Building + expanded/filler items ignored in logic
+    all_tbs = bundle.get("techBuildings", [])
+    for has_cap in (False, True):
+        t_items = {
+            "Shared War Factories and Arms Dealers": 1,
+            "Shared Tanks": 1,
+            "Shared Machine Gun Vehicles": 1,
+            "Shared Base Defenses": 1,
+            "Shared Strategy Buildings": 1,
+            "Shared Artillery": 1,
+            "Income Buildings": 1,
+            "Upgrade Radar": 1,
+            "Progressive Production": 4,
+            "Vehicle Discount": 2,
+            "Extra Starting Dozer / Worker": 2,
+            "Secondary Income Boost": 3,
+            "Superweapon & General Power Cooldown Reduction": 4,
+            "Supply Drop Cash Crate": 10,
+            "General Experience Crate": 10,
+            **{m: 1 for m in medal_items},
+        }
+        if has_cap:
+            t_items["Capture Building (Air Force General)"] = 1
+        cases.append(
+            {
+                "unitUnlockMode": "grouped",
+                "promotionMode": "earned",
+                "comfort": "standard",
+                "scope": _make_scope_dict("one_per_faction", "grouped", "per_general"),
+                "initialCash": 5000,
+                "cashStep": 500,
+                "cashCap": 10000,
+                "cashRewardsEnabled": True,
+                "hasMissionEntry": False,
+                "entryMode": "shared",
+                "enabledGenerals": [0, 3, 6],
+                "items": t_items,
+                "missionQueries": [{"mapKey": "tank", "general": "air_force"}, {"mapKey": "superweapon", "general": "air_force"}],
+                "campQueries": [],
+                "techQueries": [
+                    {
+                        "mapKey": tb["mapKey"],
+                        "safetyTier": tb.get("safetyTier", "Opening"),
+                        "y": float(tb.get("position", tb).get("y", 0.0)),
+                        "islandRestricted": bool(tb.get("islandRestricted", False)),
+                        "activeGenerals": ["air_force", "tank", "toxin"],
+                    }
+                    for tb in all_tbs
+                ],
+            }
+        )
+
+    # 7) Pair-specific Mission Entry guard on campQueries (guards LogicV2Evaluator campQueries entry gating)
+    tank_easy_camp = next(c for c in all_camps if c["mapKey"] == "tank" and c["tier"] == "easy")
+    for grant_pair_ticket in (False, True):
+        pair_items = {
+            "Shared War Factories and Arms Dealers": 1,
+            "Shared Airfields": 1,
+            "Shared Helicopters": 1,
+            "Shared Planes": 1,
+            "Shared Strategy Buildings": 1,
+            "Shared Base Defenses": 1,
+            "Shared Tanks": 1,
+            "Shared Machine Gun Vehicles": 1,
+            "Income Buildings": 1,
+            "Upgrade Radar": 1,
+            me.general_item("air_force"): 1,
+        }
+        if grant_pair_ticket:
+            pair_items[me.entry_item("tank", "air_force")] = 1
+        cases.append(
+            {
+                "unitUnlockMode": "grouped",
+                "promotionMode": "earned",
+                "comfort": "standard",
+                "scope": _make_scope_dict("one_per_faction", "grouped", "shared"),
+                "initialCash": 5000,
+                "cashStep": 500,
+                "cashCap": 10000,
+                "cashRewardsEnabled": True,
+                "hasMissionEntry": True,
+                "entryMode": "pair_specific",
+                "enabledGenerals": [0, 3, 6],
+                "items": pair_items,
+                "missionQueries": [{"mapKey": "tank", "general": "air_force"}],
+                "campQueries": [
+                    {
+                        "mapKey": "tank",
+                        "tier": tank_easy_camp["tier"],
+                        "y": tank_easy_camp["y"],
+                        "units": tank_easy_camp["units"],
+                        "activeGenerals": ["air_force"],
+                    }
+                ],
+                "techQueries": [],
+            }
+        )
 
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
         json.dump({"cases": cases}, tf)
@@ -685,6 +808,7 @@ def main() -> int:
 
     mission_checks = 0
     camp_checks = 0
+    tech_checks = 0
     mismatches: list[str] = []
 
     try:
@@ -747,7 +871,15 @@ def main() -> int:
                     "center": {"y": cq["y"]},
                     "units": cq["units"],
                 }
-                routes = tuple(_make_route(gk) for gk in cq["activeGenerals"])
+                entry_pol = world.mission_entry_policy() if hasattr(world, "mission_entry_policy") else None
+                if entry_pol is not None:
+                    routes = tuple(
+                        _make_route(gk)
+                        for gk in cq["activeGenerals"]
+                        if me.can_enter(entry_pol, state, world.player, gk, cq["mapKey"])
+                    )
+                else:
+                    routes = tuple(_make_route(gk) for gk in cq["activeGenerals"])
                 py_ok = lv2.camp_access(world, bundle, camp, state, routes=routes)
                 cs_ok = bool(cres["camps"][qi])
                 if py_ok != cs_ok:
@@ -758,12 +890,33 @@ def main() -> int:
                             f"map={cq['mapKey']} tier={cq['tier']} y={cq['y']} gens={cq['activeGenerals']}\n"
                             f"  PY={py_ok} CS={cs_ok}"
                         )
+
+            for ti, tq in enumerate(case.get("techQueries", ())):
+                tech_checks += 1
+                tb = {
+                    "mapKey": tq["mapKey"],
+                    "safetyTier": tq["safetyTier"],
+                    "position": {"x": 0.0, "y": tq["y"]},
+                    "islandRestricted": tq["islandRestricted"],
+                }
+                boss_admitted = tq["mapKey"] != "boss" or sum(1 for m in medal_names.values() if state.has(m, 1)) >= 7
+                routes = tuple(_make_route(gk) for gk in tq["activeGenerals"]) if boss_admitted else ()
+                py_ok = lv2.tech_building_access(world, bundle, tb, state, routes=routes)
+                cs_ok = bool(cres["techBuildings"][ti])
+                if py_ok != cs_ok:
+                    if len(mismatches) < 25:
+                        mismatches.append(
+                            f"TECH case={ci} q={ti} mode={case['unitUnlockMode']} scope={case['scope']} "
+                            f"map={tq['mapKey']} tier={tq['safetyTier']} y={tq['y']} isl={tq['islandRestricted']} "
+                            f"gens={tq['activeGenerals']}\n"
+                            f"  PY={py_ok} CS={cs_ok}"
+                        )
     finally:
         rp.selected_policy = orig_selected_policy
 
     print(
         f"LogicV2 Bridge parity: {len(cases)} cases, {mission_checks} mission evals, "
-        f"{camp_checks} camp evals, catalog={cs_out['hash']}, mismatches={len(mismatches)}"
+        f"{camp_checks} camp evals, {tech_checks} tech evals, catalog={cs_out['hash']}, mismatches={len(mismatches)}"
     )
     if mismatches:
         print("\nFirst mismatches:")
@@ -771,6 +924,11 @@ def main() -> int:
             print(m)
         return 1
     return 0
+
+
+class LogicV2BridgeParityTests(unittest.TestCase):
+    def test_parity_batch(self):
+        self.assertEqual(main(), 0)
 
 
 if __name__ == "__main__":

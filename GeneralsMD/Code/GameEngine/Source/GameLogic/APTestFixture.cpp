@@ -2628,6 +2628,65 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		return true;
 	}
 
+	if (verb == "start_power_recharge")
+	{
+		const std::string spName = optString(action, "specialPower", "");
+		const std::string buttonName = optString(action, "commandButton", "");
+		Player* local = getLocalPlayer();
+		const SpecialPowerTemplate* spTemplate = nullptr;
+		if (!spName.empty() && TheSpecialPowerStore != nullptr)
+			spTemplate = TheSpecialPowerStore->findSpecialPowerTemplate(AsciiString(spName.c_str()));
+		else if (!buttonName.empty() && TheControlBar != nullptr)
+		{
+			if (const CommandButton* btn = TheControlBar->findCommandButton(AsciiString(buttonName.c_str())))
+				spTemplate = btn->getSpecialPowerTemplate();
+		}
+		if (spTemplate == nullptr)
+		{
+			detail = "SpecialPowerTemplate not found for 'start_power_recharge'";
+			return false;
+		}
+		Object* actor = nullptr;
+		if (hasExplicitActorSelector)
+		{
+			std::vector<Object*> selected;
+			if (!findObjectsForSelectorStrict(action, ownerStr.c_str(), selected, detail))
+				return false;
+			actor = selected[0];
+		}
+		else if (TheGameLogic != nullptr && local != nullptr)
+		{
+			for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+			{
+				if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local)
+					continue;
+				if (obj->testStatus(OBJECT_STATUS_SOLD))
+					continue;
+				if (obj->getSpecialPowerModule(spTemplate) != nullptr)
+				{
+					actor = obj;
+					break;
+				}
+			}
+		}
+		if (actor == nullptr)
+		{
+			detail = "no alive local object owns SpecialPowerModule for " + std::string(spTemplate->getName().str());
+			return false;
+		}
+		SpecialPowerModuleInterface* spMod = actor->getSpecialPowerModule(spTemplate);
+		if (spMod == nullptr)
+		{
+			detail = "selected actor does not own SpecialPowerModule for " + std::string(spTemplate->getName().str());
+			return false;
+		}
+		spMod->startPowerRecharge();
+		detail = "started power recharge for " + std::string(spTemplate->getName().str())
+			+ " (readyFrame=" + std::to_string(spMod->getReadyFrame())
+			+ ", percentReady=" + std::to_string(spMod->getPercentReady()) + ")";
+		return true;
+	}
+
 	if (!hasExplicitActorSelector && !optBool(action, "all", false))
 	{
 		detail = "command '" + verb + "' requires an explicit actor selector (tag, objectId, template, or all:true)";
@@ -4056,6 +4115,10 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		"localTemplateCountEquals", "templatePurchaseCostEquals", "capturePreparationFramesEquals",
 		"workerSupplyBoostEquals", "supplyIncomeMin",
 		"tagAttackPriorityEquals", "pdlIgnoresDeadTarget", "dockApproachIgnoresMine",
+		"skillPointsMin", "skillPointsEquals", "rankLevelMin",
+		"capturedBuildingComplete", "capturedBuildingCountEquals",
+		"extraBuildersGrantedEquals", "secondaryIncomeBoostPctEquals", "cooldownReductionPctEquals",
+		"specialPowerReloadFramesEquals", "specialPowerModuleState",
 		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "checkKillsMin", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
 	};
 
@@ -4944,6 +5007,199 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 			}
 		}
 	}
+	if (hasKey(action, "skillPointsMin"))
+	{
+		const Int minSp = optInt(action, "skillPointsMin", 0);
+		const Int gotSp = local ? local->getSkillPoints() : 0;
+		if (gotSp < minSp)
+			failures.push_back("skillPointsMin expected >=" + std::to_string(minSp) + " got " + std::to_string(gotSp));
+	}
+	if (hasKey(action, "skillPointsEquals"))
+	{
+		const Int wantSp = optInt(action, "skillPointsEquals", 0);
+		const Int gotSp = local ? local->getSkillPoints() : 0;
+		if (gotSp != wantSp)
+			failures.push_back("skillPointsEquals expected " + std::to_string(wantSp) + " got " + std::to_string(gotSp));
+	}
+	if (hasKey(action, "rankLevelMin"))
+	{
+		const Int minRank = optInt(action, "rankLevelMin", 1);
+		const Int gotRank = local ? local->getRankLevel() : 0;
+		if (gotRank < minRank)
+			failures.push_back("rankLevelMin expected >=" + std::to_string(minRank) + " got " + std::to_string(gotRank));
+	}
+	if (hasKey(action, "capturedBuildingComplete"))
+	{
+		const std::vector<std::string> keys = optStringOrArray(action, "capturedBuildingComplete");
+		for (size_t i = 0; i < keys.size(); ++i)
+		{
+			const AsciiString rk(keys[i].c_str());
+			const bool inState = TheArchipelagoState != nullptr
+				&& TheArchipelagoState->getCapturedBuildingState().count(rk) != 0;
+			const bool inChecks = TheArchipelagoState != nullptr && TheArchipelagoState->isCheckComplete(rk);
+			if (!inState || !inChecks)
+			{
+				failures.push_back("capturedBuildingComplete '" + keys[i] + "' expected saved & complete (inState="
+					+ std::to_string(inState) + ", inChecks=" + std::to_string(inChecks) + ")");
+			}
+		}
+	}
+	if (hasKey(action, "capturedBuildingCountEquals"))
+	{
+		const Int wantCnt = optInt(action, "capturedBuildingCountEquals", 0);
+		const Int gotCnt = TheArchipelagoState
+			? static_cast<Int>(TheArchipelagoState->getCapturedBuildingState().size()) : 0;
+		if (gotCnt != wantCnt)
+			failures.push_back("capturedBuildingCountEquals expected " + std::to_string(wantCnt) + " got " + std::to_string(gotCnt));
+	}
+	if (hasKey(action, "extraBuildersGrantedEquals"))
+	{
+		const Int wantCnt = optInt(action, "extraBuildersGrantedEquals", 0);
+		const Int gotCnt = (TheArchipelagoState && local) ? TheArchipelagoState->getExtraStartingBuilderCount(local) : 0;
+		if (gotCnt != wantCnt)
+			failures.push_back("extraBuildersGrantedEquals expected " + std::to_string(wantCnt) + " got " + std::to_string(gotCnt));
+	}
+	if (hasKey(action, "secondaryIncomeBoostPctEquals"))
+	{
+		const Int wantPct = optInt(action, "secondaryIncomeBoostPctEquals", 0);
+		const Int gotPct = (TheArchipelagoState && local) ? TheArchipelagoState->getSecondaryIncomeBoostPercent(local) : 0;
+		if (gotPct != wantPct)
+			failures.push_back("secondaryIncomeBoostPctEquals expected " + std::to_string(wantPct) + " got " + std::to_string(gotPct));
+	}
+	if (hasKey(action, "cooldownReductionPctEquals"))
+	{
+		const Int wantPct = optInt(action, "cooldownReductionPctEquals", 0);
+		const Int gotPct = (TheArchipelagoState && local) ? TheArchipelagoState->getCooldownReductionPercent(local) : 0;
+		if (gotPct != wantPct)
+			failures.push_back("cooldownReductionPctEquals expected " + std::to_string(wantPct) + " got " + std::to_string(gotPct));
+	}
+	if (hasKey(action, "specialPowerReloadFramesEquals"))
+	{
+		const JsonValue* spec = action.get("specialPowerReloadFramesEquals");
+		if (spec == nullptr || spec->type != JsonValue::JSON_OBJECT)
+		{
+			failures.push_back("specialPowerReloadFramesEquals must be a JSON object");
+		}
+		else
+		{
+			const std::string spName = optString(*spec, "specialPower", "");
+			const Int wantFrames = optInt(*spec, "expectedFrames", 0);
+			const SpecialPowerTemplate* spTmpl = (!spName.empty() && TheSpecialPowerStore)
+				? TheSpecialPowerStore->findSpecialPowerTemplate(AsciiString(spName.c_str()))
+				: nullptr;
+			if (spTmpl == nullptr || local == nullptr || TheArchipelagoState == nullptr)
+			{
+				failures.push_back("specialPowerReloadFramesEquals could not resolve template '" + spName + "' or local player");
+			}
+			else
+			{
+				const UnsignedInt gotFrames = TheArchipelagoState->getScaledSpecialPowerReloadFrames(local, spTmpl->getReloadTime());
+				if (static_cast<Int>(gotFrames) != wantFrames)
+				{
+					failures.push_back("specialPowerReloadFramesEquals '" + spName + "' expected "
+						+ std::to_string(wantFrames) + " got " + std::to_string(gotFrames));
+				}
+			}
+		}
+	}
+	if (hasKey(action, "specialPowerModuleState"))
+	{
+		const JsonValue* spec = action.get("specialPowerModuleState");
+		if (spec == nullptr || spec->type != JsonValue::JSON_OBJECT)
+		{
+			failures.push_back("specialPowerModuleState must be a JSON object");
+		}
+		else
+		{
+			const std::string spName = optString(*spec, "specialPower", "");
+			const std::string wantTag = optString(*spec, "tag", "");
+			const std::string wantTpl = optString(*spec, "template", "");
+			const SpecialPowerTemplate* spTmpl = (!spName.empty() && TheSpecialPowerStore)
+				? TheSpecialPowerStore->findSpecialPowerTemplate(AsciiString(spName.c_str()))
+				: nullptr;
+			if (spTmpl == nullptr || local == nullptr || TheGameLogic == nullptr)
+			{
+				failures.push_back("specialPowerModuleState could not resolve template '" + spName + "' or local player");
+			}
+			else
+			{
+				Object* owner = nullptr;
+				if (!wantTag.empty())
+				{
+					owner = findTaggedObject(wantTag);
+					if (owner && owner->isEffectivelyDead()) owner = nullptr;
+				}
+				else
+				{
+					for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+					{
+						if (obj->isEffectivelyDead() || obj->getControllingPlayer() != local)
+							continue;
+						if (obj->testStatus(OBJECT_STATUS_SOLD))
+							continue;
+						if (!wantTpl.empty() && (!obj->getTemplate() || obj->getTemplate()->getName().compareNoCase(wantTpl.c_str()) != 0))
+							continue;
+						if (obj->getSpecialPowerModule(spTmpl) != nullptr)
+						{
+							owner = obj;
+							break;
+						}
+					}
+				}
+				SpecialPowerModuleInterface* spMod = owner ? owner->getSpecialPowerModule(spTmpl) : nullptr;
+				if (spMod == nullptr)
+				{
+					failures.push_back("specialPowerModuleState could not find live SpecialPowerModule for '" + spName + "'");
+				}
+				else
+				{
+					const UnsignedInt readyFrame = spMod->getReadyFrame();
+					const Real pctReady = spMod->getPercentReady();
+					const Bool isReadyNow = spMod->isReady();
+					if (!std::isfinite(pctReady))
+					{
+						failures.push_back("specialPowerModuleState '" + spName + "' returned non-finite getPercentReady()");
+					}
+					if (hasKey(*spec, "readyFrameEquals"))
+					{
+						const Int wantRf = optInt(*spec, "readyFrameEquals", 0);
+						if (static_cast<Int>(readyFrame) != wantRf)
+							failures.push_back("specialPowerModuleState '" + spName + "' readyFrame expected " + std::to_string(wantRf) + " got " + std::to_string(readyFrame));
+					}
+					if (hasKey(*spec, "minReadyFrame"))
+					{
+						const Int minRf = optInt(*spec, "minReadyFrame", 0);
+						if (static_cast<Int>(readyFrame) < minRf)
+							failures.push_back("specialPowerModuleState '" + spName + "' readyFrame expected >=" + std::to_string(minRf) + " got " + std::to_string(readyFrame));
+					}
+					if (hasKey(*spec, "maxReadyFrame"))
+					{
+						const Int maxRf = optInt(*spec, "maxReadyFrame", 0);
+						if (static_cast<Int>(readyFrame) > maxRf)
+							failures.push_back("specialPowerModuleState '" + spName + "' readyFrame expected <=" + std::to_string(maxRf) + " got " + std::to_string(readyFrame));
+					}
+					if (hasKey(*spec, "minPercentReady"))
+					{
+						const double minPct = optDouble(*spec, "minPercentReady", 0.0);
+						if (static_cast<double>(pctReady) < minPct)
+							failures.push_back("specialPowerModuleState '" + spName + "' percentReady expected >=" + std::to_string(minPct) + " got " + std::to_string(pctReady));
+					}
+					if (hasKey(*spec, "maxPercentReady"))
+					{
+						const double maxPct = optDouble(*spec, "maxPercentReady", 1.0);
+						if (static_cast<double>(pctReady) > maxPct)
+							failures.push_back("specialPowerModuleState '" + spName + "' percentReady expected <=" + std::to_string(maxPct) + " got " + std::to_string(pctReady));
+					}
+					if (hasKey(*spec, "isReady"))
+					{
+						const bool wantReady = optBool(*spec, "isReady", false);
+						if ((isReadyNow == TRUE) != wantReady)
+							failures.push_back("specialPowerModuleState '" + spName + "' isReady expected " + (wantReady ? "true" : "false") + " got " + (isReadyNow ? "true" : "false"));
+					}
+				}
+			}
+		}
+	}
 	if (hasKey(action, "isVictorious"))
 	{
 		const bool wantVic = optBool(action, "isVictorious", true);
@@ -5686,16 +5942,19 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 	std::map<std::string, Int> localArmyTemplates;
 	std::map<std::string, Int> waveEnemyTemplates;
 	std::set<std::string> readySpecialPowers;
+	std::ostringstream spTimersArr;
 	std::ostringstream techBuildingsArr;
 	std::ostringstream garrisonableArr;
 	std::ostringstream damagedStructuresArr;
 	std::ostringstream unfinishedStructuresArr;
 	std::ostringstream visibleEnemyStructuresArr;
+	bool firstSpTimer = true;
 	bool firstTech = true;
 	bool firstGarr = true;
 	bool firstDamaged = true;
 	bool firstUnfinished = true;
 	bool firstVisEnemy = true;
+	spTimersArr << std::fixed << std::setprecision(4) << '[';
 	techBuildingsArr << std::fixed << std::setprecision(1) << '[';
 	garrisonableArr << std::fixed << std::setprecision(1) << '[';
 	damagedStructuresArr << std::fixed << std::setprecision(1) << '[';
@@ -6009,6 +6268,25 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 							readySpecialPowers.insert(spTmpl->getName().str());
 						}
 					}
+					for (Int si = 0; si < numSp; ++si)
+					{
+						const SpecialPowerTemplate* spTmpl = TheSpecialPowerStore->getSpecialPowerTemplateByIndex(static_cast<UnsignedInt>(si));
+						if (spTmpl == nullptr)
+							continue;
+						SpecialPowerModuleInterface* spMod = obj->getSpecialPowerModule(spTmpl);
+						if (spMod == nullptr)
+							continue;
+						if (!firstSpTimer)
+							spTimersArr << ',';
+						firstSpTimer = false;
+						spTimersArr << "{\"objectId\":" << static_cast<int>(obj->getID())
+							<< ",\"template\":" << jsonQuote(objTname)
+							<< ",\"power\":" << jsonQuote(spTmpl->getName().str())
+							<< ",\"readyFrame\":" << spMod->getReadyFrame()
+							<< ",\"percentReady\":" << spMod->getPercentReady()
+							<< ",\"isReady\":" << (spMod->isReady() ? "true" : "false")
+							<< '}';
+					}
 				}
 			}
 			else if (ctrl == neutral && local != nullptr && objPos != nullptr
@@ -6157,6 +6435,7 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 			}
 		}
 	}
+	spTimersArr << ']';
 	techBuildingsArr << ']';
 	garrisonableArr << ']';
 	damagedStructuresArr << ']';
@@ -6182,7 +6461,14 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 			hasCaptureUpgrade = (local->hasUpgradeComplete(capUpg) == TRUE);
 	}
 	const Int sciPoints = local ? local->getSciencePurchasePoints() : 0;
+	const Int skillPoints = local ? local->getSkillPoints() : 0;
 	const Int rankLevel = local ? local->getRankLevel() : 1;
+	const Int extraBuildersGranted = (TheArchipelagoState && local) ? TheArchipelagoState->getExtraStartingBuilderCount(local) : 0;
+	const Int secondaryIncomeBoostPct = (TheArchipelagoState && local) ? TheArchipelagoState->getSecondaryIncomeBoostPercent(local) : 0;
+	const Int cooldownReductionPct = (TheArchipelagoState && local) ? TheArchipelagoState->getCooldownReductionPercent(local) : 0;
+	const Int medalsRequiredForBoss = TheArchipelagoState ? TheArchipelagoState->getMedalsRequiredForBoss() : 7;
+	const Int capturedBuildingCount = TheArchipelagoState
+		? static_cast<Int>(TheArchipelagoState->getCapturedBuildingState().size()) : 0;
 	const Int powerProd = (local && local->getEnergy()) ? local->getEnergy()->getProduction() : 0;
 	const Int powerCons = (local && local->getEnergy()) ? local->getEnergy()->getConsumption() : 0;
 	const bool powerOk = (local && local->getEnergy()) ? (local->getEnergy()->hasSufficientPower() == TRUE) : true;
@@ -6292,12 +6578,19 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"productionBuildingHpPct\":" << prodHpPct
 		<< ",\"baseAnchor\":" << baseAnchorJson.str()
 		<< ",\"sciencePurchasePoints\":" << sciPoints
+		<< ",\"skillPoints\":" << skillPoints
 		<< ",\"rankLevel\":" << rankLevel
+		<< ",\"extraBuildersGranted\":" << extraBuildersGranted
+		<< ",\"secondaryIncomeBoostPct\":" << secondaryIncomeBoostPct
+		<< ",\"cooldownReductionPct\":" << cooldownReductionPct
+		<< ",\"medalsRequiredForBoss\":" << medalsRequiredForBoss
+		<< ",\"capturedBuildingCount\":" << capturedBuildingCount
 		<< ",\"powerProduction\":" << powerProd
 		<< ",\"powerConsumption\":" << powerCons
 		<< ",\"hasSufficientPower\":" << (powerOk ? "true" : "false")
 		<< ",\"hasCaptureUpgrade\":" << (hasCaptureUpgrade ? "true" : "false")
 		<< ",\"readySpecialPowers\":" << readySpArr.str()
+		<< ",\"specialPowerTimers\":" << spTimersArr.str()
 		<< ",\"neutralTechBuildings\":" << techBuildingsArr.str()
 		<< ",\"garrisonableBuildings\":" << garrisonableArr.str()
 		<< ",\"localDamagedStructures\":" << damagedStructuresArr.str()

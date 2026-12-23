@@ -4,8 +4,25 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 
-from .constants import (GAME_NAME, MAP_SLOTS, build_slot_data_shell,
-                        cluster_unit_location_id, cluster_runtime_key)
+from .constants import (
+    GAME_NAME,
+    GENERAL_KEYS,
+    MAIN_MAP_KEYS,
+    MAP_SLOTS,
+    build_slot_data_shell,
+    captured_building_location_id,
+    captured_building_runtime_key,
+    cluster_clear_location_id,
+    cluster_clear_runtime_key,
+    cluster_runtime_key,
+    cluster_unit_location_id,
+    pair_cluster_clear_location_id,
+    pair_cluster_clear_runtime_key,
+    pair_cluster_unit_location_id,
+    pair_cluster_unit_runtime_key,
+    per_general_victory_location_id,
+    per_general_victory_runtime_key,
+)
 from .foundry_evidence import build_evidence, classify, digest, valid_record
 from .foundry_source import (validate_logic_foundry_source, defender_template,
                              unit_buildable, unit_rules_by_id)
@@ -425,6 +442,30 @@ def validate_bundle(bundle):
             raise ValueError(problem)
         for template in counter['defenderVariants']:
             validate_loadout(template, counter.get('defenderUpgrades', []), counter.get('defenderWeaponSetFlags', []))
+    if 'techBuildings' in bundle:
+        tech_list = bundle['techBuildings']
+        if not isinstance(tech_list, list):
+            raise ValueError('Foundry techBuildings must be a list')
+        seen_tb = set()
+        for tb in tech_list:
+            if not isinstance(tb, dict) or tb.get('mapKey') not in MAP_SLOTS:
+                raise ValueError('Invalid techBuilding entry mapKey')
+            mk = tb['mapKey']
+            b_idx = int(tb['buildingIndex']) if 'buildingIndex' in tb else int(str(tb.get('buildingKey', '')).removeprefix('b'))
+            captured_building_location_id(mk, b_idx)
+            if (mk, b_idx) in seen_tb:
+                raise ValueError(f'Duplicate techBuilding entry: {mk}.b{b_idx:03d}')
+            seen_tb.add((mk, b_idx))
+            if not isinstance(tb.get('label'), str) or not tb['label'].strip():
+                raise ValueError(f'Missing techBuilding label on {mk}.b{b_idx:03d}')
+            if not isinstance(tb.get('template'), str) or not tb['template'].strip():
+                raise ValueError(f'Missing techBuilding template on {mk}.b{b_idx:03d}')
+            pos = tb.get('position', tb)
+            number(pos.get('x'), 'techBuilding.x')
+            number(pos.get('y'), 'techBuilding.y')
+            tier_tb = str(tb.get('safetyTier', 'Opening')).strip().lower()
+            if tier_tb not in ('opening', 'hold', 'win'):
+                raise ValueError(f'Invalid techBuilding safetyTier: {tb.get("safetyTier")!r}')
 
 
 def camp_access(bundle, camp, state_has, player, routes, mission_gate=None, *, unit_access=None, opening_gate=None):
@@ -472,7 +513,10 @@ def matching_defender_loadout(counter, enemy, camp):
 
 
 def build_seed_data(bundle, seed_id, slot_name, nonce, *, starter_generals=None, promotion_policy=None, upgrade_policy=None,
-                    reward_policy=None,scope_policy=None,reinforcement_policy=None,entry_policy=None,skip_camp_context_review=False):
+                    reward_policy=None, scope_policy=None, reinforcement_policy=None, entry_policy=None,
+                    skip_camp_context_review=False, expanded_rewards_policy=None, filler_policy=None,
+                    medals_required_for_boss=None, camp_check_granularity=None, pair_specific_camps=None,
+                    tech_building_checks_enabled=None, per_general_victories_enabled=None, warnings=None):
     """Build the v3 candidate; callers must not publish an incomplete bundle."""
     reward_fields = None
     if reward_policy is not None:
@@ -541,6 +585,127 @@ def build_seed_data(bundle, seed_id, slot_name, nonce, *, starter_generals=None,
         result.update(logicModel='generalszh-foundry-mission-entry-v1', missionEntryPolicy=deepcopy(entry_policy))
     if reward_fields and 'supplyEconomyPolicy' in reward_fields:
         result['logicModel'] = reward_fields['logicModel']
+
+    use_expanded_v2 = False
+    if expanded_rewards_policy is not None:
+        from .expanded_rewards import validate_policy as validate_expanded
+        validate_expanded(expanded_rewards_policy)
+        result['expandedRewardsPolicy'] = deepcopy(expanded_rewards_policy)
+        use_expanded_v2 = True
+    if filler_policy is not None:
+        from .filler_rewards import validate_policy as validate_filler
+        validate_filler(filler_policy)
+        result['fillerPolicy'] = deepcopy(filler_policy)
+        use_expanded_v2 = True
+    if medals_required_for_boss is not None:
+        if type(medals_required_for_boss) is not int or not 4 <= medals_required_for_boss <= 7:
+            raise ValueError(f'medalsRequiredForBoss must be 4..7, got {medals_required_for_boss!r}')
+        result['medalsRequiredForBoss'] = medals_required_for_boss
+        if medals_required_for_boss != 7:
+            use_expanded_v2 = True
+    if camp_check_granularity is not None:
+        if camp_check_granularity not in ('per_unit', 'per_camp'):
+            raise ValueError(f'campCheckGranularity must be per_unit or per_camp, got {camp_check_granularity!r}')
+        result['campCheckGranularity'] = camp_check_granularity
+        if camp_check_granularity == 'per_camp':
+            use_expanded_v2 = True
+    if pair_specific_camps is not None:
+        result['pairSpecificCamps'] = bool(pair_specific_camps)
+        if pair_specific_camps:
+            use_expanded_v2 = True
+    if tech_building_checks_enabled is not None:
+        result['techBuildingChecksEnabled'] = bool(tech_building_checks_enabled)
+        if tech_building_checks_enabled:
+            use_expanded_v2 = True
+    if per_general_victories_enabled is not None:
+        result['perGeneralVictoriesEnabled'] = bool(per_general_victories_enabled)
+        if per_general_victories_enabled:
+            use_expanded_v2 = True
+    if warnings:
+        result['warnings'] = [str(w) for w in warnings]
+    if use_expanded_v2:
+        result['logicModel'] = 'generalszh-foundry-v2-expanded-v1'
+
+    from .native_mission_routes import native_general_can_enter
+    pair_camps = bool(pair_specific_camps)
+    granularity = camp_check_granularity
+
     for camp in bundle['camps']:
-        result['maps'][camp['mapKey']]['clusters'].append(deepcopy(camp))
+        mk = camp['mapKey']
+        camp_out = deepcopy(camp)
+        if granularity is not None:
+            camp_out['checkMode'] = granularity
+            c_idx = int(camp_out['clusterKey'][1:])
+            if not pair_camps or mk == 'boss':
+                if granularity == 'per_camp':
+                    camp_out['clearRuntimeKey'] = cluster_clear_runtime_key(mk, c_idx)
+                    camp_out['clearApLocationId'] = cluster_clear_location_id(mk, c_idx)
+            else:
+                pair_checks = {}
+                for gen_idx in selected:
+                    gen_key = GENERAL_KEYS[gen_idx]
+                    if not native_general_can_enter(mk, gen_key):
+                        continue
+                    if granularity == 'per_camp':
+                        pair_checks[gen_key] = {
+                            'general': gen_idx,
+                            'generalKey': gen_key,
+                            'clearRuntimeKey': pair_cluster_clear_runtime_key(gen_key, mk, c_idx),
+                            'clearApLocationId': pair_cluster_clear_location_id(gen_idx, mk, c_idx),
+                        }
+                    else:
+                        pair_checks[gen_key] = {
+                            'general': gen_idx,
+                            'generalKey': gen_key,
+                            'units': [
+                                {
+                                    'unitKey': u['unitKey'],
+                                    'runtimeKey': pair_cluster_unit_runtime_key(gen_key, mk, c_idx, int(u['unitKey'][1:])),
+                                    'apLocationId': pair_cluster_unit_location_id(gen_idx, mk, c_idx, int(u['unitKey'][1:])),
+                                }
+                                for u in camp_out['units']
+                            ],
+                        }
+                camp_out['pairChecks'] = pair_checks
+        result['maps'][mk]['clusters'].append(camp_out)
+
+    if tech_building_checks_enabled:
+        by_map_tb = {}
+        for tb in bundle.get('techBuildings', ()):
+            mk = tb['mapKey']
+            b_idx = int(tb['buildingIndex']) if 'buildingIndex' in tb else int(str(tb['buildingKey']).removeprefix('b'))
+            pos = tb.get('position', tb)
+            by_map_tb.setdefault(mk, []).append({
+                'buildingKey': f'b{b_idx:03d}',
+                'runtimeKey': captured_building_runtime_key(mk, b_idx),
+                'apLocationId': captured_building_location_id(mk, b_idx),
+                'label': tb['label'],
+                'template': tb['template'],
+                'position': {'x': float(pos['x']), 'y': float(pos['y'])},
+                'safetyTier': tb.get('safetyTier', 'Opening'),
+                'islandRestricted': bool(tb.get('islandRestricted', False)),
+                'authorStatus': tb.get('authorStatus', 'authored'),
+            })
+        for mk, rows in by_map_tb.items():
+            rows.sort(key=lambda r: r['apLocationId'])
+            result['maps'][mk]['capturedBuildings'] = rows
+
+    if per_general_victories_enabled is not None:
+        for mk in MAP_SLOTS:
+            if not per_general_victories_enabled or mk == 'boss':
+                result['maps'][mk]['perGeneralVictories'] = []
+            else:
+                pgv = []
+                for gen_idx in selected:
+                    gen_key = GENERAL_KEYS[gen_idx]
+                    if not native_general_can_enter(mk, gen_key):
+                        continue
+                    pgv.append({
+                        'general': gen_idx,
+                        'generalKey': gen_key,
+                        'runtimeKey': per_general_victory_runtime_key(mk, gen_key),
+                        'apLocationId': per_general_victory_location_id(mk, gen_idx),
+                    })
+                result['maps'][mk]['perGeneralVictories'] = pgv
+
     return result

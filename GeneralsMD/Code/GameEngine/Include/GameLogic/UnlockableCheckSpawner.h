@@ -106,6 +106,9 @@ public:
 
 	/** Called from Object::scoreTheKill when local player completes a tracked Archipelago check on the current map. */
 	void onArchipelagoCheckKilled( const Object* victim, Bool isNewCheck );
+	Bool isUnitInPerCampCluster( const AsciiString& unitCheckId ) const;
+	Bool isPerCampClusterEngagedByLocal( const AsciiString& unitCheckId, UnsignedInt windowFrames = 900u ) const;
+	void onPerCampUnitKilled( const Object* victim );
 
 	/** Emit concise spawned-unit status messages for in-game debug/demo checks. */
 	void reportDebugStatus( void ) const;
@@ -314,6 +317,9 @@ private:
 		std::vector<AsciiString> buildingTemplates;
 		std::vector<AsciiString> buildingCheckIds;
 		std::vector<AsciiString> buildingRewardGroupIds;
+		std::map<AsciiString, Bool> clusterPerCamp;
+		std::map<AsciiString, AsciiString> clusterClearCheckIds;
+		std::map<AsciiString, Int> clusterTotalUnitCounts;
 		AsciiString enemyTeamName;
 		Real spawnOffset;  ///< Inner ring radius from waypoint for radial placement
 		Real spawnOffsetSpread;  ///< Outer ring delta for alternating wide radial placement
@@ -536,6 +542,10 @@ private:
 	std::vector<SpawnedUnitRuntimeEntry> m_spawnedUnits;
 	std::map<ObjectID, SpawnedUnitRuntimeEntry> m_pendingLoadedUnitStates;  ///< Snapshot-restored per-ObjectID entries awaiting finishSaveGameLoad().
 	std::set<ObjectID> m_creditedObjectIds;  ///< Per-mission ObjectIDs already credited in onArchipelagoCheckKilled (prevents scoreTheKill+onDie / hulk double-pay).
+	std::map<AsciiString, AsciiString> m_perCampUnitToCluster;  ///< per_camp unit checkId -> clusterKey
+	std::map<AsciiString, std::set<AsciiString> > m_perCampKilledUnitKeys;  ///< per_camp clusterKey -> killed unit checkIds
+	std::map<AsciiString, UnsignedInt> m_perCampClusterLastLocalEngageFrame;  ///< per_camp clusterKey -> last frame engaged by local player
+	std::set<AsciiString> m_paidKillRewardChecks;  ///< per_camp unit checkIds already paid kill cash (persisted in xfer())
 	Real m_currentMapDamageOutputScalar;  ///< Damage output scalar for current map's spawned units
 	Real m_currentMapDefendRadius;  ///< Defend radius for current map (0 = no pull-back when idle)
 	Real m_currentMapMaxChaseRadius;  ///< Max chase radius - always pull back when outside (0 = no limit)

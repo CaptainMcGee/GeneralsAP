@@ -241,6 +241,60 @@ class ContentTests(unittest.TestCase):
         bundle, _ = c.compile_content(*args)
         self.assertFalse(c.camp_access(bundle, bundle['camps'][0], lambda *a: True, 1, [Route('China', 'Tank')]))
 
+    def test_v2_expanded_seed_data_fields_per_camp_pair_checks_tech_and_victories(self):
+        from _foundry_offline.expanded_rewards import policy as exp_policy
+        from _foundry_offline.filler_rewards import policy as fill_policy
+        from _foundry_offline.permanent_rewards import RewardPolicy
+        from _foundry_offline.roster_catalog import CATALOG
+        from _foundry_offline.roster_scope import validate as validate_scope, upgrade_policy as scoped_upgrades
+        from _foundry_offline.ap_logic_v2 import select_camps_v2
+        from _foundry_offline.constants import captured_building_location_id, cluster_clear_location_id
+
+        cand_path = Path(__file__).resolve().parents[2] / 'build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json'
+        b8 = select_camps_v2(json.loads(cand_path.read_text(encoding='utf-8')), 7)
+        sc = validate_scope({
+            'schemaVersion': 1, 'roster': 'all_nine', 'units': 'grouped',
+            'upgrades': 'shared', 'campsPerMission': 7, 'catalogHash': CATALOG['catalogHash'],
+        }, tuple(range(9)))
+        slot = c.build_seed_data(
+            b8, 'v2-exp-seed', 'Tester', 'nonce',
+            starter_generals=tuple(range(9)),
+            scope_policy=sc,
+            upgrade_policy=scoped_upgrades(sc),
+            skip_camp_context_review=True,
+            reward_policy=RewardPolicy(unit_unlock_mode='grouped', initial_cash=5000).to_dict(),
+            expanded_rewards_policy=exp_policy(),
+            filler_policy=fill_policy(),
+            medals_required_for_boss=5,
+            camp_check_granularity='per_camp',
+            pair_specific_camps=True,
+            tech_building_checks_enabled=True,
+            per_general_victories_enabled=True,
+            warnings=['poolOverflowWarning: sample'],
+        )
+        self.assertEqual(slot['logicModel'], 'generalszh-foundry-v2-expanded-v1')
+        self.assertEqual(slot['medalsRequiredForBoss'], 5)
+        self.assertEqual(slot['campCheckGranularity'], 'per_camp')
+        self.assertTrue(slot['pairSpecificCamps'])
+        self.assertTrue(slot['techBuildingChecksEnabled'])
+        self.assertTrue(slot['perGeneralVictoriesEnabled'])
+        self.assertEqual(slot['warnings'], ['poolOverflowWarning: sample'])
+        self.assertEqual(sum(len(m['capturedBuildings']) for m in slot['maps'].values()), len(b8['techBuildings']))
+        self.assertEqual(sum(len(m['perGeneralVictories']) for m in slot['maps'].values()), 56)
+        self.assertEqual(slot['maps']['boss']['perGeneralVictories'], [])
+        # Boss camps stay shared (clearRuntimeKey, no pairChecks); non-boss camps have pairChecks
+        boss_camp = slot['maps']['boss']['clusters'][0]
+        self.assertNotIn('pairChecks', boss_camp)
+        self.assertEqual(boss_camp['clearApLocationId'], cluster_clear_location_id('boss', int(boss_camp['clusterKey'][1:])))
+        tank_camp = slot['maps']['tank']['clusters'][0]
+        self.assertIn('pairChecks', tank_camp)
+        self.assertNotIn('tank', tank_camp['pairChecks'])  # No mirror match
+        self.assertGreater(slot['maps']['air_force']['capturedBuildings'][0]['apLocationId'], 270090000 - 1)
+        self.assertEqual(
+            slot['maps']['tank']['capturedBuildings'][0]['apLocationId'],
+            captured_building_location_id('tank', 1),
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

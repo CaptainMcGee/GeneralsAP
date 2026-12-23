@@ -87,15 +87,15 @@ class StartingReinforcementTests(unittest.TestCase):
         from _foundry_offline.roster_scope import select_camps
         scope=scope_policy('individual_general','per_general',camps=9)
         b=select_camps(reviewed_bundle(),scope);p=replace(RewardPolicy(),unit_unlock_mode='individual_general')
-        # Six income copies leave room for 151 starting reinforcements.
+        # Six income copies plus R5 unpaused production (4) & vehicle discount (2) leave room for 145 starting reinforcements.
         with self.assertRaises(PoolMismatch) as short:
             plan_pool(b,p,tuple(range(9)),'shuffled_optional',scope_policy=scope,
-                      reinforcement_policy=r.policy(tuple(range(9)),149))
+                      reinforcement_policy=r.policy(tuple(range(9)),143))
         self.assertEqual(short.exception.report['difference'],2)
         pool,report=plan_pool(b,p,tuple(range(9)),'shuffled_optional',scope_policy=scope,
-                             reinforcement_policy=r.policy(tuple(range(9)),151))
+                             reinforcement_policy=r.policy(tuple(range(9)),145))
         self.assertEqual(len(pool),583);self.assertEqual(report['difference'],0)
-        self.assertEqual(sum(n for name,n in Counter(pool).items() if name in r.BY_NAME),151)
+        self.assertEqual(sum(n for name,n in Counter(pool).items() if name in r.BY_NAME),145)
         self.assertEqual(sum(len(c['units']) for c in b['camps']),576)
         self.assertNotIn('Building Repairs',pool);self.assertNotIn('Supply Cache',pool)
         self.assertTrue(all(report['classifications'][name]=='useful' for name in set(pool)&r.BY_NAME.keys()))
@@ -141,7 +141,7 @@ class StartingReinforcementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'absent from this seed'):
             plan_pool(b,p,tuple(range(9)),'shuffled_optional',scope_policy=scope)
         pool,report=plan_pool(b,p,tuple(range(9)),'shuffled_optional',scope_policy=scope,
-            reinforcement_policy=r.policy(tuple(range(9)),151))
+            reinforcement_policy=r.policy(tuple(range(9)),145))
         self.assertEqual(report['classifications'][row['name']],'progression')
         from unittest.mock import patch
         from _foundry_offline.items import create_item

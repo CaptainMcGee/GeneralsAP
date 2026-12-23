@@ -10,10 +10,15 @@ Architecture:
 from __future__ import annotations
 
 from collections import Counter
+from itertools import combinations, product
+import logging
+import random as _py_random
 from typing import TYPE_CHECKING
 
 from .ap_logic_v2_data import ATTACKER_META, CONFIG_TO_FP, DEFENDER_TO_FP, MAP_PROFILES, WINNING_CELLS
 from .constants import MAIN_MAP_KEYS, MAP_SLOTS, VICTORY_MEDAL_ITEM_NAMES
+from .expanded_rewards import EXPANDED_REWARD_ITEMS, ExpandedRewardPolicy
+from .filler_rewards import FILLER_ITEMS
 from .foundry_source import GENERAL_ROUTES, Route, general_key
 from .free_upgrades import can_field_upgrade
 from .item_groups import ITEM_BINDINGS
@@ -201,7 +206,24 @@ _STATE_SIG_EXCLUDED = frozenset({
     "Progressive Starting Money",
     "Progressive Supply Income",
     "Progressive Supply Reserve",
+    "Progressive Production",
+    "Infantry Discount",
+    "Vehicle Discount",
+    "Aircraft Discount",
+    "Capture Training",
+    "Extra Starting Dozer / Worker",
+    "Secondary Income Boost",
+    "Superweapon & General Power Cooldown Reduction",
+    "Supply Drop Cash Crate",
+    "General Experience Crate",
 })
+
+TIER_QUOTAS_BY_COUNT: dict[int, dict[str, int]] = {
+    6: {"easy": 2, "medium": 2, "hard": 2},
+    7: {"easy": 3, "medium": 2, "hard": 2},
+    8: {"easy": 3, "medium": 3, "hard": 2},
+    9: {"easy": 3, "medium": 3, "hard": 3},
+}
 COMFORT_NAMES = ("standard", "tight", "comfortable")
 COMFORT_CASH_DELTA = {"standard": 0, "tight": -1000, "comfortable": 1500}
 
@@ -934,6 +956,180 @@ def mission_access(world, bundle: dict, map_key: str, state, *, routes=None) -> 
     return any(win_access(world, bundle, map_key, route, state) for route in active_routes)
 
 
+def resolve_granularity(granularity: str | int = "auto", pair_specific_camps: bool = False) -> str:
+    if granularity in ("per_unit", 1):
+        return "per_unit"
+    if granularity in ("per_camp", 2):
+        return "per_camp"
+    if granularity not in ("auto", 0):
+        raise ValueError(f"Unknown camp check granularity: {granularity!r}")
+    return "per_camp" if pair_specific_camps else "per_unit"
+
+
+def _camps_conflict(a: dict, b: dict) -> bool:
+    a_excl = set(a.get("excludesClusterIds") or ())
+    b_excl = set(b.get("excludesClusterIds") or ())
+    if a["clusterId"] in b_excl or b["clusterId"] in a_excl:
+        return True
+    ag = a.get("exclusionGroup")
+    bg = b.get("exclusionGroup")
+    return bool(ag and bg and ag == bg)
+
+
+def _camp_sort_key(bundle: dict, camp: dict) -> tuple[int, str]:
+    camp_reg = bundle.get("identityRegistry", {}).get("camps", {})
+    meta = camp_reg.get(camp["clusterId"])
+    idx = meta["index"] if meta and "index" in meta else int(camp["clusterKey"][1:])
+    return (idx, camp["clusterId"])
+
+
+def select_camps_v2(bundle: dict, target_camp_count: int, rng=None) -> dict:
+    """Select `target_camp_count` (6..9) non-conflicting camps per map using seeded `rng`."""
+    from copy import deepcopy
+    from .foundry_content import digest, validate_bundle
+
+    if type(target_camp_count) is not int or target_camp_count not in TIER_QUOTAS_BY_COUNT:
+        raise ValueError(f"target_camp_count must be 6..9, got {target_camp_count!r}")
+    if len({c["mapKey"] for c in bundle["camps"]}) < len(MAP_SLOTS):
+        return bundle
+
+    rng = rng if rng is not None else _py_random.Random(0)
+    quotas = TIER_QUOTAS_BY_COUNT[target_camp_count]
+    selected: list[dict] = []
+
+    for map_key in MAP_SLOTS:
+        map_camps = sorted((c for c in bundle["camps"] if c["mapKey"] == map_key), key=lambda c: _camp_sort_key(bundle, c))
+        by_tier: dict[str, list[dict]] = {"hard": [], "medium": [], "easy": []}
+        for c in map_camps:
+            t = c.get("tier")
+            if t in by_tier:
+                by_tier[t].append(c)
+        for t_name, q in quotas.items():
+            if len(by_tier[t_name]) < q:
+                raise ValueError(f"{map_key}: requires {q} {t_name} candidate camps; only {len(by_tier[t_name])} available")
+
+        shuffled: dict[str, list[dict]] = {}
+        for t_name in ("hard", "medium", "easy"):
+            pool_t = list(by_tier[t_name])
+            rng.shuffle(pool_t)
+            shuffled[t_name] = pool_t
+
+        chosen_map: list[dict] | None = None
+        for h_comb in combinations(shuffled["hard"], quotas["hard"]):
+            if any(_camps_conflict(a, b) for a, b in combinations(h_comb, 2)):
+                continue
+            for m_comb in combinations(shuffled["medium"], quotas["medium"]):
+                if any(_camps_conflict(a, b) for a, b in combinations(m_comb, 2)):
+                    continue
+                hm = (*h_comb, *m_comb)
+                if any(_camps_conflict(a, b) for a in h_comb for b in m_comb):
+                    continue
+                for e_comb in combinations(shuffled["easy"], quotas["easy"]):
+                    if any(_camps_conflict(a, b) for a, b in combinations(e_comb, 2)):
+                        continue
+                    if any(_camps_conflict(a, b) for a in hm for b in e_comb):
+                        continue
+                    if map_key == "superweapon" and not any(not _is_off_island_camp(c) for c in e_comb):
+                        continue
+                    chosen_map = [*h_comb, *m_comb, *e_comb]
+                    break
+                if chosen_map is not None:
+                    break
+            if chosen_map is not None:
+                break
+
+        if chosen_map is None:
+            raise ValueError(f"{map_key}: no non-conflicting {target_camp_count}-camp selection satisfies exclusion constraints")
+        chosen_map.sort(key=lambda c: _camp_sort_key(bundle, c))
+        selected.extend(chosen_map)
+
+    selected.sort(key=lambda c: (MAP_SLOTS[c["mapKey"]], _camp_sort_key(bundle, c)))
+    result = deepcopy(bundle)
+    result["camps"] = deepcopy(selected)
+    result["validation"]["campCount"] = len(selected)
+    result["validation"]["rootCount"] = sum(len(c["units"]) for c in selected)
+    result["bundleHash"] = digest({k: v for k, v in result.items() if k != "bundleHash"})
+    validate_bundle(result)
+    return result
+
+
+def tech_building_access(world, bundle: dict, tech_building: dict, state, *, routes=None, native_science=None) -> bool:
+    """Evaluate Capture Building + safetyTier + optional island water-crossing for a neutral Tech Building."""
+    from .reward_pool import selected_policy
+    from .roster_scope import route_has
+    from .rules import foundry_routes
+
+    map_key = tech_building["mapKey"]
+    active_routes = foundry_routes(world, state, native_science, map_key=map_key) if routes is None else routes
+    if not active_routes:
+        return False
+
+    tier = str(tech_building.get("safetyTier", "Opening")).strip().lower()
+    if tier not in ("opening", "hold", "win"):
+        raise ValueError(f"Unknown tech building safetyTier: {tech_building.get('safetyTier')!r}")
+    pos = tech_building.get("position", tech_building)
+    island_restricted = bool(tech_building.get("islandRestricted", False)) or (
+        map_key == "superweapon" and float(pos.get("y", 0.0)) > 1340.0
+    )
+
+    policy = selected_policy(world)
+    scope = world.scope_policy() if hasattr(world, "scope_policy") else None
+    pmode = promotion_mode(world)
+    has_fn = ap_state_has(state)
+    sig = _state_sig(state, world.player)
+
+    for route in active_routes:
+        scoped_has = route_has(has_fn, scope, route)
+        if not scoped_has("Capture Building", world.player):
+            continue
+        if tier == "opening" and not opening_access(world, bundle, map_key, route, state):
+            continue
+        if tier == "hold" and not hold_access(world, bundle, map_key, route, state):
+            continue
+        if tier == "win" and not win_access(world, bundle, map_key, route, state):
+            continue
+        if island_restricted:
+            kit = buildable_kit(
+                bundle, policy, scope, has_fn, state.count, world.player, route,
+                allow_earned_science=(tier != "opening"), promo_mode=pmode, state_cache_key=sig,
+            )
+            if not kit["hasWaterCrossCamp"]:
+                continue
+        return True
+    return False
+
+
+def _count_bundle_locations_v2(
+    bundle: dict,
+    selected_ids: tuple[int, ...],
+    *,
+    camp_check_granularity: str = "per_unit",
+    pair_specific_camps: bool = False,
+    tech_building_checks_enabled: bool = True,
+    per_general_victories_enabled: bool = False,
+) -> int:
+    total = len(MAIN_MAP_KEYS)
+    if per_general_victories_enabled:
+        total += sum(
+            1
+            for mk in MAIN_MAP_KEYS
+            for gid in selected_ids
+            if native_general_can_enter(mk, GENERAL_KEYS[gid])
+        )
+    if tech_building_checks_enabled:
+        total += len(bundle.get("techBuildings", ()))
+    for camp in bundle["camps"]:
+        mk = camp["mapKey"]
+        mult = (
+            sum(1 for gid in selected_ids if native_general_can_enter(mk, GENERAL_KEYS[gid]))
+            if (pair_specific_camps and mk != "boss")
+            else 1
+        )
+        per_camp_count = 1 if camp_check_granularity == "per_camp" else len(camp["units"])
+        total += mult * per_camp_count
+    return total
+
+
 def _pool_components_v2(
     bundle: dict,
     policy: RewardPolicy,
@@ -945,8 +1141,9 @@ def _pool_components_v2(
     reinforcement_policy=None,
     entry_policy=None,
     comfort: str = "standard",
+    expanded_policy: ExpandedRewardPolicy | None = None,
+    tech_building_checks_enabled: bool = True,
 ):
-    from .foundry_content import validate_bundle
     from .foundry_readiness import requirement_atoms
     from .free_upgrades import selected_items as select_upgrades
     from .individual_units import selected_items as select_individual_items
@@ -954,6 +1151,7 @@ def _pool_components_v2(
 
     require_runtime(policy)
     policy = current_world_economy(policy)
+    expanded_policy = expanded_policy if expanded_policy is not None else ExpandedRewardPolicy()
     if policy.unit_unlock_mode == "grouped_per_general" and not scope_policy:
         raise ValueError("unit_unlock_mode: grouped_per_general requires an active roster scope_policy")
     selected_ids = validate_starter_generals(starters)
@@ -1039,7 +1237,7 @@ def _pool_components_v2(
         cash_needed_copies = (deficit + policy.starting_money_step - 1) // policy.starting_money_step
         core.extend([REWARD_ITEMS["starting_money"][0]] * cash_needed_copies)
 
-    # 2. Candidate Upgrades & Permanent Economy/Support Rewards (zero dead Supply Cache filler!)
+    # 2. Candidate Upgrades & Permanent Economy/Support Rewards
     if scope_policy:
         from .roster_scope import upgrade_items
 
@@ -1057,14 +1255,22 @@ def _pool_components_v2(
             and not any(u.startswith(ex + " (") for ex in _V2_EXCLUDED_UPGRADE_NAMES)
         ]
 
+    tech_capture_required = bool(tech_building_checks_enabled and bundle.get("techBuildings"))
     prog_upgrades = [
         u for u in all_upgrades
-        if u in PROGRESSION_UPGRADE_NAMES or any(u.startswith(p + " (") for p in PROGRESSION_UPGRADE_NAMES)
+        if u in PROGRESSION_UPGRADE_NAMES
+        or any(u.startswith(p + " (") for p in PROGRESSION_UPGRADE_NAMES)
+        or (tech_capture_required and (u == "Capture Building" or u.startswith("Capture Building (")))
     ]
     useful_upgrades = [u for u in all_upgrades if u not in prog_upgrades]
 
-    # Put Scout Drones & Overlord Gattling Cannon straight into core so high-scope seeds NEVER lose required detection/AA!
-    core_upgrades = [u for u in prog_upgrades if "Scout Drones" in u or "Overlord Gattling Cannon" in u]
+    # Put Scout Drones, Overlord Gattling Cannon, and (when tech buildings enabled) Capture Building straight into core!
+    core_upgrades = [
+        u for u in prog_upgrades
+        if "Scout Drones" in u
+        or "Overlord Gattling Cannon" in u
+        or (tech_capture_required and (u == "Capture Building" or u.startswith("Capture Building (")))
+    ]
     rem_prog_upgrades = [u for u in prog_upgrades if u not in core_upgrades]
     core.extend(core_upgrades)
 
@@ -1075,8 +1281,10 @@ def _pool_components_v2(
         "starting_money",
         "supply_yield",
         "supply_reserve",
+        "production",
         "capture",
         "infantry_discount",
+        "vehicle_discount",
         "aircraft_discount",
     )
     for key in ordered_reward_keys:
@@ -1091,6 +1299,11 @@ def _pool_components_v2(
         if key in disabled or key in ordered_reward_keys:
             continue
         reward_copies.extend([r_name] * policy.copy_count(key))
+
+    expanded_copies: list[str] = []
+    for exp_key in ("extra_starting_builder", "secondary_income_boost", "cooldown_reduction"):
+        exp_name, _ = EXPANDED_REWARD_ITEMS[exp_key]
+        expanded_copies.extend([exp_name] * expanded_policy.copy_count(exp_key))
 
     optional_promos_and_reinf: list[str] = []
     if promo_mode == "shuffled_optional":
@@ -1109,13 +1322,21 @@ def _pool_components_v2(
         else:
             raw_items = Counter(precollected).items()
         trap_names = {n for n, _ in TRAP_ITEMS.values()}
-        max_allowed = Counter(core) + Counter(rem_prog_upgrades) + Counter(reward_copies) + Counter(optional_promos_and_reinf) + Counter(useful_upgrades)
+        filler_names = {n for n, _ in FILLER_ITEMS.values()}
+        max_allowed = (
+            Counter(core)
+            + Counter(rem_prog_upgrades)
+            + Counter(reward_copies)
+            + Counter(expanded_copies)
+            + Counter(optional_promos_and_reinf)
+            + Counter(useful_upgrades)
+        )
         for k, v in raw_items:
             if type(v) is not int or v < 0:
                 raise ValueError(f"Starting inventory count for {k!r} must be a non-negative integer")
             if v == 0:
                 continue
-            if k == "Supply Cache" or k in trap_names:
+            if k == "Supply Cache" or k in trap_names or k in filler_names:
                 raise ValueError(f"Unsupported starting inventory item in combat_lab_v2: {k}")
             if max_allowed[k] == 0:
                 raise ValueError(f"Starting inventory item not available for selected scope/generals: {k}")
@@ -1130,8 +1351,8 @@ def _pool_components_v2(
             core_counter[k] -= take
     remaining_core = list(core_counter.elements())
 
-    # Priority order: progression combat upgrades -> economy/supply/discount buffs -> optional promos/reinforcements -> minor useful upgrades!
-    candidates = [*rem_prog_upgrades, *reward_copies, *optional_promos_and_reinf, *useful_upgrades]
+    # Priority order: progression combat upgrades -> economy/supply/discount/expanded useful -> optional promos/reinforcements -> minor useful upgrades!
+    candidates = [*rem_prog_upgrades, *reward_copies, *expanded_copies, *optional_promos_and_reinf, *useful_upgrades]
     rem_before = before - (Counter(core) - core_counter)
     filtered_candidates = []
     for item in candidates:
@@ -1146,6 +1367,72 @@ def _pool_components_v2(
     return policy, selected_ids, before, core, prog_upgrades, remaining_core, filtered_candidates, sm_prog_in_pool
 
 
+def choose_dynamic_camp_count_v2(
+    bundle: dict,
+    policy: RewardPolicy,
+    starters,
+    promo_mode: str = "earned",
+    precollected=None,
+    *,
+    scope_policy=None,
+    reinforcement_policy=None,
+    entry_policy=None,
+    comfort: str = "standard",
+    expanded_policy: ExpandedRewardPolicy | None = None,
+    camps_per_mission: int = 0,
+    camp_check_granularity: str | int = "auto",
+    pair_specific_camps: bool = False,
+    tech_building_checks_enabled: bool = True,
+    per_general_victories_enabled: bool = False,
+    rng=None,
+) -> int | None:
+    """Resolve dynamic 6-9 camps per map (default 7, auto-scaling 7->8->9 by item budget)."""
+    if len({c["mapKey"] for c in bundle["camps"]}) < len(MAP_SLOTS):
+        return None
+    min_avail = min(sum(1 for c in bundle["camps"] if c["mapKey"] == mk) for mk in MAP_SLOTS)
+    if camps_per_mission:
+        if camps_per_mission not in TIER_QUOTAS_BY_COUNT:
+            raise ValueError(f"camps_per_mission must be 6..9, got {camps_per_mission!r}")
+        if min_avail < camps_per_mission:
+            raise ValueError(f"Requested {camps_per_mission} camps per mission; bundle only provides {min_avail}")
+        return camps_per_mission
+
+    if min_avail < 6:
+        raise ValueError(f"Bundle requires at least 6 camps per mission; found {min_avail}")
+    if min_avail == 6:
+        return 6
+
+    granularity = resolve_granularity(camp_check_granularity, pair_specific_camps)
+    eff_policy, selected_ids, _, _, _, remaining_core, filtered_candidates, _ = _pool_components_v2(
+        bundle, policy, starters, promo_mode, precollected,
+        scope_policy=scope_policy, reinforcement_policy=reinforcement_policy,
+        entry_policy=entry_policy, comfort=comfort,
+        expanded_policy=expanded_policy,
+        tech_building_checks_enabled=tech_building_checks_enabled,
+    )
+    max_cand = min(9, min_avail)
+    preview_rng = rng if rng is not None else _py_random.Random(0)
+    for cand_count in (7, 8, 9):
+        if cand_count > max_cand:
+            break
+        # Check exact location capacity for this camp count without mutating caller rng state
+        probe_rng = _py_random.Random(preview_rng.randint(0, 2**31 - 1)) if rng is not None else _py_random.Random(0)
+        cand_bundle = select_camps_v2(bundle, cand_count, probe_rng)
+        locs = _count_bundle_locations_v2(
+            cand_bundle,
+            selected_ids,
+            camp_check_granularity=granularity,
+            pair_specific_camps=pair_specific_camps,
+            tech_building_checks_enabled=tech_building_checks_enabled,
+            per_general_victories_enabled=per_general_victories_enabled,
+        )
+        slots_left = locs - len(remaining_core)
+        traps = (slots_left * eff_policy.trap_percent) // 100 if (eff_policy.trap_percent and slots_left > 0) else 0
+        if slots_left >= len(filtered_candidates) + traps:
+            return cand_count
+    return max_cand
+
+
 def scale_bundle_to_pool_v2(
     bundle: dict,
     policy: RewardPolicy,
@@ -1157,89 +1444,30 @@ def scale_bundle_to_pool_v2(
     reinforcement_policy=None,
     entry_policy=None,
     comfort: str = "standard",
+    expanded_policy: ExpandedRewardPolicy | None = None,
+    camps_per_mission: int = 0,
+    camp_check_granularity: str | int = "auto",
+    pair_specific_camps: bool = False,
+    tech_building_checks_enabled: bool = True,
+    per_general_victories_enabled: bool = False,
+    rng=None,
 ) -> dict:
-    """Scale active camps/roots down to fit the chosen mode's real permanent item capacity (zero filler, zero dead items)."""
-    from copy import deepcopy
-    from .foundry_content import digest, validate_bundle
-
-    eff_policy, _, _, _, _, remaining_core, filtered_candidates, _ = _pool_components_v2(
+    """Select 6-9 full non-conflicting camps/map using world RNG (never trims camps below 6 or pops unit roots)."""
+    target_count = choose_dynamic_camp_count_v2(
         bundle, policy, starters, promo_mode, precollected,
         scope_policy=scope_policy, reinforcement_policy=reinforcement_policy,
         entry_policy=entry_policy, comfort=comfort,
+        expanded_policy=expanded_policy,
+        camps_per_mission=camps_per_mission,
+        camp_check_granularity=camp_check_granularity,
+        pair_specific_camps=pair_specific_camps,
+        tech_building_checks_enabled=tech_building_checks_enabled,
+        per_general_victories_enabled=per_general_victories_enabled,
+        rng=rng,
     )
-    raw_roots = sum(len(c["units"]) for c in bundle["camps"])
-    raw_locations = len(MAIN_MAP_KEYS) + raw_roots
-
-    target_locations = raw_locations
-    while target_locations > len(remaining_core):
-        sl = target_locations - len(remaining_core)
-        tc = (sl * eff_policy.trap_percent) // 100 if eff_policy.trap_percent else 0
-        if sl - tc <= len(filtered_candidates):
-            break
-        target_locations -= 1
-
-    if target_locations >= raw_locations:
+    if target_count is None:
         return bundle
-
-    target_roots = target_locations - len(MAIN_MAP_KEYS)
-    result = deepcopy(bundle)
-    camps = result["camps"]
-    camp_reg = result.get("identityRegistry", {}).get("camps", {})
-
-    def _camp_idx(c: dict) -> tuple[int, str]:
-        meta = camp_reg.get(c["clusterId"])
-        return (meta["index"] if meta and "index" in meta else int(c["clusterKey"][1:]), c["clusterKey"])
-
-    if scope_policy is None and all(sum(1 for c in camps if c["mapKey"] == mk) >= 4 for mk in MAP_SLOTS) and target_roots <= 180:
-        tier_quotas = {"easy": 1, "medium": 1, "hard": 1} if target_roots <= 136 else {"easy": 2, "medium": 1, "hard": 1}
-        selected_camps = []
-        for mk in MAP_SLOTS:
-            map_camps = sorted((c for c in camps if c["mapKey"] == mk), key=_camp_idx)
-            picked_ids = set()
-            for t_name, q in tier_quotas.items():
-                for tc in [c for c in map_camps if c["tier"] == t_name][:q]:
-                    picked_ids.add(tc["clusterId"])
-            selected_camps.extend([c for c in map_camps if c["clusterId"] in picked_ids])
-        camps = selected_camps
-
-    camp_groups: list[list[list[dict]]] = []
-    for c in camps:
-        by_type: dict[tuple, list[dict]] = {}
-        for u in c["units"]:
-            sig = (u["defenderTemplate"], tuple(sorted(u.get("upgrades", ()))), tuple(sorted(u.get("weaponSetFlags", ()))))
-            by_type.setdefault(sig, []).append(u)
-        camp_groups.append(list(by_type.values()))
-
-    min_possible = sum(len(gs) for gs in camp_groups)
-    if target_roots < min_possible:
-        raise ValueError(f"Cannot trim {len(camps)} active camps below {min_possible} minimum defender roots (target={target_roots})")
-
-    cur_roots = sum(sum(len(g) for g in gs) for gs in camp_groups)
-    while cur_roots > target_roots:
-        best_ci = max(
-            range(len(camps)),
-            key=lambda ci: (sum(len(g) - 1 for g in camp_groups[ci]), -ci),
-        )
-        gs = camp_groups[best_ci]
-        best_gi = max(range(len(gs)), key=lambda gi: (len(gs[gi]), -gi))
-        if len(gs[best_gi]) <= 1:
-            break
-        gs[best_gi].pop()
-        cur_roots -= 1
-
-    for ci, c in enumerate(camps):
-        flat_units = sorted(
-            (deepcopy(u) for g in camp_groups[ci] for u in g),
-            key=lambda u: int(u["unitKey"][1:]),
-        )
-        c["units"] = flat_units
-
-    result["camps"] = camps
-    result["validation"]["campCount"] = len(camps)
-    result["validation"]["rootCount"] = sum(len(c["units"]) for c in camps)
-    result["bundleHash"] = digest({k: v for k, v in result.items() if k != "bundleHash"})
-    validate_bundle(result)
-    return result
+    return select_camps_v2(bundle, target_count, rng=rng)
 
 
 def plan_pool_v2(
@@ -1253,45 +1481,96 @@ def plan_pool_v2(
     reinforcement_policy=None,
     entry_policy=None,
     comfort: str = "standard",
+    expanded_policy: ExpandedRewardPolicy | None = None,
+    camp_check_granularity: str | int = "auto",
+    pair_specific_camps: bool = False,
+    tech_building_checks_enabled: bool = True,
+    per_general_victories_enabled: bool = False,
+    rng=None,
 ) -> tuple[list[str], dict]:
-    """Auto-derived progression/useful AP pool using 100% real permanent rewards (zero filler, zero dead items)."""
+    """Auto-derived progression/useful AP pool with persistent repeatable filler and upper-bound guardrail."""
+    granularity = resolve_granularity(camp_check_granularity, pair_specific_camps)
     eff_policy, selected_ids, before, core, prog_upgrades, remaining_core, filtered_candidates, sm_prog_in_pool = _pool_components_v2(
         bundle, policy, starters, promo_mode, precollected,
         scope_policy=scope_policy, reinforcement_policy=reinforcement_policy,
         entry_policy=entry_policy, comfort=comfort,
+        expanded_policy=expanded_policy,
+        tech_building_checks_enabled=tech_building_checks_enabled,
     )
-    total_locations = len(MAIN_MAP_KEYS) + sum(len(c["units"]) for c in bundle["camps"])
+    total_locations = _count_bundle_locations_v2(
+        bundle,
+        selected_ids,
+        camp_check_granularity=granularity,
+        pair_specific_camps=pair_specific_camps,
+        tech_building_checks_enabled=tech_building_checks_enabled,
+        per_general_victories_enabled=per_general_victories_enabled,
+    )
 
     if len(remaining_core) > total_locations:
         raise ValueError(
             f"Selected mode requires {len(remaining_core)} mandatory progression items across only {total_locations} locations; "
-            f"use grouped units or a multi-map camp bundle."
+            f"reduce scope/modes or use per_unit camp checks."
         )
 
     slots_left = total_locations - len(remaining_core)
-    trap_count = (slots_left * eff_policy.trap_percent) // 100 if eff_policy.trap_percent else 0
-    traps = [TRAP_ITEMS[eff_policy.trap_types[i % len(eff_policy.trap_types)]][0] for i in range(trap_count)] if trap_count else []
-    slots_left -= len(traps)
+    desired_traps = (slots_left * eff_policy.trap_percent) // 100 if eff_policy.trap_percent else 0
 
-    if len(filtered_candidates) < slots_left:
-        raise ValueError(
-            f"Bundle has {total_locations} locations requiring {slots_left} non-core permanent rewards, "
-            f"but selected scope only provides {len(filtered_candidates)} real items (Supply Cache filler is retired)."
+    warnings: list[str] = []
+    pool_overflow_warning = False
+    if desired_traps + len(filtered_candidates) > slots_left:
+        pool_overflow_warning = True
+        excess = desired_traps + len(filtered_candidates) - slots_left
+        # Trim priority: excess traps first, then lower-priority optional items from tail; never drop remaining_core.
+        trap_count = max(0, min(desired_traps, slots_left - len(filtered_candidates)))
+        slots_for_extras = slots_left - trap_count
+        chosen_extras = filtered_candidates[:slots_for_extras]
+        dropped_extras = filtered_candidates[slots_for_extras:]
+        msg = (
+            f"poolOverflowWarning: requested {len(remaining_core)} core + {len(filtered_candidates)} optional "
+            f"+ {desired_traps} traps exceeds {total_locations} locations by {excess}; "
+            f"trimmed {desired_traps - trap_count} trap(s) and {len(dropped_extras)} optional item(s)."
         )
+        warnings.append(msg)
+        logging.warning(msg)
+    else:
+        trap_count = desired_traps
+        chosen_extras = list(filtered_candidates)
+        dropped_extras = []
 
-    chosen_extras = filtered_candidates[:slots_left]
-    dropped_extras = filtered_candidates[slots_left:]
-    pool = [*remaining_core, *chosen_extras, *traps]
+    traps = [TRAP_ITEMS[eff_policy.trap_types[i % len(eff_policy.trap_types)]][0] for i in range(trap_count)] if trap_count else []
+
+    filler_slots = max(0, slots_left - len(chosen_extras) - len(traps))
+    if filler_slots > 0:
+        cash_name = FILLER_ITEMS["cash_crate"][0]
+        xp_name = FILLER_ITEMS["xp_crate"][0]
+        half = filler_slots // 2
+        rem = filler_slots % 2
+        if rem and rng is not None and rng.random() < 0.5:
+            filler_items = [cash_name] * half + [xp_name] * (half + 1)
+        else:
+            filler_items = [cash_name] * (half + rem) + [xp_name] * half
+        if rng is not None:
+            rng.shuffle(filler_items)
+    else:
+        filler_items = []
+
+    pool = [*remaining_core, *chosen_extras, *traps, *filler_items]
 
     # Auto-derive exact AP ItemClassification from role in active v2 logic!
     prog_set = set(core) | set(prog_upgrades)
     all_names = set(pool) | set(before)
     trap_names = {n for n, _ in TRAP_ITEMS.values()}
+    filler_names = {n for n, _ in FILLER_ITEMS.values()}
+    expanded_names = {n for n, _ in EXPANDED_REWARD_ITEMS.values()}
+    tech_capture_required = bool(tech_building_checks_enabled and bundle.get("techBuildings"))
     deprio_eco_set = {
         name
         for name in all_names
-        if name in ECONOMY_CREDIT_UPGRADE_NAMES
-        or any(name.startswith(p + " (") for p in ECONOMY_CREDIT_UPGRADE_NAMES)
+        if (
+            name in ECONOMY_CREDIT_UPGRADE_NAMES
+            or any(name.startswith(p + " (") for p in ECONOMY_CREDIT_UPGRADE_NAMES)
+        )
+        and not (tech_capture_required and (name == "Capture Building" or name.startswith("Capture Building (")))
     }
     classes: dict[str, str] = {}
     sm_name = REWARD_ITEMS["starting_money"][0]
@@ -1309,6 +1588,10 @@ def plan_pool_v2(
     for name in all_names:
         if name in trap_names:
             classes[name] = "trap"
+        elif name in filler_names:
+            classes[name] = "filler"
+        elif name in expanded_names:
+            classes[name] = "useful"
         elif name in prog_set:
             classes[name] = "progression"
         elif name in deprio_eco_set:
@@ -1317,7 +1600,7 @@ def plan_pool_v2(
             classes[name] = "useful"
 
     report = {
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "kind": "generalsap_v2_auto_pool",
         "logicEngine": "ap_logic_v2",
         "logicComfort": comfort,
@@ -1327,7 +1610,15 @@ def plan_pool_v2(
         "itemCount": len(pool),
         "coreCount": len(remaining_core),
         "trapCount": len(traps),
+        "fillerCount": len(filler_items),
+        "fillerRatio": round(len(filler_items) / total_locations, 4) if total_locations else 0.0,
         "droppedOptionalCount": len(dropped_extras),
+        "poolOverflowWarning": pool_overflow_warning,
+        "warnings": warnings,
+        "campCheckGranularity": granularity,
+        "pairSpecificCamps": bool(pair_specific_camps),
+        "techBuildingChecksEnabled": bool(tech_building_checks_enabled),
+        "perGeneralVictoriesEnabled": bool(per_general_victories_enabled),
         "counts": dict(sorted(Counter(pool).items())),
         "starterGenerals": list(selected_ids),
         "unitUnlockMode": eff_policy.unit_unlock_mode,

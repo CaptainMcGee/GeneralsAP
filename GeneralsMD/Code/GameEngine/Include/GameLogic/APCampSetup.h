@@ -23,7 +23,7 @@ public:
     static const Real kCampVsBaseDefenseDamageMultiplier;
 
     void reset();
-    Bool configure(const ArchipelagoSlotMap& map);
+    Bool configure(const ArchipelagoSlotMap& map, const AsciiString& playingGeneralKey = AsciiString::TheEmptyString, Bool pairSpecificCamps = FALSE);
     Bool ready() const { return m_ready; }
     Bool owns(const Object* obj) const;
     Bool attachRoot(Object* obj, const AsciiString& runtimeKey);

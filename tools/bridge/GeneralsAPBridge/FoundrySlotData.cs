@@ -76,15 +76,22 @@ internal static partial class Program
     private static void ValidateFoundrySlotData(JsonObject slot)
     {
         _ = SupplyPolicyId(slot);
-        _ = MissionEntryPolicy(slot);
+        var entryPolicy = MissionEntryPolicy(slot);
         int version = 0;
         if (slot["version"] is not null && (slot["version"] is not JsonValue versionValue || !versionValue.TryGetValue<int>(out version)))
             throw new InvalidDataException("slot-data version must be an integer");
         bool foundryFields = slot.ContainsKey("missionEntryPolicy") || slot.ContainsKey("supplyEconomyPolicy") || slot.ContainsKey("trapPolicy") || slot.ContainsKey("unitSupportPolicy") || slot.ContainsKey("workRewardPolicy") || slot.ContainsKey("unitUnlockPolicy") || slot.ContainsKey("startingMoneyPolicy") || slot.ContainsKey("combatProfile") || slot.ContainsKey("combatProfileHash") || slot.ContainsKey("promotionPolicy") || slot.ContainsKey("upgradePolicy")
-            || slot.ContainsKey("rosterScopePolicy") || slot.ContainsKey("reinforcementPolicy") || GetString(slot, "logicModel", "") == "generalszh-foundry-v1";
+            || slot.ContainsKey("rosterScopePolicy") || slot.ContainsKey("reinforcementPolicy")
+            || slot.ContainsKey("expandedRewardsPolicy") || slot.ContainsKey("fillerPolicy")
+            || slot.ContainsKey("medalsRequiredForBoss") || slot.ContainsKey("campCheckGranularity")
+            || slot.ContainsKey("pairSpecificCamps") || slot.ContainsKey("techBuildingChecksEnabled")
+            || slot.ContainsKey("perGeneralVictoriesEnabled")
+            || GetString(slot, "logicModel", "") is "generalszh-foundry-v1" or "generalszh-foundry-v2-expanded-v1";
         if ((version is 0 or 2) && !foundryFields) return; // Existing fixtures, never a Foundry fallback.
         if (version != 3) throw new InvalidDataException("Unsupported slot-data version");
         _ = PromotionMode(slot);
+        string expandedPolicyId = ExpandedPolicyId(slot);
+        string fillerPolicyId = FillerPolicyId(slot);
         static void Require(bool ok, string message)
         {
             if (!ok) throw new InvalidDataException("Foundry v3: " + message);
@@ -105,8 +112,49 @@ internal static partial class Program
                     && items.Distinct(StringComparer.Ordinal).Count() == items.Length, "invalid string list");
             return items;
         }
+
+        int medalsRequiredForBoss = 7;
+        if (slot.ContainsKey("medalsRequiredForBoss"))
+        {
+            Require(slot["medalsRequiredForBoss"] is JsonValue mrbV && mrbV.TryGetValue<int>(out medalsRequiredForBoss)
+                && medalsRequiredForBoss is >= 4 and <= 7, "invalid medalsRequiredForBoss");
+        }
+        string campCheckGranularity = "per_unit";
+        if (slot.ContainsKey("campCheckGranularity"))
+        {
+            campCheckGranularity = Text(slot["campCheckGranularity"]);
+            Require(campCheckGranularity is "per_unit" or "per_camp", "invalid campCheckGranularity");
+        }
+        bool pairSpecificCamps = false;
+        if (slot.ContainsKey("pairSpecificCamps"))
+        {
+            Require(slot["pairSpecificCamps"] is JsonValue pscV && pscV.TryGetValue<bool>(out pairSpecificCamps), "invalid pairSpecificCamps");
+        }
+        bool techBuildingChecksEnabled = false;
+        if (slot.ContainsKey("techBuildingChecksEnabled"))
+        {
+            Require(slot["techBuildingChecksEnabled"] is JsonValue tbceV && tbceV.TryGetValue<bool>(out techBuildingChecksEnabled), "invalid techBuildingChecksEnabled");
+        }
+        bool perGeneralVictoriesEnabled = false;
+        if (slot.ContainsKey("perGeneralVictoriesEnabled"))
+        {
+            Require(slot["perGeneralVictoriesEnabled"] is JsonValue pgveV && pgveV.TryGetValue<bool>(out perGeneralVictoriesEnabled), "invalid perGeneralVictoriesEnabled");
+        }
+        if (slot.ContainsKey("warnings"))
+        {
+            foreach (JsonNode? wNode in Array(slot["warnings"]))
+                Require(Text(wNode).Length > 0, "invalid warning entry");
+        }
+
+        string expectedModel = FoundryModel(slot);
+        bool hasV2Expanded = expandedPolicyId.Length > 0 || fillerPolicyId.Length > 0
+            || pairSpecificCamps || techBuildingChecksEnabled || perGeneralVictoriesEnabled
+            || campCheckGranularity == "per_camp" || medalsRequiredForBoss != 7;
+        if (hasV2Expanded)
+            expectedModel = "generalszh-foundry-v2-expanded-v1";
+
         string source = Text(slot["sourceHash"]);
-        Require(Text(slot["logicModel"]) == FoundryModel(slot), "model/delivery policy mismatch");
+        Require(Text(slot["logicModel"]) == expectedModel, "model/delivery policy mismatch");
         Require(source.Length == 64 && source.All(c => "0123456789abcdef".Contains(c)), "invalid source hash");
         Require(Text(slot["combatProfileHash"]) == CompiledFoundryProfile.Hash, "unknown combat profile");
         JsonNode expectedProfile = JsonNode.Parse(CompiledFoundryProfile.Json)!;
@@ -114,8 +162,11 @@ internal static partial class Program
         foreach (string name in new[] { "seedId", "slotName", "sessionNonce" })
             Require(Text(slot[name]).Length > 0, "missing " + name);
         var starters = ReadSeedStarters(slot);
-        Require(RosterScope(slot) is not null || starters is not null && starters.Count == 3 && starters.Select(id => id / 3).Distinct().Count() == 3,
-                "one resolved starting general per faction required");
+        if (entryPolicy is not null)
+            Require(starters is not null && starters.SetEquals(ToIntSet(entryPolicy["enabledGenerals"])), "entry roster differs from eligible generals");
+        else
+            Require(RosterScope(slot) is not null || starters is not null && starters.Count == 3 && starters.Select(id => id / 3).Distinct().Count() == 3,
+                    "one resolved starting general per faction required");
         string[] mapNames = { "air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss" };
         var maps = RequiredObject(slot, "maps", "Foundry");
         Require(maps.Count == 8, "exactly eight maps required");
@@ -128,12 +179,75 @@ internal static partial class Program
             var map = RequiredObject(maps, mapName, "Foundry maps");
             Require(Number(map["mapSlot"]) == mapIndex, "map slot mismatch");
             var victory = RequiredObject(map, "missionVictory", mapName);
-            Require(Text(victory["runtimeKey"]) == $"mission.{mapName}.victory" && Number(victory["apLocationId"]) == 270000000 + mapIndex, "mission identity mismatch");
-            foreach (string name in new[] { "capturedBuildings", "supplyPileThresholds" })
-                Require(Array(map[name]).Count == 0, "future location families are not enabled");
+            string vRuntimeKey = Text(victory["runtimeKey"]);
+            int vApId = 270000000 + mapIndex;
+            Require(vRuntimeKey == $"mission.{mapName}.victory" && Number(victory["apLocationId"]) == vApId, "mission identity mismatch");
+            keys.Add(vRuntimeKey);
+            ids.Add(vApId);
+
+            Require(Array(map["supplyPileThresholds"]).Count == 0, "future location families are not enabled");
+            var capturedBuildings = Array(map["capturedBuildings"]);
+            if (!techBuildingChecksEnabled)
+            {
+                Require(capturedBuildings.Count == 0, "future location families are not enabled");
+            }
+            else
+            {
+                Require(capturedBuildings.Count > 0, "techBuildingChecksEnabled requires capturedBuildings");
+                HashSet<string> bKeys = new(StringComparer.Ordinal);
+                foreach (var cbNode in capturedBuildings)
+                {
+                    var cb = AsObject(cbNode, "capturedBuilding");
+                    string bk = Text(cb["buildingKey"]);
+                    Require(bk.Length == 4 && bk[0] == 'b' && bk[1..].All(char.IsAsciiDigit) && bKeys.Add(bk), "invalid or duplicate captured building key");
+                    int bi = int.Parse(bk[1..], CultureInfo.InvariantCulture);
+                    int bid = 270090000 + mapIndex * 500 + bi;
+                    string brk = $"capture.{mapName}.{bk}";
+                    Require(bi is >= 1 and <= 499 && Number(cb["apLocationId"]) == bid && Text(cb["runtimeKey"]) == brk, "captured building identity mismatch");
+                    Require(Text(cb["label"]).Trim().Length > 0 && Text(cb["template"]).Trim().Length > 0, "captured building missing label/template");
+                    string safetyTier = Text(cb["safetyTier"]).Trim().ToLowerInvariant();
+                    Require(safetyTier is "opening" or "hold" or "win", "invalid captured building safetyTier");
+                    var pos = RequiredObject(cb, "position", "capturedBuilding");
+                    Require(Number(pos["x"]) >= 0 && Number(pos["y"]) >= 0, "captured building missing valid position");
+                    Require(keys.Add(brk) && ids.Add(bid), "duplicate captured building identity");
+                }
+            }
+
+            if (map.ContainsKey("perGeneralVictories"))
+            {
+                var pgvArr = Array(map["perGeneralVictories"]);
+                if (!perGeneralVictoriesEnabled || mapIndex == 7)
+                {
+                    Require(pgvArr.Count == 0, "unexpected perGeneralVictories entries");
+                }
+                else
+                {
+                    Require(pgvArr.Count > 0, "perGeneralVictoriesEnabled requires entries on main maps");
+                    HashSet<int> pgvGens = new();
+                    foreach (var pgvNode in pgvArr)
+                    {
+                        var pgv = AsObject(pgvNode, "perGeneralVictory");
+                        Require(pgv["general"] is JsonValue gv && gv.TryGetValue<int>(out int gi) && gi is >= 0 and <= 8, "invalid perGeneralVictory general");
+                        int gIndex = (int)Number(pgv["general"]);
+                        string gk = EntryGenerals[gIndex];
+                        Require(starters is not null && starters.Contains(gIndex) && gk != mapName && pgvGens.Add(gIndex), "illegal or duplicate perGeneralVictory general");
+                        Require(Text(pgv["generalKey"]) == gk, "perGeneralVictory generalKey mismatch");
+                        int pid = 270001000 + mapIndex * 10 + gIndex;
+                        string prk = $"mission.{mapName}.g{gk}.victory";
+                        Require(Number(pgv["apLocationId"]) == pid && Text(pgv["runtimeKey"]) == prk
+                            && keys.Add(prk) && ids.Add(pid), "perGeneralVictory identity mismatch");
+                    }
+                }
+            }
+            else if (perGeneralVictoriesEnabled && mapIndex != 7)
+            {
+                Require(false, "missing perGeneralVictories array");
+            }
+
             var camps = Array(map["clusters"]);
             if(RosterScope(slot) is JsonObject scope)Require(camps.Count==GetInt(scope,"campsPerMission",-1),"camp count differs from policy");
             Require(camps.Count <= 100, "too many camps");
+            bool isPairMap = pairSpecificCamps && mapIndex != 7;
             HashSet<string> campKeys = new(StringComparer.Ordinal);
             foreach (var item in camps)
             {
@@ -141,6 +255,21 @@ internal static partial class Program
                 string key = Text(camp["clusterKey"]);
                 Require(key.Length == 3 && key[0] == 'c' && key[1..].All(char.IsAsciiDigit) && campKeys.Add(key), "invalid/duplicate camp key");
                 int ci = int.Parse(key[1..], CultureInfo.InvariantCulture);
+                string clusterCheckMode = campCheckGranularity;
+                if (camp.ContainsKey("checkMode"))
+                {
+                    string cm = Text(camp["checkMode"]);
+                    Require(cm is "per_unit" or "per_camp" && cm == campCheckGranularity, "cluster checkMode mismatch");
+                    clusterCheckMode = cm;
+                }
+                bool isPerCamp = clusterCheckMode == "per_camp";
+                if (!isPairMap && isPerCamp)
+                {
+                    int cid = 270010000 + mapIndex * 10000 + ci * 100;
+                    string crk = $"cluster.{mapName}.{key}.clear";
+                    Require(Text(camp["clearRuntimeKey"]) == crk && Number(camp["clearApLocationId"]) == cid
+                        && keys.Add(crk) && ids.Add(cid), "per_camp clear identity mismatch");
+                }
                 string tier = Text(camp["tier"]);
                 Require(tier is "easy" or "medium" or "hard", "unknown tier");
                 JsonNode expected = expectedProfile["scaling"]!["gameDifficulty"]!["medium"]![tier]!;
@@ -155,19 +284,59 @@ internal static partial class Program
                 var units = Array(camp["units"]);
                 Require(units.Count is >= 1 and <= 99, "invalid explicit root count");
                 HashSet<string> roots = new(StringComparer.Ordinal);
+                HashSet<string> unitKeysInCamp = new(StringComparer.Ordinal);
                 foreach (var unitNode in units)
                 {
                     var unit = AsObject(unitNode, "unit");
                     string uk = Text(unit["unitKey"]);
-                    Require(uk.Length == 3 && uk[0] == 'u' && uk[1..].All(char.IsAsciiDigit), "invalid unit key");
+                    Require(uk.Length == 3 && uk[0] == 'u' && uk[1..].All(char.IsAsciiDigit) && unitKeysInCamp.Add(uk), "invalid or duplicate unit key");
                     int ui = int.Parse(uk[1..], CultureInfo.InvariantCulture);
                     int id = 270010000 + mapIndex * 10000 + ci * 100 + ui;
                     string runtime = $"cluster.{mapName}.{key}.{uk}";
-                    Require(ui > 0 && Text(unit["runtimeKey"]) == runtime && Number(unit["apLocationId"]) == id
-                        && keys.Add(runtime) && ids.Add(id), "root identity mismatch or duplicate");
+                    Require(ui > 0 && Text(unit["runtimeKey"]) == runtime && Number(unit["apLocationId"]) == id, "root identity mismatch");
+                    if (!isPairMap && !isPerCamp)
+                        Require(keys.Add(runtime) && ids.Add(id), "root identity duplicate");
                     Require(Text(unit["defenderTemplate"]).Length > 0 && Text(unit["rootId"]).Length > 0
                         && roots.Add(Text(unit["rootId"])) && !unit.ContainsKey("count"), "invalid explicit root");
                     Require(IsSupportedCampLoadout(Text(unit["defenderTemplate"]), Strings(unit["upgrades"]), Strings(unit["weaponSetFlags"])), "unsupported native loadout");
+                }
+                if (isPairMap)
+                {
+                    var pairChecks = RequiredObject(camp, "pairChecks", "camp");
+                    Require(pairChecks.Count > 0, "pairSpecificCamps requires non-empty pairChecks on main maps");
+                    foreach (var (gk, pcNode) in pairChecks)
+                    {
+                        var pcObj = AsObject(pcNode, "pairCheck");
+                        int gi = System.Array.IndexOf(EntryGenerals, gk);
+                        Require(gi >= 0 && starters is not null && starters.Contains(gi) && gk != mapName, "invalid pairChecks general");
+                        Require(Number(pcObj["general"]) == gi && Text(pcObj["generalKey"]) == gk, "pairChecks general metadata mismatch");
+                        if (isPerCamp)
+                        {
+                            int pid = 270200000 + gi * 100000 + mapIndex * 10000 + ci * 100;
+                            string prk = $"cluster.{mapName}.g{gk}.{key}.clear";
+                            Require(Text(pcObj["clearRuntimeKey"]) == prk && Number(pcObj["clearApLocationId"]) == pid
+                                && keys.Add(prk) && ids.Add(pid), "pairChecks per_camp identity mismatch");
+                        }
+                        else
+                        {
+                            var pcUnits = Array(pcObj["units"]);
+                            Require(pcUnits.Count == units.Count, "pairChecks per_unit array size mismatch");
+                            for (int uIdx = 0; uIdx < pcUnits.Count; uIdx++)
+                            {
+                                var pu = AsObject(pcUnits[uIdx], "pairCheck unit");
+                                string uk = Text(AsObject(units[uIdx], "unit")["unitKey"]);
+                                int ui = int.Parse(uk[1..], CultureInfo.InvariantCulture);
+                                int pid = 270200000 + gi * 100000 + mapIndex * 10000 + ci * 100 + ui;
+                                string prk = $"cluster.{mapName}.g{gk}.{key}.{uk}";
+                                Require(Text(pu["unitKey"]) == uk && Text(pu["runtimeKey"]) == prk
+                                    && Number(pu["apLocationId"]) == pid && keys.Add(prk) && ids.Add(pid), "pairChecks per_unit identity mismatch");
+                            }
+                        }
+                    }
+                }
+                else if (camp.ContainsKey("pairChecks"))
+                {
+                    Require(camp["pairChecks"] is JsonObject emptyPc && emptyPc.Count == 0, "unexpected pairChecks on shared/boss map");
                 }
             }
         }

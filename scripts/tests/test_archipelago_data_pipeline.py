@@ -779,12 +779,22 @@ def test_runtime_natural_completion_callbacks_use_selected_runtime_keys() -> Non
     assert_ordered(
         victory_block,
         "TheCampaignManager->isVictorious()",
+        "TheArchipelagoState->recordChallengeMissionVictoryIfApplicable();",
+    )
+    record_victory_block = source_slice(
+        state_source,
+        "Bool ArchipelagoState::recordChallengeMissionVictoryIfApplicable( void )",
+        "void ArchipelagoState::exportBridgeState( void ) const",
+    )
+    assert_ordered(
+        record_victory_block,
+        "TheCampaignManager->isVictorious()",
         "hasVerifiedSlotData()",
         "findMapByLeafName",
         'markRuntimeCheckComplete(selectedMap->missionRuntimeKey, AsciiString("mission-victory"))',
         "hasSlotDataReference()",
         "Mission victory ignored because slot-data reference is present but not verified",
-        "markLocationComplete(270000000 + mapSlot)",
+        "markLocationComplete(270000000 + slotIndex)",
     )
 
     kill_header = source_slice(
@@ -826,7 +836,7 @@ def test_runtime_natural_completion_callbacks_use_selected_runtime_keys() -> Non
         slot_config_block,
         "const ArchipelagoSlotUnit& unit = cluster.units[unitIndex];",
         "outConfig.unitTemplates.push_back( unit.defenderTemplate );",
-        "outConfig.unitCheckIds.push_back( unit.runtimeKey );",
+        "outConfig.unitCheckIds.push_back( unitRuntimeKey );",
         "outConfig.unitClusterIds.push_back( cluster.clusterKey );",
     )
     spawn_assignment_block = source_slice(
@@ -889,7 +899,7 @@ def test_runtime_future_location_state_scaffold() -> None:
     assert 'ArchipelagoProgress::jsonText(*doc.get("supplyPileState"))' in source
     assert "writeFutureLocationStateArrays(file, m_capturedBuildingStateJson, m_supplyPileStateJson, TRUE)" in source
     assert 'file << "  \\"version\\": " <<' in source
-    assert ':5) << ",\\n";' in source
+    assert ':5)) << ",\\n";' in source
     assert 'file << "  \\"stateVersion\\": 5,\\n";' in source
     assert "markCapturedBuilding" not in source
     assert "markSupplyPile" not in source

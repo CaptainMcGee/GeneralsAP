@@ -62,10 +62,10 @@ class RewardPoolAccessTests(unittest.TestCase):
             self.assertEqual(len(pool),7+sum(len(camp['units']) for camp in bundle['camps']))
             self.assertEqual(report['difference'],0);self.assertEqual(bundle,before)
             self.assertNotIn('Supply Cache',pool)
-            self.assertNotIn('Vehicle Discount',pool)
-            self.assertNotIn('Progressive Production',pool)
-            self.assertFalse(report['rewardPolicy']['vehicle_discount_enabled'])
-            self.assertFalse(report['rewardPolicy']['production_enabled'])
+            self.assertEqual(pool.count('Vehicle Discount'),2)
+            self.assertEqual(pool.count('Progressive Production'),4)
+            self.assertTrue(report['rewardPolicy']['vehicle_discount_enabled'])
+            self.assertTrue(report['rewardPolicy']['production_enabled'])
             self.assertEqual(pool.count('Progressive Starting Money'),8)
             self.assertEqual(report['classifications']['Progressive Starting Money'],'useful')
             if mode=='individual_general':
@@ -100,10 +100,11 @@ class RewardPoolAccessTests(unittest.TestCase):
         p=replace(RewardPolicy(),trap_percent=5)
         # Exact accounting includes trap slots; find a supported finite count.
         supported=[]
-        for count in range(1,95):
+        for count in range(1,99):
             try:
                 bundle=bundle_with_count(count);pool,report=plan_pool(bundle,p,(0,3,6),'shuffled_optional')
                 supported.append((pool,report))
+                break
             except PoolMismatch:continue
         self.assertTrue(supported)
         pool,report=supported[0]

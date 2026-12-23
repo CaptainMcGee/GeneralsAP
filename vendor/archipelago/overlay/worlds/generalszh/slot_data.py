@@ -173,7 +173,16 @@ def runtime_key_to_location_id(payload: dict[str, Any]) -> dict[str, int]:
     for map_payload in payload["maps"].values():
         mission = map_payload["missionVictory"]
         mapping[mission["runtimeKey"]] = int(mission["apLocationId"])
+        for pgv in map_payload.get("perGeneralVictories", []):
+            mapping[pgv["runtimeKey"]] = int(pgv["apLocationId"])
         for cluster in map_payload["clusters"]:
+            if cluster.get("clearRuntimeKey") and cluster.get("clearApLocationId") is not None:
+                mapping[cluster["clearRuntimeKey"]] = int(cluster["clearApLocationId"])
+            for pentry in (cluster.get("pairChecks") or {}).values():
+                if pentry.get("clearRuntimeKey") and pentry.get("clearApLocationId") is not None:
+                    mapping[pentry["clearRuntimeKey"]] = int(pentry["clearApLocationId"])
+                for punit in pentry.get("units", []):
+                    mapping[punit["runtimeKey"]] = int(punit["apLocationId"])
             for unit in cluster["units"]:
                 mapping[unit["runtimeKey"]] = int(unit["apLocationId"])
         for captured in map_payload.get("capturedBuildings", []):
@@ -268,9 +277,11 @@ def selected_future_location_count(payload: dict[str, Any]) -> int:
 
 
 def assert_no_selected_future_locations(payload: dict[str, Any]) -> None:
+    tech_enabled = bool(payload.get("techBuildingChecksEnabled"))
+    disallowed_fields = ("supplyPileThresholds",) if tech_enabled else FUTURE_LOCATION_FAMILY_FIELDS
     selected: list[str] = []
     for map_key, map_payload in payload.get("maps", {}).items():
-        for field in FUTURE_LOCATION_FAMILY_FIELDS:
+        for field in disallowed_fields:
             count = len(map_payload.get(field, []))
             if count:
                 selected.append(f"{map_key}.{field}={count}")

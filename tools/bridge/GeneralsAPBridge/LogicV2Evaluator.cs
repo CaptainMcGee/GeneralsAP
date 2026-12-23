@@ -180,10 +180,17 @@ internal sealed class LogicV2Evaluator
         public int SupplyYieldMaxCopies;
         public int SupplyReserveMaxCopies;
         public ScopePolicy? Scope;
+        public int MedalsRequiredForBoss = 7;
+        public string CampCheckGranularity = "per_unit";
+        public bool PairSpecificCamps;
+        public bool TechBuildingChecksEnabled;
+        public bool PerGeneralVictoriesEnabled;
         public bool HasMissionEntry;
         public string EntryMode = "shared";
         public int StartingGeneral = -1;
         public string StartingOpponent = "";
+        public int[] StartingGenerals = [];
+        public List<(int General, string Opponent)> StartingPairs = [];
         public int[] EnabledGenerals = [0, 4, 6];
     }
 
@@ -1011,11 +1018,79 @@ internal sealed class LogicV2Evaluator
         if (!NativeGeneralCanEnter(mapKey, genKey)) return false;
         if (!IsGeneralUnlocked(policy, counts, genKey)) return false;
         if (mapKey == "boss")
-            return _cat.VictoryMedals.Values.All(m => counts.GetValueOrDefault(m, 0) > 0);
+            return _cat.VictoryMedals.Values.Count(m => counts.GetValueOrDefault(m, 0) > 0) >= policy.MedalsRequiredForBoss;
         if (!policy.HasMissionEntry) return true;
         if (policy.EntryMode == "pair_specific")
             return counts.GetValueOrDefault($"Mission Entry: {genKey} vs {mapKey}", 0) > 0;
         return counts.GetValueOrDefault($"Mission Entry: {mapKey}", 0) > 0;
+    }
+
+    public bool TechBuildingAccessForGeneral(
+        SlotPolicy policy,
+        IReadOnlyDictionary<string, int> counts,
+        string mapKey,
+        string safetyTier,
+        double y,
+        bool islandRestricted,
+        string genKey,
+        out List<string> missing,
+        string? comfortOverride = null)
+    {
+        missing = [];
+        int genIndex = Array.IndexOf(_cat.GeneralKeys, genKey);
+        if (genIndex < 0 || !NativeGeneralCanEnter(mapKey, genKey))
+        {
+            missing.Add("illegal_matchup");
+            return false;
+        }
+        if (!IsGeneralUnlocked(policy, counts, genKey))
+        {
+            missing.Add($"Playable General: {genKey}");
+            return false;
+        }
+        if (!CanGeneralEnterMap(policy, counts, mapKey, genKey))
+        {
+            missing.Add(mapKey == "boss" ? $"medals>={policy.MedalsRequiredForBoss}" : $"Mission Entry: {mapKey}");
+            return false;
+        }
+        if (!ScopedHas("Capture Building", policy.Scope, genIndex, counts))
+            missing.Add("Capture Building");
+
+        string tier = safetyTier.Trim().ToLowerInvariant();
+        if (tier is not ("opening" or "hold" or "win"))
+        {
+            missing.Add($"unknown_safety_tier:{safetyTier}");
+            return false;
+        }
+
+        MissionEval ev = ExplainMission(policy, counts, mapKey, genKey, comfortOverride);
+        string faction = _cat.GeneralRoutes[genKey].Faction;
+        int effCash = EffectiveCash(policy, counts);
+        if (tier == "opening" && !ev.Opening)
+        {
+            foreach (string m in ev.MissingOpening)
+                missing.Add(FriendlyMissing(m, faction, policy, effCash));
+        }
+        else if (tier == "hold" && !ev.Hold)
+        {
+            foreach (string m in ev.MissingHold)
+                missing.Add(FriendlyMissing(m, faction, policy, effCash + ev.HoldEconomyCredit));
+        }
+        else if (tier == "win" && !ev.Win)
+        {
+            foreach (string m in ev.MissingWin)
+                missing.Add(FriendlyMissing(m, faction, policy, effCash + ev.WinEconomyCredit));
+        }
+
+        bool effIsland = islandRestricted || (mapKey == "superweapon" && y > 1340.0);
+        if (effIsland)
+        {
+            KitResult kit = tier == "opening" ? ev.KitHold! : ev.KitWin!;
+            if (!kit.HasWaterCrossCamp)
+                missing.Add(faction == "GLA" ? "Sneak Attack (off-island)" : "Airfield + Aircraft (off-island)");
+        }
+
+        return missing.Count == 0;
     }
 
     public bool CampAccessForGeneral(SlotPolicy policy, IReadOnlyDictionary<string, int> counts, string mapKey, string tier, double centerY,
@@ -1085,6 +1160,17 @@ internal sealed class LogicV2Evaluator
         }
         if (slot["starterGenerals"] is JsonArray sg)
             p.EnabledGenerals = sg.Select(n => n!.GetValue<int>()).ToArray();
+        if (slot["medalsRequiredForBoss"] is JsonValue mrbV && mrbV.TryGetValue<int>(out int mrb))
+            p.MedalsRequiredForBoss = Math.Clamp(mrb, 4, 7);
+        if (slot["campCheckGranularity"] is JsonValue ccgV && ccgV.TryGetValue<string>(out string? ccg)
+            && ccg is "per_unit" or "per_camp")
+            p.CampCheckGranularity = ccg;
+        if (slot["pairSpecificCamps"] is JsonValue pscV && pscV.TryGetValue<bool>(out bool psc))
+            p.PairSpecificCamps = psc;
+        if (slot["techBuildingChecksEnabled"] is JsonValue tbV && tbV.TryGetValue<bool>(out bool tbe))
+            p.TechBuildingChecksEnabled = tbe;
+        if (slot["perGeneralVictoriesEnabled"] is JsonValue pgvV && pgvV.TryGetValue<bool>(out bool pgve))
+            p.PerGeneralVictoriesEnabled = pgve;
         if (slot["missionEntryPolicy"] is JsonObject ep)
         {
             p.HasMissionEntry = true;
@@ -1093,6 +1179,27 @@ internal sealed class LogicV2Evaluator
             p.StartingOpponent = ep["startingOpponent"]?.GetValue<string>() ?? "";
             if (ep["enabledGenerals"] is JsonArray eg)
                 p.EnabledGenerals = eg.Select(n => n!.GetValue<int>()).ToArray();
+            if (ep["startingGenerals"] is JsonArray stg && stg.Count > 0)
+                p.StartingGenerals = stg.Select(n => n!.GetValue<int>()).ToArray();
+            else if (p.StartingGeneral >= 0)
+                p.StartingGenerals = [p.StartingGeneral];
+            if (ep["startingPairs"] is JsonArray stp && stp.Count > 0)
+            {
+                foreach (var pn in stp)
+                {
+                    if (pn is JsonObject po)
+                    {
+                        int g = po["general"]?.GetValue<int>() ?? -1;
+                        string opp = po["opponent"]?.GetValue<string>() ?? "";
+                        if (g >= 0 && opp.Length > 0)
+                            p.StartingPairs.Add((g, opp));
+                    }
+                }
+            }
+            else if (p.StartingGeneral >= 0 && p.StartingOpponent.Length > 0)
+            {
+                p.StartingPairs.Add((p.StartingGeneral, p.StartingOpponent));
+            }
         }
         return p;
     }
@@ -1349,6 +1456,7 @@ internal sealed class LogicV2Evaluator
             int mapHinted = (vIsLocation && !vSaved && vHint is not null) ? 1 : 0;
 
             JsonArray campsArr = new();
+            bool isPairMap = policy.PairSpecificCamps && mk != "boss";
             foreach (var cNode in smap["clusters"]!.AsArray())
             {
                 var camp = cNode!.AsObject();
@@ -1358,6 +1466,23 @@ internal sealed class LogicV2Evaluator
                 string tier = camp["tier"]!.GetValue<string>();
                 int tIdx = TierIndex(tier);
                 bool strict = tier == "hard";
+                string checkMode = camp["checkMode"]?.GetValue<string>() ?? policy.CampCheckGranularity;
+                bool isPerCamp = checkMode == "per_camp";
+                string clearRuntimeKey = camp["clearRuntimeKey"]?.GetValue<string>() ?? "";
+                int clearApLocationId = camp["clearApLocationId"]?.GetValue<int>() ?? 0;
+                bool clearConf = !isPairMap && isPerCamp && clearApLocationId > 0 && serverAckLocations.Contains(clearApLocationId);
+                bool clearDone = clearConf || (!isPairMap && isPerCamp && clearApLocationId > 0 && localCompletedLocations.Contains(clearApLocationId));
+                ApHintInfo? clearHint = null;
+                if (!isPairMap && isPerCamp && clearApLocationId > 0)
+                    hints.TryGetValue(clearApLocationId, out clearHint);
+                JsonObject? clearHintJson = clearHint is null ? null : new JsonObject
+                {
+                    ["itemName"] = clearHint.ItemName,
+                    ["receivingPlayer"] = clearHint.ReceivingPlayer,
+                    ["flags"] = clearHint.Flags,
+                    ["found"] = clearHint.Found,
+                };
+
                 var center = camp["center"]!.AsObject();
                 double cx = center["x"]!.GetValue<double>();
                 double cy = center["y"]!.GetValue<double>();
@@ -1377,6 +1502,7 @@ internal sealed class LogicV2Evaluator
                 List<int> defFps = [];
                 List<(string Tpl, string[] Upgs, int Dfp)> uniqueDefs = [];
                 HashSet<string> seenDef = new(StringComparer.Ordinal);
+                Dictionary<string, (string Tpl, string DisplayName, string[] Upgs)> unitMetaByKey = new(StringComparer.Ordinal);
                 JsonArray unitsOut = new();
 
                 foreach (var uNode in unitsNode)
@@ -1392,13 +1518,18 @@ internal sealed class LogicV2Evaluator
                     defFps.Add(dfp);
                     string sig = dTpl + "|" + string.Join(',', dUpgs) + "|" + string.Join(',', dWFlags);
                     if (seenDef.Add(sig)) uniqueDefs.Add((dTpl, dUpgs, dfp));
+                    string disp = DisplayUnit(dTpl);
+                    unitMetaByKey[uKey] = (dTpl, disp, dUpgs);
 
-                    bool uConf = serverAckLocations.Contains(locId);
-                    bool uDone = uConf || localCompletedLocations.Contains(locId);
+                    bool activeSharedUnit = !isPairMap && !isPerCamp;
+                    bool uConf = activeSharedUnit && serverAckLocations.Contains(locId);
+                    bool uDone = uConf || (activeSharedUnit && localCompletedLocations.Contains(locId));
                     if (uConf) uConfirmed++;
                     if (uDone) uSaved++;
 
-                    hints.TryGetValue(locId, out ApHintInfo? uh);
+                    ApHintInfo? uh = null;
+                    if (activeSharedUnit)
+                        hints.TryGetValue(locId, out uh);
                     JsonObject? hintJson = null;
                     if (uh is not null)
                     {
@@ -1424,7 +1555,7 @@ internal sealed class LogicV2Evaluator
                         ["apLocationId"] = locId,
                         ["runtimeKey"] = rKey,
                         ["template"] = dTpl,
-                        ["displayName"] = DisplayUnit(dTpl),
+                        ["displayName"] = disp,
                         ["upgrades"] = new JsonArray(dUpgs.Select(x => (JsonNode)x).ToArray()),
                         ["status"] = uConf ? "confirmed" : uDone ? "saved" : "unchecked",
                         ["hint"] = hintJson,
@@ -1433,9 +1564,10 @@ internal sealed class LogicV2Evaluator
 
                 // Evaluate per-general camp state
                 JsonObject stateByGen = new();
+                Dictionary<string, string> genLogicStates = new(StringComparer.Ordinal);
                 string bestCampState = "red";
                 string bestCampGen = bestGen;
-                string bestReason = anyEntryAllowed ? "Missing legal general or counter" : (mk == "boss" ? $"Need {7 - medalsOwned.Count} more Victory Medals" : $"Missing Mission Entry: {mk}");
+                string bestReason = anyEntryAllowed ? "Missing legal general or counter" : (mk == "boss" ? $"Need {Math.Max(0, policy.MedalsRequiredForBoss - medalsOwned.Count)} more Victory Medals" : $"Missing Mission Entry: {mk}");
                 int bestRank = -1;
 
                 foreach (string gk in enabledGenKeys)
@@ -1443,6 +1575,7 @@ internal sealed class LogicV2Evaluator
                     (string st, string reason, int rank) = ClassifyCampForGeneral(
                         policy, effectiveCounts, mk, tier, cy, offIsland, defFps, gk, evalByGen[gk], activeComfort);
                     stateByGen[gk] = new JsonObject { ["state"] = st, ["reason"] = reason };
+                    genLogicStates[gk] = st;
                     if (rank > bestRank)
                     {
                         bestRank = rank;
@@ -1452,22 +1585,164 @@ internal sealed class LogicV2Evaluator
                     }
                 }
 
-                bool realInLogicCamp = false;
-                if (whatIfActive)
+                JsonObject pairStatesOut = new();
+                int campTotal = 0, campSaved = 0, campConfirmed = 0, campHinted = 0;
+
+                if (isPairMap && camp["pairChecks"] is JsonObject pairChecks && pairChecks.Count > 0)
                 {
-                    realInLogicCamp = realUnlockedGenKeys.Any(gk =>
+                    foreach (var (gk, pcNode) in pairChecks)
+                    {
+                        if (pcNode is not JsonObject pcObj) continue;
+                        string pClearRuntime = pcObj["clearRuntimeKey"]?.GetValue<string>() ?? "";
+                        int pClearId = pcObj["clearApLocationId"]?.GetValue<int>() ?? 0;
+                        bool pClearConf = isPerCamp && pClearId > 0 && serverAckLocations.Contains(pClearId);
+                        bool pClearDone = pClearConf || (isPerCamp && pClearId > 0 && localCompletedLocations.Contains(pClearId));
+                        ApHintInfo? pClearHint = null;
+                        if (isPerCamp && pClearId > 0)
+                            hints.TryGetValue(pClearId, out pClearHint);
+
+                        int pTot = 0, pSav = 0, pConf = 0, pHnt = 0;
+                        JsonArray pUnitsOut = new();
+                        if (isPerCamp)
+                        {
+                            pTot = 1;
+                            if (pClearConf) pConf = 1;
+                            if (pClearDone) pSav = 1;
+                            else if (pClearHint is not null)
+                            {
+                                pHnt = 1;
+                                if ((pClearHint.Flags & 1) != 0) maxHintFlags = 1;
+                                else if (maxHintFlags != 1 && (pClearHint.Flags & 4) != 0) maxHintFlags = 4;
+                                else if (maxHintFlags < 0) maxHintFlags = pClearHint.Flags;
+                            }
+                        }
+                        else if (pcObj["units"] is JsonArray pUnitsArr)
+                        {
+                            pTot = pUnitsArr.Count;
+                            foreach (var puNode in pUnitsArr)
+                            {
+                                var puo = puNode!.AsObject();
+                                string uk = puo["unitKey"]!.GetValue<string>();
+                                int puId = puo["apLocationId"]!.GetValue<int>();
+                                string puRuntime = puo["runtimeKey"]!.GetValue<string>();
+                                bool puConf = serverAckLocations.Contains(puId);
+                                bool puDone = puConf || localCompletedLocations.Contains(puId);
+                                if (puConf) pConf++;
+                                if (puDone) pSav++;
+
+                                hints.TryGetValue(puId, out ApHintInfo? puh);
+                                JsonObject? puHintJson = null;
+                                if (puh is not null)
+                                {
+                                    if (!puDone)
+                                    {
+                                        pHnt++;
+                                        if ((puh.Flags & 1) != 0) maxHintFlags = 1;
+                                        else if (maxHintFlags != 1 && (puh.Flags & 4) != 0) maxHintFlags = 4;
+                                        else if (maxHintFlags < 0) maxHintFlags = puh.Flags;
+                                    }
+                                    puHintJson = new JsonObject
+                                    {
+                                        ["itemName"] = puh.ItemName,
+                                        ["receivingPlayer"] = puh.ReceivingPlayer,
+                                        ["flags"] = puh.Flags,
+                                        ["found"] = puh.Found,
+                                    };
+                                }
+
+                                var meta = unitMetaByKey.GetValueOrDefault(uk, ("", uk, []));
+                                pUnitsOut.Add(new JsonObject
+                                {
+                                    ["unitKey"] = uk,
+                                    ["apLocationId"] = puId,
+                                    ["runtimeKey"] = puRuntime,
+                                    ["template"] = meta.Tpl,
+                                    ["displayName"] = meta.DisplayName,
+                                    ["upgrades"] = new JsonArray(meta.Upgs.Select(x => (JsonNode)x).ToArray()),
+                                    ["status"] = puConf ? "confirmed" : puDone ? "saved" : "unchecked",
+                                    ["hint"] = puHintJson,
+                                });
+                            }
+                        }
+
+                        string gLogic = genLogicStates.GetValueOrDefault(gk, "red");
+                        string pState = pConf == pTot && pTot > 0 ? "cleared_confirmed"
+                            : pSav == pTot && pTot > 0 ? "cleared_saved"
+                            : gLogic;
+
+                        pairStatesOut[gk] = new JsonObject
+                        {
+                            ["clearRuntimeKey"] = pClearRuntime,
+                            ["clearApLocationId"] = pClearId,
+                            ["clearStatus"] = pClearConf ? "confirmed" : pClearDone ? "saved" : "unchecked",
+                            ["clearHint"] = pClearHint is null ? null : new JsonObject
+                            {
+                                ["itemName"] = pClearHint.ItemName,
+                                ["receivingPlayer"] = pClearHint.ReceivingPlayer,
+                                ["flags"] = pClearHint.Flags,
+                                ["found"] = pClearHint.Found,
+                            },
+                            ["units"] = pUnitsOut,
+                            ["state"] = pState,
+                            ["savedCount"] = pSav,
+                            ["confirmedCount"] = pConf,
+                            ["totalCount"] = pTot,
+                            ["hintedCount"] = pHnt,
+                        };
+
+                        campTotal += pTot;
+                        campSaved += pSav;
+                        campConfirmed += pConf;
+                        campHinted += pHnt;
+
+                        int pRem = pTot - pSav;
+                        if (gLogic is "green_strong" or "green") { totalInLogic += pRem; mapInLogic += pRem; }
+                        else if (gLogic == "yellow") { totalYellow += pRem; mapYellow += pRem; }
+                        if (whatIfActive && realUnlockedGenKeys.Contains(gk) && CampAccessForGeneral(policy, realItemCounts, mk, tier, cy, defFps, gk))
+                            realInLogic += pRem;
+                    }
+                }
+                else if (isPerCamp)
+                {
+                    campTotal = 1;
+                    campConfirmed = clearConf ? 1 : 0;
+                    campSaved = clearDone ? 1 : 0;
+                    campHinted = (!clearDone && clearHint is not null) ? 1 : 0;
+                    if (!clearDone && clearHint is not null)
+                        maxHintFlags = clearHint.Flags;
+
+                    bool realInLogicCamp = whatIfActive && realUnlockedGenKeys.Any(gk =>
                         CampAccessForGeneral(policy, realItemCounts, mk, tier, cy, defFps, gk));
+                    bool simInLogicCampSingle = bestCampState is "green_strong" or "green";
+                    int cRem = campTotal - campSaved;
+                    if (simInLogicCampSingle) { totalInLogic += cRem; mapInLogic += cRem; }
+                    else if (bestCampState == "yellow") { totalYellow += cRem; mapYellow += cRem; }
+                    if (whatIfActive && realInLogicCamp) realInLogic += cRem;
+                }
+                else
+                {
+                    campTotal = uTotal;
+                    campSaved = uSaved;
+                    campConfirmed = uConfirmed;
+                    campHinted = uHinted;
+
+                    bool realInLogicCamp = whatIfActive && realUnlockedGenKeys.Any(gk =>
+                        CampAccessForGeneral(policy, realItemCounts, mk, tier, cy, defFps, gk));
+                    bool simInLogicCampSingle = bestCampState is "green_strong" or "green";
+                    int cRem = campTotal - campSaved;
+                    if (simInLogicCampSingle) { totalInLogic += cRem; mapInLogic += cRem; }
+                    else if (bestCampState == "yellow") { totalYellow += cRem; mapYellow += cRem; }
+                    if (whatIfActive && realInLogicCamp) realInLogic += cRem;
                 }
 
                 bool simInLogicCamp = bestCampState is "green_strong" or "green";
-                int uRem = uTotal - uSaved;
-                totalChecks += uTotal; mapTotal += uTotal;
-                totalCleared += uSaved; mapCleared += uSaved;
-                totalConfirmed += uConfirmed;
-                totalHinted += uHinted; mapHinted += uHinted;
-                if (simInLogicCamp) { totalInLogic += uRem; mapInLogic += uRem; }
-                else if (bestCampState == "yellow") { totalYellow += uRem; mapYellow += uRem; }
-                if (whatIfActive && realInLogicCamp) realInLogic += uRem;
+                bool realInLogicAny = whatIfActive && realUnlockedGenKeys.Any(gk =>
+                    CampAccessForGeneral(policy, realItemCounts, mk, tier, cy, defFps, gk));
+                int uRem = campTotal - campSaved;
+                totalChecks += campTotal; mapTotal += campTotal;
+                totalCleared += campSaved; mapCleared += campSaved;
+                totalConfirmed += campConfirmed;
+                totalHinted += campHinted; mapHinted += campHinted;
 
                 // Defender counter breakdown using bestCampGen's kit
                 KitResult refKit = evalByGen.TryGetValue(bestCampGen, out var bEv) && bEv.KitWin is not null
@@ -1512,8 +1787,8 @@ internal sealed class LogicV2Evaluator
                     });
                 }
 
-                string displayState = uConfirmed == uTotal ? "cleared_confirmed"
-                    : uSaved == uTotal ? "cleared_saved"
+                string displayState = campTotal > 0 && campConfirmed == campTotal ? "cleared_confirmed"
+                    : campTotal > 0 && campSaved == campTotal ? "cleared_saved"
                     : bestCampState;
 
                 campsArr.Add(new JsonObject
@@ -1522,6 +1797,12 @@ internal sealed class LogicV2Evaluator
                     ["clusterId"] = cId,
                     ["displayName"] = displayName,
                     ["tier"] = tier,
+                    ["checkMode"] = checkMode,
+                    ["clearRuntimeKey"] = clearRuntimeKey,
+                    ["clearApLocationId"] = clearApLocationId,
+                    ["clearStatus"] = clearConf ? "confirmed" : clearDone ? "saved" : "unchecked",
+                    ["clearHint"] = clearHintJson,
+                    ["pairStates"] = pairStatesOut,
                     ["x"] = Math.Round(cx, 1),
                     ["y"] = Math.Round(cy, 1),
                     ["radius"] = rad,
@@ -1533,25 +1814,142 @@ internal sealed class LogicV2Evaluator
                     ["offIsland"] = offIsland,
                     ["state"] = displayState,
                     ["logicState"] = bestCampState,
-                    ["simFlipped"] = whatIfActive && (simInLogicCamp != realInLogicCamp),
+                    ["simFlipped"] = whatIfActive && (simInLogicCamp != realInLogicAny),
                     ["bestGeneral"] = bestCampGen,
                     ["reason"] = bestReason,
                     ["stateByGeneral"] = stateByGen,
-                    ["total"] = uTotal,
-                    ["saved"] = uSaved,
-                    ["confirmed"] = uConfirmed,
+                    ["total"] = campTotal,
+                    ["saved"] = campSaved,
+                    ["confirmed"] = campConfirmed,
                     ["remaining"] = uRem,
-                    ["hinted"] = uHinted,
+                    ["hinted"] = campHinted,
                     ["hintFlags"] = maxHintFlags,
                     ["defenders"] = defsOut,
                     ["units"] = unitsOut,
                 });
             }
 
+            JsonArray techBuildingsArr = new();
+            if (smap["capturedBuildings"] is JsonArray capBuildings)
+            {
+                foreach (var tbNode in capBuildings)
+                {
+                    if (tbNode is not JsonObject tbo) continue;
+                    string bKey = tbo["buildingKey"]?.GetValue<string>() ?? "";
+                    string bRuntime = tbo["runtimeKey"]?.GetValue<string>() ?? "";
+                    int bLocId = tbo["apLocationId"]?.GetValue<int>() ?? 0;
+                    string bLabel = tbo["label"]?.GetValue<string>() ?? bKey;
+                    string bTpl = tbo["template"]?.GetValue<string>() ?? "";
+                    string bTier = tbo["safetyTier"]?.GetValue<string>() ?? "Opening";
+                    var bPos = tbo["position"] as JsonObject;
+                    double bx = bPos?["x"]?.GetValue<double>() ?? tbo["x"]?.GetValue<double>() ?? 0.0;
+                    double by = bPos?["y"]?.GetValue<double>() ?? tbo["y"]?.GetValue<double>() ?? 0.0;
+                    bool bIsland = (tbo["islandRestricted"]?.GetValue<bool>() ?? false) || (mk == "superweapon" && by > 1340.0);
+
+                    bool bConf = bLocId > 0 && serverAckLocations.Contains(bLocId);
+                    bool bSaved = bConf || (bLocId > 0 && localCompletedLocations.Contains(bLocId));
+                    hints.TryGetValue(bLocId, out ApHintInfo? bHint);
+
+                    bool bInLogic = false;
+                    List<string> bestMissing = [];
+                    int bestTbScore = -1;
+                    foreach (string gk in enabledGenKeys)
+                    {
+                        bool ok = TechBuildingAccessForGeneral(policy, effectiveCounts, mk, bTier, by, bIsland, gk, out var miss, activeComfort);
+                        bool entryOk = CanGeneralEnterMap(policy, effectiveCounts, mk, gk);
+                        int sc = (ok ? 100 : entryOk ? 50 : 10) - miss.Count;
+                        if (ok) bInLogic = true;
+                        if (sc > bestTbScore)
+                        {
+                            bestTbScore = sc;
+                            bestMissing = miss;
+                        }
+                    }
+
+                    bool bRealInLogic = whatIfActive && realUnlockedGenKeys.Any(gk =>
+                        TechBuildingAccessForGeneral(policy, realItemCounts, mk, bTier, by, bIsland, gk, out _));
+
+                    totalChecks++; mapTotal++;
+                    if (bSaved) { totalCleared++; mapCleared++; }
+                    if (bConf) totalConfirmed++;
+                    if (!bSaved && bHint is not null) { totalHinted++; mapHinted++; }
+                    if (!bSaved)
+                    {
+                        if (bInLogic) { totalInLogic++; mapInLogic++; }
+                        else if (anyEntryAllowed) { totalYellow++; mapYellow++; }
+                    }
+                    if (!bSaved && bRealInLogic) realInLogic++;
+
+                    string bState = bSaved ? "captured" : bInLogic ? "in_logic" : anyEntryAllowed ? "open" : "locked";
+                    string bLogicState = bInLogic
+                        ? (bTier.Equals("Opening", StringComparison.OrdinalIgnoreCase) ? "green_strong" : "green")
+                        : anyEntryAllowed ? "yellow" : "red";
+                    string bReason = bSaved
+                        ? (bConf ? "Captured (confirmed)" : "Captured (saved)")
+                        : bInLogic
+                            ? $"In logic ({bTier}, Capture Building ready)"
+                            : bestMissing.Count > 0 ? string.Join(", ", bestMissing) : "Locked";
+
+                    techBuildingsArr.Add(new JsonObject
+                    {
+                        ["buildingKey"] = bKey,
+                        ["runtimeKey"] = bRuntime,
+                        ["apLocationId"] = bLocId,
+                        ["label"] = bLabel,
+                        ["template"] = bTpl,
+                        ["x"] = Math.Round(bx, 1),
+                        ["y"] = Math.Round(by, 1),
+                        ["safetyTier"] = bTier,
+                        ["islandRestricted"] = bIsland,
+                        ["state"] = bState,
+                        ["status"] = bConf ? "confirmed" : bSaved ? "saved" : "unchecked",
+                        ["logicState"] = bLogicState,
+                        ["reason"] = bReason,
+                        ["missing"] = new JsonArray(bestMissing.Select(m => (JsonNode)m).ToArray()),
+                        ["hint"] = bHint is null ? null : new JsonObject
+                        {
+                            ["itemName"] = bHint.ItemName,
+                            ["receivingPlayer"] = bHint.ReceivingPlayer,
+                            ["flags"] = bHint.Flags,
+                            ["found"] = bHint.Found,
+                        },
+                    });
+                }
+            }
+
+            if (smap["perGeneralVictories"] is JsonArray pgvArr && mk != "boss")
+            {
+                foreach (var pgvNode in pgvArr)
+                {
+                    if (pgvNode is not JsonObject pgvo) continue;
+                    string pgk = pgvo["generalKey"]?.GetValue<string>() ?? "";
+                    int pLocId = pgvo["apLocationId"]?.GetValue<int>() ?? 0;
+                    if (pLocId <= 0 || pgk.Length == 0) continue;
+                    bool pConf = serverAckLocations.Contains(pLocId);
+                    bool pSav = pConf || localCompletedLocations.Contains(pLocId);
+                    hints.TryGetValue(pLocId, out ApHintInfo? pHint);
+                    bool pEntry = CanGeneralEnterMap(policy, effectiveCounts, mk, pgk);
+                    bool pWin = pEntry && evalByGen.TryGetValue(pgk, out var pEv) && pEv.Win;
+                    bool pRealWin = whatIfActive && CanGeneralEnterMap(policy, realItemCounts, mk, pgk)
+                        && ExplainMission(policy, realItemCounts, mk, pgk).Win;
+
+                    totalChecks++; mapTotal++;
+                    if (pSav) { totalCleared++; mapCleared++; }
+                    if (pConf) totalConfirmed++;
+                    if (!pSav && pHint is not null) { totalHinted++; mapHinted++; }
+                    if (!pSav)
+                    {
+                        if (pWin) { totalInLogic++; mapInLogic++; }
+                        else if (pEntry) { totalYellow++; mapYellow++; }
+                    }
+                    if (!pSav && pRealWin) realInLogic++;
+                }
+            }
+
             string entryReason = anyEntryAllowed
                 ? "Entry open"
                 : mk == "boss"
-                    ? $"Need {Math.Max(0, 7 - medalsOwned.Count)} more Victory Medals ({medalsOwned.Count}/7)"
+                    ? $"Need {Math.Max(0, policy.MedalsRequiredForBoss - medalsOwned.Count)} more Victory Medals ({medalsOwned.Count}/{policy.MedalsRequiredForBoss})"
                     : unlockedGenKeys.Length == 0
                         ? "No playable general unlocked"
                         : unlockedGenKeys.All(g => !NativeGeneralCanEnter(mk, g))
@@ -1595,6 +1993,7 @@ internal sealed class LogicV2Evaluator
                 },
                 ["routes"] = routesJson,
                 ["camps"] = campsArr,
+                ["techBuildings"] = techBuildingsArr,
             };
         }
 
@@ -1639,6 +2038,10 @@ internal sealed class LogicV2Evaluator
                 ["promotionMode"] = policy.PromotionMode,
                 ["upgradeScope"] = policy.Scope?.Upgrades ?? "shared",
                 ["entryMode"] = policy.HasMissionEntry ? policy.EntryMode : "legacy",
+                ["campCheckGranularity"] = policy.CampCheckGranularity,
+                ["pairSpecificCamps"] = policy.PairSpecificCamps,
+                ["techBuildingChecksEnabled"] = policy.TechBuildingChecksEnabled,
+                ["perGeneralVictoriesEnabled"] = policy.PerGeneralVictoriesEnabled,
                 ["effectiveCash"] = effCash,
                 ["realCash"] = realCash,
                 ["cashStep"] = policy.CashStep,
@@ -1652,7 +2055,21 @@ internal sealed class LogicV2Evaluator
                 ["hintPoints"] = hintPoints,
                 ["hintCost"] = hintCost,
                 ["medalsOwned"] = new JsonArray(medalsOwned.Select(m => (JsonNode)m).ToArray()),
-                ["medalsRequired"] = 7,
+                ["medalsRequired"] = policy.MedalsRequiredForBoss,
+                ["medalsRequiredForBoss"] = policy.MedalsRequiredForBoss,
+                ["startingGenerals"] = new JsonArray(
+                    (policy.HasMissionEntry && policy.StartingGenerals.Length > 0
+                        ? policy.StartingGenerals.Where(i => i >= 0 && i < _cat.GeneralKeys.Length).Select(i => _cat.GeneralKeys[i])
+                        : enabledGenKeys)
+                    .Select(g => (JsonNode)g).ToArray()),
+                ["startingPairs"] = new JsonArray(
+                    policy.StartingPairs
+                        .Where(p => p.General >= 0 && p.General < _cat.GeneralKeys.Length)
+                        .Select(p => (JsonNode)new JsonObject
+                        {
+                            ["general"] = _cat.GeneralKeys[p.General],
+                            ["opponent"] = p.Opponent,
+                        }).ToArray()),
                 ["enabledGenerals"] = new JsonArray(enabledGenKeys.Select(g => (JsonNode)g).ToArray()),
                 ["unlockedGenerals"] = new JsonArray(unlockedGenKeys.Select(g => (JsonNode)g).ToArray()),
                 ["totals"] = new JsonObject
@@ -1692,7 +2109,7 @@ internal sealed class LogicV2Evaluator
         if (!IsGeneralUnlocked(policy, counts, genKey))
             return ("red", $"General locked ({genKey})", 1);
         if (!CanGeneralEnterMap(policy, counts, mapKey, genKey))
-            return ("red", mapKey == "boss" ? "Need all 7 Victory Medals" : $"Missing Mission Entry: {mapKey}", 2);
+            return ("red", mapKey == "boss" ? $"Need {policy.MedalsRequiredForBoss} Victory Medals" : $"Missing Mission Entry: {mapKey}", 2);
 
         KitResult kit = tier == "easy" ? ev.KitHold! : ev.KitWin!;
         if (!kit.HasLethalUnit)
@@ -1784,26 +2201,92 @@ internal sealed class LogicV2Evaluator
                 int vId = sm["missionVictory"]!["apLocationId"]!.GetValue<int>();
                 if (mk != "boss" && anyWin && !localDone.Contains(vId) && !ackDone.Contains(vId))
                     open++;
+                bool isPairMap = policy.PairSpecificCamps && mk != "boss";
                 foreach (var cn in sm["clusters"]!.AsArray())
                 {
                     var co = cn!.AsObject();
+                    string checkMode = co["checkMode"]?.GetValue<string>() ?? policy.CampCheckGranularity;
+                    bool isPerCamp = checkMode == "per_camp";
                     var units = co["units"]!.AsArray();
-                    int rem = 0;
                     List<int> dfps = [];
                     foreach (var un in units)
                     {
-                        int lid = un!["apLocationId"]!.GetValue<int>();
-                        if (!localDone.Contains(lid) && !ackDone.Contains(lid)) rem++;
-                        string dt = un["defenderTemplate"]!.GetValue<string>();
+                        string dt = un!["defenderTemplate"]!.GetValue<string>();
                         string[] du = (un["upgrades"] as JsonArray)?.Select(x => x!.GetValue<string>()).ToArray() ?? [];
                         string[] dw = (un["weaponSetFlags"] as JsonArray)?.Select(x => x!.GetValue<string>()).ToArray() ?? [];
                         dfps.Add(LookupDefenderFp(dt, du, dw));
                     }
-                    if (rem == 0) continue;
                     string t = co["tier"]!.GetValue<string>();
                     double cy = co["center"]!["y"]!.GetValue<double>();
-                    if (enabledGenKeys.Any(gk => CampAccessForGeneral(policy, c, mk, t, cy, dfps, gk, comfort)))
-                        open += rem;
+                    if (isPairMap && co["pairChecks"] is JsonObject pcs)
+                    {
+                        foreach (var (gk, pcNode) in pcs)
+                        {
+                            if (pcNode is not JsonObject pcObj) continue;
+                            int rem = 0;
+                            if (isPerCamp)
+                            {
+                                int cid = pcObj["clearApLocationId"]?.GetValue<int>() ?? 0;
+                                if (cid > 0 && !localDone.Contains(cid) && !ackDone.Contains(cid)) rem = 1;
+                            }
+                            else if (pcObj["units"] is JsonArray pUnits)
+                            {
+                                foreach (var pu in pUnits)
+                                {
+                                    int lid = pu!["apLocationId"]!.GetValue<int>();
+                                    if (!localDone.Contains(lid) && !ackDone.Contains(lid)) rem++;
+                                }
+                            }
+                            if (rem > 0 && CampAccessForGeneral(policy, c, mk, t, cy, dfps, gk, comfort))
+                                open += rem;
+                        }
+                    }
+                    else
+                    {
+                        int rem = 0;
+                        if (isPerCamp)
+                        {
+                            int cid = co["clearApLocationId"]?.GetValue<int>() ?? 0;
+                            if (cid > 0 && !localDone.Contains(cid) && !ackDone.Contains(cid)) rem = 1;
+                        }
+                        else
+                        {
+                            foreach (var un in units)
+                            {
+                                int lid = un!["apLocationId"]!.GetValue<int>();
+                                if (!localDone.Contains(lid) && !ackDone.Contains(lid)) rem++;
+                            }
+                        }
+                        if (rem > 0 && enabledGenKeys.Any(gk => CampAccessForGeneral(policy, c, mk, t, cy, dfps, gk, comfort)))
+                            open += rem;
+                    }
+                }
+                if (sm["capturedBuildings"] is JsonArray tbs)
+                {
+                    foreach (var tbNode in tbs)
+                    {
+                        if (tbNode is not JsonObject tbo) continue;
+                        int bId = tbo["apLocationId"]?.GetValue<int>() ?? 0;
+                        if (bId <= 0 || localDone.Contains(bId) || ackDone.Contains(bId)) continue;
+                        string bTier = tbo["safetyTier"]?.GetValue<string>() ?? "Opening";
+                        var bPos = tbo["position"] as JsonObject;
+                        double by = bPos?["y"]?.GetValue<double>() ?? tbo["y"]?.GetValue<double>() ?? 0.0;
+                        bool bIsl = tbo["islandRestricted"]?.GetValue<bool>() ?? false;
+                        if (enabledGenKeys.Any(gk => TechBuildingAccessForGeneral(policy, c, mk, bTier, by, bIsl, gk, out _, comfort)))
+                            open++;
+                    }
+                }
+                if (sm["perGeneralVictories"] is JsonArray pgvs && mk != "boss")
+                {
+                    foreach (var pgvNode in pgvs)
+                    {
+                        if (pgvNode is not JsonObject pgvo) continue;
+                        int pId = pgvo["apLocationId"]?.GetValue<int>() ?? 0;
+                        string pgk = pgvo["generalKey"]?.GetValue<string>() ?? "";
+                        if (pId <= 0 || pgk.Length == 0 || localDone.Contains(pId) || ackDone.Contains(pId)) continue;
+                        if (CanGeneralEnterMap(policy, c, mk, pgk) && ExplainMission(policy, c, mk, pgk, comfort).Win)
+                            open++;
+                    }
                 }
             }
             return open;
@@ -1994,6 +2477,7 @@ internal sealed class LogicV2Evaluator
                 CashStep = c["cashStep"]?.GetValue<int>() ?? 500,
                 CashCap = c["cashCap"]?.GetValue<int>() ?? 10000,
                 CashRewardsEnabled = c["cashRewardsEnabled"]?.GetValue<bool>() ?? true,
+                MedalsRequiredForBoss = Math.Clamp(c["medalsRequiredForBoss"]?.GetValue<int>() ?? 7, 4, 7),
                 HasMissionEntry = c["hasMissionEntry"]?.GetValue<bool>() ?? false,
                 EntryMode = c["entryMode"]?.GetValue<string>() ?? "shared",
                 EnabledGenerals = c["enabledGenerals"]!.AsArray().Select(x => x!.GetValue<int>()).ToArray(),
@@ -2054,6 +2538,7 @@ internal sealed class LogicV2Evaluator
                 string[] activeGens = cq["activeGenerals"]!.AsArray().Select(x => x!.GetValue<string>()).ToArray();
                 bool ok = activeGens.Any(gk =>
                 {
+                    if (pol.HasMissionEntry && !eval.CanGeneralEnterMap(pol, counts, mk, gk)) return false;
                     if (!eval.NativeGeneralCanEnter(mk, gk)) return false;
                     if (dfps.Any(d => d < 0)) return false;
                     int ti = TierIndex(tier);
@@ -2067,7 +2552,22 @@ internal sealed class LogicV2Evaluator
                 });
                 campsOut.Add(ok);
             }
-            results.Add(new JsonObject { ["missions"] = missionsOut, ["camps"] = campsOut });
+            JsonArray techOut = new();
+            if (c["techQueries"] is JsonArray tqArr)
+            {
+                foreach (var tn in tqArr)
+                {
+                    var tq = tn!.AsObject();
+                    string mk = tq["mapKey"]!.GetValue<string>();
+                    string tier = tq["safetyTier"]?.GetValue<string>() ?? "Opening";
+                    double ty = tq["y"]?.GetValue<double>() ?? 0.0;
+                    bool isl = tq["islandRestricted"]?.GetValue<bool>() ?? false;
+                    string[] activeGens = tq["activeGenerals"]!.AsArray().Select(x => x!.GetValue<string>()).ToArray();
+                    bool ok = activeGens.Any(gk => eval.TechBuildingAccessForGeneral(pol, counts, mk, tier, ty, isl, gk, out _));
+                    techOut.Add(ok);
+                }
+            }
+            results.Add(new JsonObject { ["missions"] = missionsOut, ["camps"] = campsOut, ["techBuildings"] = techOut });
         }
         Console.WriteLine(new JsonObject { ["hash"] = LogicV2CatalogData.Hash, ["results"] = results }.ToJsonString());
         return 0;

@@ -113,12 +113,18 @@ def _assert_runtime_source_contract() -> list[str]:
 
     _assert_contains(
         score_cpp,
-        "else if ( TheArchipelagoState->hasSlotDataReference() )",
+        "TheArchipelagoState->recordChallengeMissionVictoryIfApplicable();",
+        "mission victory routes through ArchipelagoState::recordChallengeMissionVictoryIfApplicable",
+        passed,
+    )
+    _assert_contains(
+        state_cpp,
+        "else if (hasSlotDataReference())",
         "mission victory does not use legacy numeric fallback when seeded reference is bad",
         passed,
     )
     _assert_contains(
-        score_cpp,
+        state_cpp,
         "Mission victory ignored because slot-data reference is present but not verified",
         "mission victory logs bad seeded reference",
         passed,

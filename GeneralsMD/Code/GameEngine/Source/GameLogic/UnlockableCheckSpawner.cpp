@@ -34,6 +34,7 @@
 #include "Common/Player.h"
 #include "Common/RandomValue.h"
 #include "Common/PlayerList.h"
+#include "Common/PlayerTemplate.h"
 #include "Common/SpecialPower.h"
 #include "Common/UnicodeString.h"
 #include "Common/Team.h"
@@ -562,7 +563,22 @@ Bool UnlockableCheckSpawner::buildSlotDataConfigForMap( const AsciiString& mapLe
 	const ArchipelagoSlotMap* slotMap = slotData != NULL ? slotData->findMapByLeafName( mapLeafName ) : NULL;
 	if ( slotMap == NULL )
 		return FALSE;
-	if (slotData->isFoundry() && (!TheAPCampSetup->configure(*slotMap)
+
+	AsciiString playingGeneralKey;
+	if ( ThePlayerList && ThePlayerList->getLocalPlayer() && ThePlayerList->getLocalPlayer()->getPlayerTemplate() )
+	{
+		const Int genIdx = APMissionEntry::templateGeneral( ThePlayerList->getLocalPlayer()->getPlayerTemplate()->getName().str() );
+		if ( genIdx >= 0 )
+			playingGeneralKey = AsciiString( APMissionEntry::generalKey( genIdx ) );
+	}
+	if ( playingGeneralKey.isEmpty() && TheCampaignManager && TheCampaignManager->getCurrentCampaign() )
+	{
+		const Int genIdx = APMissionEntry::campaignGeneral( TheCampaignManager->getCurrentCampaign()->m_name.str() );
+		if ( genIdx >= 0 )
+			playingGeneralKey = AsciiString( APMissionEntry::generalKey( genIdx ) );
+	}
+
+	if (slotData->isFoundry() && (!TheAPCampSetup->configure(*slotMap, playingGeneralKey, slotData->isPairSpecificCamps())
 		|| !const_cast<UnlockableCheckSpawner*>(this)->loadFoundryProtection()))
 	{
 		DEBUG_LOG(("[UnlockableCheckSpawner] ERROR: Foundry camp setup or protection load failed for map %s", mapLeafName.str()));
@@ -588,9 +604,11 @@ Bool UnlockableCheckSpawner::buildSlotDataConfigForMap( const AsciiString& mapLe
 	outConfig.maxChaseRadius = 500.0f;
 	outConfig.repeatLocalRewardsForCompletedChecks = FALSE;
 
+	const Bool isPairMap = slotData->isPairSpecificCamps() && slotMap->mapKey.compareNoCase( "boss" ) != 0;
 	for ( size_t clusterIndex = 0; clusterIndex < slotMap->clusters.size(); ++clusterIndex )
 	{
 		const ArchipelagoSlotCluster& cluster = slotMap->clusters[clusterIndex];
+		const Bool isPerCamp = cluster.checkMode.compareNoCase( "per_camp" ) == 0;
 		outConfig.clusterIds.push_back( cluster.clusterKey );
 		outConfig.clusterTiers.push_back( cluster.tier );
 		outConfig.clusterWaypoints.push_back( AsciiString( "Player_1_Start" ) );
@@ -600,12 +618,33 @@ Bool UnlockableCheckSpawner::buildSlotDataConfigForMap( const AsciiString& mapLe
 		outConfig.clusterCenterReservedRadii.push_back( 0.0f );
 		outConfig.clusterCenters.push_back( cluster.center );
 		outConfig.clusterHasAbsoluteCenters.push_back( TRUE );
+		outConfig.clusterPerCamp[cluster.clusterKey] = isPerCamp;
+		outConfig.clusterTotalUnitCounts[cluster.clusterKey] = static_cast<Int>( cluster.units.size() );
+
+		std::map<AsciiString, ArchipelagoSlotPairChecks>::const_iterator pcIt = isPairMap
+			? cluster.pairChecks.find( playingGeneralKey ) : cluster.pairChecks.end();
+		if ( isPerCamp )
+		{
+			AsciiString clearKey = cluster.clearRuntimeKey;
+			if ( isPairMap && pcIt != cluster.pairChecks.end() )
+				clearKey = pcIt->second.clearRuntimeKey;
+			outConfig.clusterClearCheckIds[cluster.clusterKey] = clearKey;
+		}
 
 		for ( size_t unitIndex = 0; unitIndex < cluster.units.size(); ++unitIndex )
 		{
 			const ArchipelagoSlotUnit& unit = cluster.units[unitIndex];
+			AsciiString unitRuntimeKey = unit.runtimeKey;
+			if ( isPairMap && pcIt != cluster.pairChecks.end() )
+			{
+				if ( !isPerCamp && unitIndex < pcIt->second.units.size() )
+					unitRuntimeKey = pcIt->second.units[unitIndex].runtimeKey;
+				else if ( isPerCamp )
+					unitRuntimeKey.format( "cluster.%s.g%s.%s.%s",
+						slotMap->mapKey.str(), playingGeneralKey.str(), cluster.clusterKey.str(), unit.unitKey.str() );
+			}
 			outConfig.unitTemplates.push_back( unit.defenderTemplate );
-			outConfig.unitCheckIds.push_back( unit.runtimeKey );
+			outConfig.unitCheckIds.push_back( unitRuntimeKey );
 			outConfig.unitClusterIds.push_back( cluster.clusterKey );
 		}
 	}
@@ -1342,7 +1381,15 @@ void UnlockableCheckSpawner::recordLocalPlayerDamageOnSpawnedUnit( const Object*
 	Int index = findSpawnedUnitIndex( obj );
 	if ( index < 0 || (size_t)index >= m_spawnedUnits.size() )
 		return;
-	m_spawnedUnits[(size_t)index].lastLocalPlayerDamageFrame = TheGameLogic->getFrame();
+	const UnsignedInt now = TheGameLogic->getFrame();
+	m_spawnedUnits[(size_t)index].lastLocalPlayerDamageFrame = now;
+	const AsciiString& checkId = obj->getArchipelagoCheckId();
+	if ( checkId.isNotEmpty() )
+	{
+		std::map<AsciiString, AsciiString>::const_iterator clusterIt = m_perCampUnitToCluster.find( checkId );
+		if ( clusterIt != m_perCampUnitToCluster.end() )
+			m_perCampClusterLastLocalEngageFrame[clusterIt->second] = now;
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1826,7 +1873,31 @@ Team* UnlockableCheckSpawner::getEnemyTeam( const MapConfig& config ) const
 void UnlockableCheckSpawner::initializeCurrentMapTracking( const MapConfig& config )
 {
 	m_currentMapAllCheckIds.clear();
-	appendUniqueAsciiStrings( m_currentMapAllCheckIds, config.unitCheckIds );
+	m_perCampUnitToCluster.clear();
+	for ( size_t i = 0; i < config.unitCheckIds.size(); ++i )
+	{
+		const AsciiString& uk = config.unitCheckIds[i];
+		const AsciiString cid = i < config.unitClusterIds.size() ? config.unitClusterIds[i] : AsciiString::TheEmptyString;
+		std::map<AsciiString, Bool>::const_iterator pcIt = cid.isNotEmpty() ? config.clusterPerCamp.find( cid ) : config.clusterPerCamp.end();
+		if ( pcIt != config.clusterPerCamp.end() && pcIt->second )
+		{
+			if ( uk.isNotEmpty() )
+				m_perCampUnitToCluster[uk] = cid;
+		}
+		else if ( uk.isNotEmpty() )
+		{
+			if ( std::find( m_currentMapAllCheckIds.begin(), m_currentMapAllCheckIds.end(), uk ) == m_currentMapAllCheckIds.end() )
+				m_currentMapAllCheckIds.push_back( uk );
+		}
+	}
+	for ( std::map<AsciiString, AsciiString>::const_iterator it = config.clusterClearCheckIds.begin(); it != config.clusterClearCheckIds.end(); ++it )
+	{
+		if ( it->second.isNotEmpty()
+			&& std::find( m_currentMapAllCheckIds.begin(), m_currentMapAllCheckIds.end(), it->second ) == m_currentMapAllCheckIds.end() )
+		{
+			m_currentMapAllCheckIds.push_back( it->second );
+		}
+	}
 	appendUniqueAsciiStrings( m_currentMapAllCheckIds, config.buildingCheckIds );
 
 	m_currentMapUnitTemplates.clear();
@@ -2016,7 +2087,7 @@ void UnlockableCheckSpawner::crc( Xfer * /*xfer*/ )
 // ------------------------------------------------------------------------------------------------
 void UnlockableCheckSpawner::xfer( Xfer *xfer )
 {
-	const XferVersion currentVersion = 2;
+	const XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2052,6 +2123,32 @@ void UnlockableCheckSpawner::xfer( Xfer *xfer )
 			{
 				ObjectID id = *it;
 				xfer->xferObjectID( &id );
+			}
+		}
+		if ( version >= 3 )
+		{
+			UnsignedShort perCampCount = static_cast<UnsignedShort>( m_perCampKilledUnitKeys.size() );
+			xfer->xferUnsignedShort( &perCampCount );
+			for ( std::map<AsciiString, std::set<AsciiString> >::const_iterator it = m_perCampKilledUnitKeys.begin();
+				it != m_perCampKilledUnitKeys.end(); ++it )
+			{
+				AsciiString cKey = it->first;
+				xfer->xferAsciiString( &cKey );
+				UnsignedShort ukCount = static_cast<UnsignedShort>( it->second.size() );
+				xfer->xferUnsignedShort( &ukCount );
+				for ( std::set<AsciiString>::const_iterator uIt = it->second.begin(); uIt != it->second.end(); ++uIt )
+				{
+					AsciiString uKey = *uIt;
+					xfer->xferAsciiString( &uKey );
+				}
+			}
+			UnsignedShort paidCount = static_cast<UnsignedShort>( m_paidKillRewardChecks.size() );
+			xfer->xferUnsignedShort( &paidCount );
+			for ( std::set<AsciiString>::const_iterator it = m_paidKillRewardChecks.begin();
+				it != m_paidKillRewardChecks.end(); ++it )
+			{
+				AsciiString pKey = *it;
+				xfer->xferAsciiString( &pKey );
 			}
 		}
 	}
@@ -2092,6 +2189,38 @@ void UnlockableCheckSpawner::xfer( Xfer *xfer )
 					m_creditedObjectIds.insert( id );
 			}
 		}
+		m_perCampKilledUnitKeys.clear();
+		m_perCampClusterLastLocalEngageFrame.clear();
+		m_paidKillRewardChecks.clear();
+		if ( version >= 3 )
+		{
+			UnsignedShort perCampCount = 0;
+			xfer->xferUnsignedShort( &perCampCount );
+			for ( UnsignedShort ci = 0; ci < perCampCount; ++ci )
+			{
+				AsciiString cKey;
+				xfer->xferAsciiString( &cKey );
+				UnsignedShort ukCount = 0;
+				xfer->xferUnsignedShort( &ukCount );
+				std::set<AsciiString>& killedSet = m_perCampKilledUnitKeys[cKey];
+				for ( UnsignedShort ui = 0; ui < ukCount; ++ui )
+				{
+					AsciiString uKey;
+					xfer->xferAsciiString( &uKey );
+					if ( uKey.isNotEmpty() )
+						killedSet.insert( uKey );
+				}
+			}
+			UnsignedShort paidCount = 0;
+			xfer->xferUnsignedShort( &paidCount );
+			for ( UnsignedShort pi = 0; pi < paidCount; ++pi )
+			{
+				AsciiString pKey;
+				xfer->xferAsciiString( &pKey );
+				if ( pKey.isNotEmpty() )
+					m_paidKillRewardChecks.insert( pKey );
+			}
+		}
 	}
 }
 
@@ -2115,6 +2244,10 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 	m_currentMapUnitTemplates.clear();
 	m_unlockedCheckIds.clear();
 	m_currentMapAllCheckIds.clear();
+	m_perCampUnitToCluster.clear();
+	m_perCampKilledUnitKeys.clear();
+	m_perCampClusterLastLocalEngageFrame.clear();
+	m_paidKillRewardChecks.clear();
 	m_currentMapCheckRewardGroups.clear();
 	m_clusterAlertUntilFrames.clear();
 	m_clusterAlertThreatPositions.clear();
@@ -2228,6 +2361,8 @@ void UnlockableCheckSpawner::runAfterMapLoad( const AsciiString& mapName, Bool l
 
 	spawnUnitsForMap( leafName, config );
 	tagBuildingsForMap( leafName, config );
+	if ( TheArchipelagoState )
+		TheArchipelagoState->recordInitialTechBuildingsForCurrentMap();
 	if ( hasRuntimeSmokeSpawnedDumpRequest() )
 	{
 		dumpDebugState();
@@ -2508,9 +2643,27 @@ void UnlockableCheckSpawner::spawnUnitsForMap( const AsciiString& mapName, const
 		for ( size_t unitCheckIndex = 0; unitCheckIndex < config.unitCheckIds.size(); ++unitCheckIndex )
 		{
 			const AsciiString& id = config.unitCheckIds[unitCheckIndex];
-			Bool alreadyUnlocked = ( m_unlockedCheckIds.find( id ) != m_unlockedCheckIds.end() );
-			if ( !alreadyUnlocked && TheArchipelagoState )
-				alreadyUnlocked = TheArchipelagoState->isCheckComplete( id );
+			const AsciiString cid = unitCheckIndex < config.unitClusterIds.size()
+				? config.unitClusterIds[unitCheckIndex] : AsciiString::TheEmptyString;
+			std::map<AsciiString, Bool>::const_iterator pcIt = cid.isNotEmpty() ? config.clusterPerCamp.find( cid ) : config.clusterPerCamp.end();
+			const Bool isPerCamp = ( pcIt != config.clusterPerCamp.end() && pcIt->second );
+			Bool alreadyUnlocked = FALSE;
+			if ( isPerCamp )
+			{
+				std::map<AsciiString, AsciiString>::const_iterator clrIt = config.clusterClearCheckIds.find( cid );
+				const AsciiString clearId = clrIt != config.clusterClearCheckIds.end() ? clrIt->second : AsciiString::TheEmptyString;
+				if ( clearId.isNotEmpty() )
+				{
+					alreadyUnlocked = ( m_unlockedCheckIds.find( clearId ) != m_unlockedCheckIds.end() )
+						|| ( TheArchipelagoState && TheArchipelagoState->isCheckComplete( clearId ) );
+				}
+			}
+			else
+			{
+				alreadyUnlocked = ( m_unlockedCheckIds.find( id ) != m_unlockedCheckIds.end() );
+				if ( !alreadyUnlocked && TheArchipelagoState )
+					alreadyUnlocked = TheArchipelagoState->isCheckComplete( id );
+			}
 			if ( !alreadyUnlocked )
 				checkIdsToAssign.push_back( id );
 		}
@@ -3482,6 +3635,8 @@ void UnlockableCheckSpawner::finishSaveGameLoad()
 		if ( team ) m_clusterTeamIds[id] = team->getID();
 	}
 	rebuildRuntimeStateFromLoadedObjects( m_currentMapConfig );
+	if ( TheArchipelagoState )
+		TheArchipelagoState->recordInitialTechBuildingsForCurrentMap();
 	DEBUG_LOG(("[Archipelago] Restored save-game tracking: %d roots, %d completed checks",
 		(Int)m_spawnedUnits.size(), (Int)m_unlockedCheckIds.size()));
 }
@@ -3543,6 +3698,10 @@ void UnlockableCheckSpawner::clearTrackingWithoutDestroy()
 	m_spawnedUnits.clear();
 	m_pendingLoadedUnitStates.clear();
 	m_creditedObjectIds.clear();
+	m_perCampUnitToCluster.clear();
+	m_perCampKilledUnitKeys.clear();
+	m_perCampClusterLastLocalEngageFrame.clear();
+	m_paidKillRewardChecks.clear();
 	m_clusterAlertUntilFrames.clear();
 	m_clusterAlertThreatPositions.clear();
 	m_clusterRetaliationTargetIds.clear();
@@ -4410,6 +4569,115 @@ void UnlockableCheckSpawner::update()
 	// spawnerCommandGuard resets m_spawnerCommandInProgress on scope exit.
 }
 
+Bool UnlockableCheckSpawner::isUnitInPerCampCluster( const AsciiString& unitCheckId ) const
+{
+	if ( unitCheckId.isEmpty() )
+		return FALSE;
+	return m_perCampUnitToCluster.find( unitCheckId ) != m_perCampUnitToCluster.end();
+}
+
+Bool UnlockableCheckSpawner::isPerCampClusterEngagedByLocal( const AsciiString& unitCheckId, UnsignedInt windowFrames ) const
+{
+	if ( unitCheckId.isEmpty() || !TheGameLogic )
+		return FALSE;
+	std::map<AsciiString, AsciiString>::const_iterator clusterIt = m_perCampUnitToCluster.find( unitCheckId );
+	if ( clusterIt == m_perCampUnitToCluster.end() )
+		return FALSE;
+	const AsciiString& clusterKey = clusterIt->second;
+	std::map<AsciiString, std::set<AsciiString> >::const_iterator killedIt = m_perCampKilledUnitKeys.find( clusterKey );
+	if ( killedIt != m_perCampKilledUnitKeys.end() && !killedIt->second.empty() )
+		return TRUE;
+	std::map<AsciiString, UnsignedInt>::const_iterator engageIt = m_perCampClusterLastLocalEngageFrame.find( clusterKey );
+	if ( engageIt == m_perCampClusterLastLocalEngageFrame.end() || engageIt->second == 0u )
+		return FALSE;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	return ( now >= engageIt->second && ( now - engageIt->second ) <= windowFrames ) ? TRUE : FALSE;
+}
+
+// ------------------------------------------------------------------------------------------------
+void UnlockableCheckSpawner::onPerCampUnitKilled( const Object* victim )
+{
+	if ( !victim || !m_enabled || !m_hasCurrentMapConfig )
+		return;
+
+	const AsciiString& unitCheckId = victim->getArchipelagoCheckId();
+	if ( unitCheckId.isEmpty() )
+		return;
+
+	std::map<AsciiString, AsciiString>::const_iterator clusterIt = m_perCampUnitToCluster.find( unitCheckId );
+	if ( clusterIt == m_perCampUnitToCluster.end() )
+		return;
+	const AsciiString& clusterKey = clusterIt->second;
+
+	if ( victim->getID() != INVALID_ID && !m_creditedObjectIds.insert( victim->getID() ).second )
+	{
+		DEBUG_LOG( ( "[Archipelago] Ignored duplicate per_camp kill callback for already-credited object %d (%s)",
+			(Int)victim->getID(), unitCheckId.str() ) );
+		return;
+	}
+
+	m_perCampKilledUnitKeys[clusterKey].insert( unitCheckId );
+	if ( TheGameLogic )
+		m_perCampClusterLastLocalEngageFrame[clusterKey] = TheGameLogic->getFrame();
+
+	const AsciiString campTier = getCampTier( victim );
+	const Int tierCashPayout = ArchipelagoState::getCheckKillCashPayoutForTier( campTier );
+	Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	const UnsignedInt cashBefore = ( localPlayer && localPlayer->getMoney() )
+		? localPlayer->getMoney()->countMoney() : 0u;
+#endif
+	Int awardedCash = 0;
+	if ( m_paidKillRewardChecks.insert( unitCheckId ).second )
+	{
+		if ( localPlayer && tierCashPayout > 0 )
+		{
+			localPlayer->getMoney()->deposit( tierCashPayout );
+			awardedCash = tierCashPayout;
+		}
+	}
+
+	std::map<AsciiString, Int>::const_iterator totIt = m_currentMapConfig.clusterTotalUnitCounts.find( clusterKey );
+	const Int totalInCamp = ( totIt != m_currentMapConfig.clusterTotalUnitCounts.end() ) ? totIt->second : 0;
+	const Int killedInCamp = static_cast<Int>( m_perCampKilledUnitKeys[clusterKey].size() );
+
+	AsciiString clearKey;
+	std::map<AsciiString, AsciiString>::const_iterator clrIt = m_currentMapConfig.clusterClearCheckIds.find( clusterKey );
+	if ( clrIt != m_currentMapConfig.clusterClearCheckIds.end() )
+		clearKey = clrIt->second;
+
+	Bool isNewClear = FALSE;
+	if ( totalInCamp > 0 && killedInCamp >= totalInCamp && clearKey.isNotEmpty() && TheArchipelagoState )
+	{
+		isNewClear = TheArchipelagoState->markRuntimeCheckComplete( clearKey, AsciiString( "per-camp-clear" ) );
+		m_unlockedCheckIds.insert( clearKey );
+		if ( isNewClear && TheInGameUI )
+		{
+			UnicodeString msg;
+			if ( awardedCash > 0 )
+				msg.format( L"Archipelago: Camp cleared (+$%d)", awardedCash );
+			else
+				msg.format( L"Archipelago: Camp cleared" );
+			TheInGameUI->messageNoFormat( msg );
+		}
+	}
+	else if ( awardedCash > 0 && TheInGameUI )
+	{
+		UnicodeString msg;
+		msg.format( L"Archipelago: Camp defender eliminated (+$%d) [%d/%d]", awardedCash, killedInCamp, totalInCamp );
+		TheInGameUI->messageNoFormat( msg );
+	}
+
+#if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
+	if ( TheAPTestFixture != NULL && TheAPTestFixture->isActive() )
+	{
+		const UnsignedInt cashAfter = ( localPlayer && localPlayer->getMoney() )
+			? localPlayer->getMoney()->countMoney() : cashBefore;
+		TheAPTestFixture->onCheckKilled( victim, isNewClear ? clearKey : unitCheckId, campTier, awardedCash, cashBefore, cashAfter, isNewClear, m_currentMapUsesSlotData );
+	}
+#endif
+}
+
 // ------------------------------------------------------------------------------------------------
 void UnlockableCheckSpawner::onArchipelagoCheckKilled( const Object* victim, Bool isNewCheck )
 {
@@ -4584,6 +4852,7 @@ void UnlockableCheckSpawner::clearSpawnedUnitsOnly( void )
 
 	m_spawnedUnits.clear();
 	m_creditedObjectIds.clear();
+	m_perCampClusterLastLocalEngageFrame.clear();
 	m_clusterAlertUntilFrames.clear();
 	m_clusterAlertThreatPositions.clear();
 	m_clusterRetaliationTargetIds.clear();

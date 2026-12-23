@@ -24,6 +24,7 @@
 #endif
 #include "GameLogic/APMoneyOpening.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/AIPathfind.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/TankPathfinderObservation.h"
@@ -50,6 +51,7 @@
 #include "GameClient/ControlBar.h"
 #include "GameClient/CampaignManager.h"
 #include "GameLogic/APCombatBehavior.h"
+#include "GameLogic/APCampSetup.h"
 #include "Common/Science.h"
 #include "Common/SpecialPower.h"
 #include "Common/FileSystem.h"
@@ -553,6 +555,13 @@ void ArchipelagoState::wipeProgress( void )
 	m_supportPolicy=APUnitSupport::Policy();for(auto& ids:m_receivedUnitSupport)ids.clear();
 	m_trapPolicy=APSequentialTraps::Policy();m_traps.clear();m_trapLastFrame=m_trapPendingFrames=0;
 	m_reinforcementPolicy=APReinforcements::Policy();m_receivedReinforcements.clear();m_reinforcementOpening=APReinforcements::Opening();
+	m_expandedRewardsPolicy=APExpandedRewards::Policy();
+	for(auto& s : m_receivedExpandedSequences) s.clear();
+	m_fillerPolicy=APFillerPolicy::Policy();
+	m_receivedFillerCashSequences.clear();
+	m_receivedFillerXpSequences.clear();
+	m_initialTechBuildings.clear();
+	m_capturedBuildingState.clear();
 	m_upgradeMode = "legacy";
 	m_promotionMode = "earned";
 	m_unlockedGroupIds.clear();
@@ -622,7 +631,9 @@ void ArchipelagoState::update( void )
 		reconcilePromotions();
 		reconcileFreeUpgrades();
 		reconcileStartingMoney();
+		reconcileFillerRewards();
 		deployStartingReinforcements();
+		deployExtraStartingBuilders();
 		reconcileSupplyReserve();
 		updateSequentialTraps();
 		sampleTankHold();
@@ -1880,6 +1891,262 @@ UnsignedInt ArchipelagoState::getCapturePreparationFrames( const Object *unit, I
 	return APUnitSupport::captureFrames(nativeFrames,APWorkRewards::bonus(m_supportPolicy.families[3],m_receivedUnitSupport[3].size()));
 }
 
+Bool ArchipelagoState::expandedRewardsReady( const Player *player ) const
+{
+	if (!m_expandedRewardsPolicy.enabled() || m_persistenceDirty || m_persistenceBlocked || m_slotDataLoadFailed
+		|| !m_slotData.isLoaded() || m_slotData.getExpandedRewardsPolicy().id != m_expandedRewardsPolicy.id
+		|| m_slotData.getSeedId() != m_progressSeedId || m_slotData.getSlotName() != m_progressSlotName
+		|| !ThePlayerList || !player || player != ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
+		|| !TheGameLogic || TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER)
+		return FALSE;
+	for (Int general : getRewardGenerals())
+		if (m_slotData.isSelectedStarterGeneral(general)
+			&& player->getPlayerTemplate()->getName() == APIndividualUnits::side(general))
+			return TRUE;
+	return FALSE;
+}
+
+Bool ArchipelagoState::fillerRewardsReady( const Player *player ) const
+{
+	if (!m_fillerPolicy.enabled() || m_persistenceDirty || m_persistenceBlocked || m_slotDataLoadFailed
+		|| !m_slotData.isLoaded() || m_slotData.getFillerPolicy().id != m_fillerPolicy.id
+		|| m_slotData.getSeedId() != m_progressSeedId || m_slotData.getSlotName() != m_progressSlotName
+		|| !ThePlayerList || !player || player != ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
+		|| !TheGameLogic || TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER)
+		return FALSE;
+	for (Int general : getRewardGenerals())
+		if (m_slotData.isSelectedStarterGeneral(general)
+			&& player->getPlayerTemplate()->getName() == APIndividualUnits::side(general))
+			return TRUE;
+	return FALSE;
+}
+
+Int ArchipelagoState::getExtraStartingBuilderCount( const Player *player ) const
+{
+	if (!expandedRewardsReady(player))
+		return 0;
+	return APExpandedRewards::value(m_expandedRewardsPolicy.families[0], m_receivedExpandedSequences[0].size());
+}
+
+Int ArchipelagoState::getSecondaryIncomeBoostPercent( const Player *player ) const
+{
+	if (!expandedRewardsReady(player))
+		return 0;
+	return APExpandedRewards::value(m_expandedRewardsPolicy.families[1], m_receivedExpandedSequences[1].size());
+}
+
+UnsignedInt ArchipelagoState::applySecondaryIncomeBonus( Player *player, UnsignedInt baseAmount )
+{
+	if (!player || baseAmount == 0u)
+		return baseAmount;
+	const Int pct = getSecondaryIncomeBoostPercent(player);
+	if (pct <= 0)
+		return baseAmount;
+	if (player->m_apSecondaryIncomeCarry >= 100u)
+		player->m_apSecondaryIncomeCarry = 0u;
+	const unsigned long long n = (unsigned long long)baseAmount * (unsigned long long)pct + (unsigned long long)player->m_apSecondaryIncomeCarry;
+	const UnsignedInt bonus = (UnsignedInt)(n / 100ULL);
+	player->m_apSecondaryIncomeCarry = (UnsignedInt)(n % 100ULL);
+	return baseAmount + bonus;
+}
+
+Int ArchipelagoState::getCooldownReductionPercent( const Player *player ) const
+{
+	if (!expandedRewardsReady(player))
+		return 0;
+	return APExpandedRewards::value(m_expandedRewardsPolicy.families[2], m_receivedExpandedSequences[2].size());
+}
+
+UnsignedInt ArchipelagoState::getScaledSpecialPowerReloadFrames( const Player *player, UnsignedInt nativeFrames ) const
+{
+	if (nativeFrames == 0u)
+		return 0u;
+	const Int pct = getCooldownReductionPercent(player);
+	if (pct <= 0)
+		return nativeFrames;
+	const unsigned long long scaled = ((unsigned long long)nativeFrames * (unsigned long long)(100 - pct) + 99ULL) / 100ULL;
+	return scaled < 1ULL ? 1u : (UnsignedInt)scaled;
+}
+
+Int ArchipelagoState::getMedalsRequiredForBoss( void ) const
+{
+	return m_slotData.isLoaded() ? m_slotData.getMedalsRequiredForBoss() : 7;
+}
+
+void ArchipelagoState::rebuildCapturedBuildingStateJson( void )
+{
+	std::ostringstream arr;
+	arr << '[';
+	Bool first = TRUE;
+	for (std::set<AsciiString>::const_iterator it = m_capturedBuildingState.begin(); it != m_capturedBuildingState.end(); ++it)
+	{
+		if (!first)
+			arr << ", ";
+		arr << '"';
+		escapeJsonString(arr, it->str());
+		arr << '"';
+		first = FALSE;
+	}
+	arr << ']';
+	m_capturedBuildingStateJson = arr.str();
+}
+
+void ArchipelagoState::parseCapturedBuildingStateJson( const std::string &rawJson )
+{
+	m_capturedBuildingState.clear();
+	if (rawJson.empty())
+	{
+		m_capturedBuildingStateJson = "[]";
+		return;
+	}
+	ArchipelagoJson::JsonValue arr;
+	std::string err;
+	if (!ArchipelagoJson::JsonParser(rawJson).parse(arr, err) || arr.type != ArchipelagoJson::JsonValue::JSON_ARRAY)
+	{
+		m_capturedBuildingStateJson = "[]";
+		return;
+	}
+	for (size_t i = 0; i < arr.arrayValue.size(); ++i)
+	{
+		if (arr.arrayValue[i].type == ArchipelagoJson::JsonValue::JSON_STRING && !arr.arrayValue[i].stringValue.empty())
+			m_capturedBuildingState.insert(AsciiString(arr.arrayValue[i].stringValue.c_str()));
+	}
+	rebuildCapturedBuildingStateJson();
+}
+
+void ArchipelagoState::recordInitialTechBuildingsForCurrentMap( void )
+{
+	m_initialTechBuildings.clear();
+	if (!hasVerifiedSlotData() || !m_slotData.isTechBuildingChecksEnabled() || !TheGameLogic || !TheCampaignManager)
+		return;
+	const std::string leaf = APMapNames::leafFromPath(TheGlobalData && TheGlobalData->m_mapName.isNotEmpty()
+		? TheGlobalData->m_mapName.str() : TheCampaignManager->getCurrentMap().str());
+	const ArchipelagoSlotMap* slotMap = m_slotData.findMapByLeafName(AsciiString(leaf.c_str()));
+	if (!slotMap || slotMap->capturedBuildings.empty())
+		return;
+
+	std::set<size_t> usedBuildingIndices;
+	for (Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+	{
+		if (!obj || obj->isEffectivelyDead() || !obj->getTemplate() || !obj->getPosition())
+			continue;
+		const AsciiString& tmplName = obj->getTemplate()->getName();
+		const Coord3D* pos = obj->getPosition();
+		Int bestIdx = -1;
+		Real bestDistSq = 32.0f * 32.0f + 0.001f;
+		for (size_t bi = 0; bi < slotMap->capturedBuildings.size(); ++bi)
+		{
+			if (usedBuildingIndices.count(bi) != 0)
+				continue;
+			const ArchipelagoSlotCapturedBuilding& cb = slotMap->capturedBuildings[bi];
+			if (cb.templateName.isNotEmpty() && cb.templateName.compareNoCase(tmplName) != 0)
+				continue;
+			if (!cb.hasPosition)
+				continue;
+			const Real dx = pos->x - cb.position.x;
+			const Real dy = pos->y - cb.position.y;
+			const Real distSq = dx * dx + dy * dy;
+			if (distSq <= 32.0f * 32.0f && distSq < bestDistSq)
+			{
+				bestDistSq = distSq;
+				bestIdx = static_cast<Int>(bi);
+			}
+		}
+		if (bestIdx >= 0)
+		{
+			usedBuildingIndices.insert(static_cast<size_t>(bestIdx));
+			const ArchipelagoSlotCapturedBuilding& cb = slotMap->capturedBuildings[static_cast<size_t>(bestIdx)];
+			InitialTechBuildingEntry entry;
+			entry.objectId = obj->getID();
+			entry.templateName = tmplName;
+			entry.position = *pos;
+			entry.runtimeKey = cb.runtimeKey;
+			entry.label = cb.label;
+			m_initialTechBuildings.push_back(entry);
+		}
+	}
+	DEBUG_LOG(("[Archipelago] Snapshot %d initial tech buildings on %s (slotMap=%d)",
+		(Int)m_initialTechBuildings.size(), leaf.c_str(), (Int)slotMap->capturedBuildings.size()));
+}
+
+void ArchipelagoState::onTechBuildingCaptured( const Object *obj, Player *oldOwner, Player *newOwner )
+{
+	if (!obj || !TheGameLogic || TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave()
+		|| oldOwner == newOwner || !ThePlayerList || newOwner != ThePlayerList->getLocalPlayer()
+		|| !hasVerifiedSlotData() || !m_slotData.isTechBuildingChecksEnabled()
+		|| !TheCampaignManager || !TheCampaignManager->getCurrentCampaign()
+		|| !TheCampaignManager->getCurrentCampaign()->isChallengeCampaign())
+		return;
+
+	const std::string leaf = APMapNames::leafFromPath(TheGlobalData && TheGlobalData->m_mapName.isNotEmpty()
+		? TheGlobalData->m_mapName.str() : TheCampaignManager->getCurrentMap().str());
+	const ArchipelagoSlotMap* loadedMap = m_slotData.findMapByLeafName(AsciiString(leaf.c_str()));
+	if (!loadedMap || loadedMap->capturedBuildings.empty() || !obj->getTemplate() || !obj->getPosition())
+		return;
+
+	const AsciiString& tmplName = obj->getTemplate()->getName();
+	const Coord3D* pos = obj->getPosition();
+	AsciiString matchedRuntimeKey;
+	AsciiString matchedLabel;
+
+	for (size_t i = 0; i < m_initialTechBuildings.size(); ++i)
+	{
+		const InitialTechBuildingEntry& entry = m_initialTechBuildings[i];
+		if (entry.objectId == obj->getID() && entry.templateName.compareNoCase(tmplName) == 0)
+		{
+			const Real dx = pos->x - entry.position.x;
+			const Real dy = pos->y - entry.position.y;
+			if (dx * dx + dy * dy <= 32.0f * 32.0f)
+			{
+				matchedRuntimeKey = entry.runtimeKey;
+				matchedLabel = entry.label;
+				break;
+			}
+		}
+	}
+
+	if (matchedRuntimeKey.isEmpty())
+	{
+		Real bestDistSq = 32.0f * 32.0f + 0.001f;
+		for (size_t bi = 0; bi < loadedMap->capturedBuildings.size(); ++bi)
+		{
+			const ArchipelagoSlotCapturedBuilding& cb = loadedMap->capturedBuildings[bi];
+			if (cb.templateName.isNotEmpty() && cb.templateName.compareNoCase(tmplName) != 0)
+				continue;
+			if (!cb.hasPosition)
+				continue;
+			const Real dx = pos->x - cb.position.x;
+			const Real dy = pos->y - cb.position.y;
+			const Real distSq = dx * dx + dy * dy;
+			if (distSq <= 32.0f * 32.0f && distSq < bestDistSq)
+			{
+				bestDistSq = distSq;
+				matchedRuntimeKey = cb.runtimeKey;
+				matchedLabel = cb.label;
+			}
+		}
+	}
+
+	if (matchedRuntimeKey.isEmpty())
+		return;
+
+	const Bool newlyCaptured = markRuntimeCheckComplete(matchedRuntimeKey, AsciiString("tech-building-capture"));
+	const Bool insertedState = m_capturedBuildingState.insert(matchedRuntimeKey).second;
+	if (insertedState)
+	{
+		rebuildCapturedBuildingStateJson();
+		saveToFile();
+	}
+	if (newlyCaptured && TheInGameUI)
+	{
+		UnicodeString msg;
+		msg.format(L"Archipelago: Captured %hs", matchedLabel.isNotEmpty() ? matchedLabel.str() : matchedRuntimeKey.str());
+		TheInGameUI->messageNoFormat(msg);
+	}
+	DEBUG_LOG(("[Archipelago] Tech building captured: key=%s new=%d tmpl=%s",
+		matchedRuntimeKey.str(), (Int)newlyCaptured, tmplName.str()));
+}
+
 AsciiString ArchipelagoState::getLastUnlockGroupId( void ) const
 {
 	return m_lastUnlockGroupId;
@@ -2778,6 +3045,164 @@ void ArchipelagoState::deployStartingReinforcements( void )
 	DEBUG_LOG(("[Archipelago] Starting reinforcements deployed: general=%d roots=%d cursor=%d",general,(int)staged.size(),m_reinforcementOpening.cursor));
 }
 
+void ArchipelagoState::deployExtraStartingBuilders( void )
+{
+	if (!TheGameLogic || !ThePlayerList || !TheThingFactory || !ThePartitionManager || !TheTerrainLogic
+		|| TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER
+		|| TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave()
+		|| TheGameLogic->getFrame() < 30u)
+		return;
+	Player* player = ThePlayerList->getLocalPlayer();
+	if (!player || player->m_apExtraBuildersGrantedThisMatch || !expandedRewardsReady(player))
+		return;
+	const Int count = getExtraStartingBuilderCount(player);
+	if (count <= 0)
+		return;
+	const Int genIdx = player->getPlayerTemplate()
+		? APMissionEntry::templateGeneral(player->getPlayerTemplate()->getName().str()) : -1;
+	if (genIdx < 0 || genIdx >= 9)
+		return;
+	static const char* const kBuilderTemplates[9] = {
+		"AirF_AmericaVehicleDozer",
+		"Lazr_AmericaVehicleDozer",
+		"SupW_AmericaVehicleDozer",
+		"Tank_ChinaVehicleDozer",
+		"Infa_ChinaVehicleDozer",
+		"Nuke_ChinaVehicleDozer",
+		"Chem_GLAInfantryWorker",
+		"Demo_GLAInfantryWorker",
+		"Slth_GLAInfantryWorker"
+	};
+	const ThingTemplate* builderTmpl = TheThingFactory->findTemplate(AsciiString(kBuilderTemplates[genIdx]));
+	if (!builderTmpl)
+		return;
+	Object* anchor = NULL;
+	for (Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+	{
+		if (obj->getControllingPlayer() == player && obj->isKindOf(KINDOF_COMMANDCENTER) && !obj->isEffectivelyDead())
+		{
+			anchor = obj;
+			break;
+		}
+	}
+	if (!anchor || !anchor->getPosition())
+		return;
+
+	const auto& geometry = builderTmpl->getTemplateGeometryInfo();
+	const Real radius = geometry.getBoundingCircleRadius();
+	Region3D extent;
+	TheTerrainLogic->getExtent(&extent);
+	std::vector<Coord3D> planned;
+	for (Int i = 0; i < count; ++i)
+	{
+		Bool found = FALSE;
+		for (Int attempt = 0; attempt < 48 && !found; ++attempt)
+		{
+			FindPositionOptions options;
+			options.minRadius = 85.0f + attempt * 4.0f;
+			options.maxRadius = options.minRadius + 35.0f;
+			options.startAngle = 0.618f * (Real)(attempt + i * 7);
+			options.flags = FPF_CLEAR_CELLS_ONLY;
+			Coord3D pos = *anchor->getPosition();
+			if (!ThePartitionManager->findPositionAround(anchor->getPosition(), &options, &pos)
+				|| pos.x - radius < extent.lo.x || pos.x + radius > extent.hi.x
+				|| pos.y - radius < extent.lo.y || pos.y + radius > extent.hi.y
+				|| TheTerrainLogic->isUnderwater(pos.x, pos.y))
+				continue;
+			pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+			SimpleObjectIterator* iter = ThePartitionManager->iteratePotentialCollisions(&pos, geometry, 0.0f, TRUE);
+			MemoryPoolObjectHolder hold(iter);
+			Bool collision = (iter == NULL);
+			if (iter)
+			{
+				for (Object* other = iter->first(); other; other = iter->next())
+				{
+					if (!other->isEffectivelyDead()) { collision = TRUE; break; }
+				}
+			}
+			for (const auto& prevPos : planned)
+			{
+				if (ThePartitionManager->geomCollidesWithGeom(&pos, geometry, 0.0f, &prevPos, geometry, 0.0f))
+					collision = TRUE;
+			}
+			if (!collision)
+			{
+				planned.push_back(pos);
+				found = TRUE;
+			}
+		}
+		if (!found)
+			return;
+	}
+
+	Int spawned = 0;
+	for (const auto& pos : planned)
+	{
+		Object* builder = TheThingFactory->newObject(builderTmpl, player->getDefaultTeam());
+		if (builder)
+		{
+			builder->setPosition(&pos);
+			if (TheAI && TheAI->pathfinder())
+				TheAI->pathfinder()->addObjectToPathfindMap(builder);
+			++spawned;
+		}
+	}
+	if (spawned > 0)
+	{
+		player->m_apExtraBuildersGrantedThisMatch = TRUE;
+		DEBUG_LOG(("[Archipelago] Extra starting builders spawned: general=%d count=%d template=%s",
+			genIdx, spawned, kBuilderTemplates[genIdx]));
+	}
+}
+
+void ArchipelagoState::reconcileFillerRewards( void )
+{
+	if (!TheGameLogic || !ThePlayerList
+		|| TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave()
+		|| TheGameLogic->getFrame() < 1u)
+		return;
+	Player* player = ThePlayerList->getLocalPlayer();
+	if (!fillerRewardsReady(player))
+		return;
+
+	const Bool cashOpeningReady = !m_moneyPolicy.enabled()
+		? (TheGameLogic->getFrame() >= 2u || !m_pendingMissionStartOptions)
+		: (player->getAPRewardWallet().openingApplied || TheGameLogic->getFrame() >= 30u);
+
+	if (cashOpeningReady && player->getMoney() && m_fillerPolicy.cashCrateAmount > 0)
+	{
+		Int cashToAdd = 0;
+		for (Int seq : m_receivedFillerCashSequences)
+		{
+			if (player->m_apAppliedFillerCashSequences.insert(seq).second)
+				cashToAdd += m_fillerPolicy.cashCrateAmount;
+		}
+		if (cashToAdd > 0)
+		{
+			player->getMoney()->deposit((UnsignedInt)cashToAdd, FALSE, FALSE);
+			DEBUG_LOG(("[Archipelago] Applied filler cash crate(s): +$%d", cashToAdd));
+		}
+	}
+
+	if (m_fillerPolicy.xpCrateAmount > 0)
+	{
+		Int xpCratesApplied = 0;
+		for (Int seq : m_receivedFillerXpSequences)
+		{
+			if (player->m_apAppliedFillerXpSequences.insert(seq).second)
+			{
+				player->addSkillPoints(m_fillerPolicy.xpCrateAmount);
+				++xpCratesApplied;
+			}
+		}
+		if (xpCratesApplied > 0)
+		{
+			DEBUG_LOG(("[Archipelago] Applied filler XP crate(s): +%d XP (%d crates)",
+				xpCratesApplied * m_fillerPolicy.xpCrateAmount, xpCratesApplied));
+		}
+	}
+}
+
 void ArchipelagoState::reconcileStartingMoney( void )
 {
 	if(!m_moneyPolicy.enabled() || m_persistenceBlocked || m_persistenceDirty || m_slotDataLoadFailed
@@ -2804,7 +3229,20 @@ Bool ArchipelagoState::saveToFile( Bool explicitReset )
 	std::ostringstream file;
 
 	file << "{\n";
-	file << "  \"version\": " << (m_supplyPolicy.enabled()?13:m_missionEntryPolicy.enabled()?12:m_reinforcementPolicy.enabled()?11:m_trapPolicy.enabled()?10:m_supportPolicy.enabled()?9:m_workPolicy.enabled()?8:m_unitPolicy.enabled()?7:m_moneyPolicy.enabled()?6:5) << ",\n";
+	file << "  \"version\": " << ((m_expandedRewardsPolicy.enabled()||m_fillerPolicy.enabled())?14:(m_supplyPolicy.enabled()?13:m_missionEntryPolicy.enabled()?12:m_reinforcementPolicy.enabled()?11:m_trapPolicy.enabled()?10:m_supportPolicy.enabled()?9:m_workPolicy.enabled()?8:m_unitPolicy.enabled()?7:m_moneyPolicy.enabled()?6:5)) << ",\n";
+	APExpandedRewards::write(file, m_expandedRewardsPolicy);
+	if (m_expandedRewardsPolicy.enabled()) {
+		file << "\"receivedExpandedRewards\":{";
+		for (Int i = 0; i < 3; ++i) writeIntArray(file, APExpandedRewards::Keys[i], m_receivedExpandedSequences[i], i != 2);
+		file << "},\n";
+	}
+	APFillerPolicy::write(file, m_fillerPolicy);
+	if (m_fillerPolicy.enabled()) {
+		file << "\"receivedFillerRewards\":{";
+		writeIntArray(file, "cash_crate", m_receivedFillerCashSequences, TRUE);
+		writeIntArray(file, "xp_crate", m_receivedFillerXpSequences, FALSE);
+		file << "},\n";
+	}
 	APReinforcements::write(file,m_reinforcementPolicy,&m_receivedReinforcements);
 	APSequentialTraps::write(file,m_trapPolicy,m_traps);
 	APUnitSupport::write(file,m_supportPolicy);
@@ -2950,6 +3388,18 @@ void ArchipelagoState::loadFromFile( void )
 		DEBUG_LOG(("[Archipelago] Saved discount/capture policy changed; existing ownership retained"));
 		return;
 	}
+	APExpandedRewards::Policy expandedPolicy; std::set<int> expandedIds[3];
+	if (!APExpandedRewards::read(doc, expandedPolicy, error) || !APExpandedRewards::saved(doc, expandedPolicy, expandedIds, error)) return;
+	if (m_expandedRewardsPolicy.enabled() && m_expandedRewardsPolicy.id != expandedPolicy.id) { m_persistenceBlocked = TRUE; return; }
+	for (Int i = 0; i < 3; ++i)
+		if (!std::includes(expandedIds[i].begin(), expandedIds[i].end(), m_receivedExpandedSequences[i].begin(), m_receivedExpandedSequences[i].end()))
+		{ m_persistenceBlocked = TRUE; return; }
+	APFillerPolicy::Policy fillerPolicy; std::set<int> fillerCashIds, fillerXpIds;
+	if (!APFillerPolicy::read(doc, fillerPolicy, error) || !APFillerPolicy::saved(doc, fillerPolicy, fillerCashIds, fillerXpIds, error)) return;
+	if (m_fillerPolicy.enabled() && m_fillerPolicy.id != fillerPolicy.id) { m_persistenceBlocked = TRUE; return; }
+	if (!std::includes(fillerCashIds.begin(), fillerCashIds.end(), m_receivedFillerCashSequences.begin(), m_receivedFillerCashSequences.end())
+		|| !std::includes(fillerXpIds.begin(), fillerXpIds.end(), m_receivedFillerXpSequences.begin(), m_receivedFillerXpSequences.end()))
+	{ m_persistenceBlocked = TRUE; return; }
 	ArchipelagoProgress::stringSet(doc, "unlockedUnits", units);
 	ArchipelagoProgress::stringSet(doc, "unlockedBuildings", buildings);
 	ArchipelagoProgress::stringSet(doc, "unlockedGroupIds", groups);
@@ -2977,13 +3427,18 @@ void ArchipelagoState::loadFromFile( void )
 	m_supportPolicy=supportPolicy;for(Int i=0;i<4;++i)m_receivedUnitSupport[i].swap(supportIds[i]);
 	m_trapPolicy=trapPolicy;m_traps.swap(traps);m_trapLastFrame=m_trapPendingFrames=0;
 	m_reinforcementPolicy=reinforcementPolicy;m_receivedReinforcements.swap(reinforcementState);
+	m_expandedRewardsPolicy = expandedPolicy;
+	for (Int i = 0; i < 3; ++i) m_receivedExpandedSequences[i].swap(expandedIds[i]);
+	m_fillerPolicy = fillerPolicy;
+	m_receivedFillerCashSequences.swap(fillerCashIds);
+	m_receivedFillerXpSequences.swap(fillerXpIds);
 	m_upgradeMode = upgradeMode.c_str();
 	m_promotionMode = promotionMode.c_str();
 	m_unlockedGenerals.swap(generals);
 	m_startingGenerals.swap(starters);
 	m_completedLocations.swap(locations);
 	m_sessionOptionStarterGenerals.swap(optionStarters);
-	m_capturedBuildingStateJson.swap(captured);
+	parseCapturedBuildingStateJson(captured);
 	m_supplyPileStateJson.swap(supply);
 	m_progressSeedId = ArchipelagoProgress::stringField(doc, "seedId").c_str();
 	m_progressSlotName = ArchipelagoProgress::stringField(doc, "slotName").c_str();
@@ -3395,6 +3850,7 @@ Bool ArchipelagoState::mergeBridgeState(
 Bool ArchipelagoState::hasUnboundProgress( void ) const
 {
 	if(m_missionEntryPolicy.enabled()||!m_receivedMissionEntries.empty())return TRUE;
+	if(m_expandedRewardsPolicy.enabled()||m_fillerPolicy.enabled()||!m_capturedBuildingState.empty())return TRUE;
 	if(m_supportPolicy.enabled())return TRUE;
 	if(m_trapPolicy.enabled()||m_reinforcementPolicy.enabled())return TRUE;
 	if(m_workPolicy.enabled())return TRUE;
@@ -3520,6 +3976,14 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 	if(!APSequentialTraps::read(doc,incomingTraps,error)||incomingTraps.id!=m_slotData.getTrapPolicy().id
 		|| (current.bound()&&m_trapPolicy.id!=incomingTraps.id))
 	{DEBUG_LOG(("[Archipelago] Trap policy replacement or mismatch refused"));return;}
+	APExpandedRewards::Policy incomingExpanded;
+	if(!APExpandedRewards::read(doc,incomingExpanded,error)||incomingExpanded.id!=m_slotData.getExpandedRewardsPolicy().id
+		|| (current.bound()&&m_expandedRewardsPolicy.id!=incomingExpanded.id))
+	{DEBUG_LOG(("[Archipelago] Expanded rewards policy replacement or mismatch refused"));return;}
+	APFillerPolicy::Policy incomingFiller;
+	if(!APFillerPolicy::read(doc,incomingFiller,error)||incomingFiller.id!=m_slotData.getFillerPolicy().id
+		|| (current.bound()&&m_fillerPolicy.id!=incomingFiller.id))
+	{DEBUG_LOG(("[Archipelago] Filler policy replacement or mismatch refused"));return;}
 	ArchipelagoProgress::intSet(doc, "startingGenerals", selectedPromotions);
 	if(entryPolicy.enabled())selectedPromotions=entryPolicy.enabledGenerals;
 	for (const auto& receipt : receipts)
@@ -3587,7 +4051,11 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 	m_progressSeedId = incoming.seed.c_str();
 	m_progressSlotName = incoming.slot.c_str();
 	m_missionEntryPolicy=entryPolicy;
-	if(entryPolicy.enabled())m_receivedMissionEntries.insert(APMissionEntry::entryKey(entryPolicy,entryPolicy.startingGeneral,entryPolicy.startingOpponent).c_str());
+	if(entryPolicy.enabled())
+	{
+		for(const auto& pr : entryPolicy.startingPairs)
+			m_receivedMissionEntries.insert(APMissionEntry::entryKey(entryPolicy,pr.general,pr.opponent).c_str());
+	}
 	m_promotionMode = promotionMode.c_str();
 	m_upgradeMode = upgradeMode.c_str();
 	const Int previousWatermark = m_lastAppliedReceivedItemSequence;
@@ -3599,6 +4067,8 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 	m_supportPolicy=incomingSupport;
 	m_trapPolicy=incomingTraps;
 	m_reinforcementPolicy=incomingReinforcements;
+	m_expandedRewardsPolicy=incomingExpanded;
+	m_fillerPolicy=incomingFiller;
 	// Commit the granted groups and their cursor in one snapshot, not in nested saves.
 	m_deferPersistence = TRUE;
 	changed |= mergeBridgeState(units, buildings, groups, entryPolicy.enabled()?starters:generals, starters, optionStarters,
@@ -3611,6 +4081,8 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 #if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
 	const size_t preReceiptGeneralsCount = m_unlockedGenerals.size();
 	const size_t preReceiptEntriesCount = m_receivedMissionEntries.size();
+	const size_t preReceiptExpandedCount = m_receivedExpandedSequences[0].size() + m_receivedExpandedSequences[1].size() + m_receivedExpandedSequences[2].size();
+	const size_t preReceiptFillerCount = m_receivedFillerCashSequences.size() + m_receivedFillerXpSequences.size();
 #endif
 	const bool appliedAll = ArchipelagoProgress::applyReceipts(receipts, m_lastAppliedReceivedItemSequence,
 		[this](const std::string& groupId) {
@@ -3648,7 +4120,16 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 			return true;
 		}, [this](const ArchipelagoProgress::Receipt& receipt) {
             return APSupplyEconomy::receive(m_supplyPolicy,m_receivedSupplyYield,m_receivedSupplyReserve,receipt.sequence,receipt.groupId);
-        }, error);
+        }, [this](const ArchipelagoProgress::Receipt& receipt) {
+			const int idx = APExpandedRewards::index(receipt.groupId);
+			if(!m_expandedRewardsPolicy.enabled()||idx<0||!m_expandedRewardsPolicy.families[idx].enabled)return false;
+			m_receivedExpandedSequences[idx].insert(receipt.sequence); return true;
+		}, [this](const ArchipelagoProgress::Receipt& receipt) {
+			if(!m_fillerPolicy.enabled())return false;
+			if(receipt.groupId=="cash_crate"){m_receivedFillerCashSequences.insert(receipt.sequence);return true;}
+			if(receipt.groupId=="xp_crate"){m_receivedFillerXpSequences.insert(receipt.sequence);return true;}
+			return false;
+		}, error);
 	m_deferPersistence = FALSE;
 	changed |= previousWatermark != m_lastAppliedReceivedItemSequence;
 	if (!appliedAll)
@@ -3703,6 +4184,8 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 				if (previousUnlockedGroups.find(*git) == previousUnlockedGroups.end())
 					newlyUnlocked.push_back(*git);
 			}
+			const size_t postReceiptExpandedCount = m_receivedExpandedSequences[0].size() + m_receivedExpandedSequences[1].size() + m_receivedExpandedSequences[2].size();
+			const size_t postReceiptFillerCount = m_receivedFillerCashSequences.size() + m_receivedFillerXpSequences.size();
 			const bool deliveredUnlock = !newlyUnlocked.empty()
 				|| (m_unlockedUnits.size() > previousUnlockedUnitsCount)
 				|| (m_unlockedBuildings.size() > previousUnlockedBuildingsCount)
@@ -3712,6 +4195,8 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 				|| (m_receivedVictoryMedals.size() > previousMedals.size())
 				|| (m_unlockedGenerals.size() > preReceiptGeneralsCount)
 				|| (m_receivedMissionEntries.size() > preReceiptEntriesCount)
+				|| (postReceiptExpandedCount > preReceiptExpandedCount)
+				|| (postReceiptFillerCount > preReceiptFillerCount)
 				|| (wasAlreadyBound && m_unlockedGenerals.size() > preMergeGeneralsCount);
 			if (deliveredUnlock)
 			{
@@ -3755,7 +4240,7 @@ Bool ArchipelagoState::canEnterChallengeMap( const AsciiString& mapPath ) const
 	const ArchipelagoSlotMap* boss = m_slotData.findMapByKey("boss");
 	// Admission only: Hold/Win and natural Boss victory remain separate rules.
 	return boss && APMapNames::matches("boss", boss->mapLeafName.str())
-		&& ArchipelagoProgress::hasAllVictoryMedals(m_receivedVictoryMedals);
+		&& ArchipelagoProgress::hasAllVictoryMedals(m_receivedVictoryMedals, getMedalsRequiredForBoss());
 }
 
 Bool ArchipelagoState::canEnterChallengeMapAsGeneral( const AsciiString& mapPath, Int generalIndex ) const
@@ -3769,7 +4254,7 @@ Bool ArchipelagoState::canEnterChallengeMapAsGeneral( const AsciiString& mapPath
 		const ArchipelagoSlotMap* map=data->findMapByKey(key);
 		return map&&APMapNames::matches(key,map->mapLeafName.str())
 			&&APMissionEntry::canEnter(m_missionEntryPolicy,generalIndex,key,m_unlockedGenerals,m_receivedMissionEntries,
-				ArchipelagoProgress::hasAllVictoryMedals(m_receivedVictoryMedals));
+				ArchipelagoProgress::hasAllVictoryMedals(m_receivedVictoryMedals, getMedalsRequiredForBoss()));
 	}
 	return FALSE;
 }
@@ -3843,7 +4328,25 @@ Bool ArchipelagoState::recordChallengeMissionVictoryIfApplicable( void )
 			? slotData->findMapByLeafName(AsciiString(loadedLeaf.c_str())) : NULL;
 		if (selectedMap && selectedMap == loadedMap && slotData->isMissionRuntimeKey(selectedMap->missionRuntimeKey))
 		{
-			return markRuntimeCheckComplete(selectedMap->missionRuntimeKey, AsciiString("mission-victory"));
+			Bool anyCompleted = markRuntimeCheckComplete(selectedMap->missionRuntimeKey, AsciiString("mission-victory"));
+			if (slotData->isPerGeneralVictoriesEnabled() && !selectedMap->perGeneralVictories.empty())
+			{
+				Int genIdx = -1;
+				if (ThePlayerList && ThePlayerList->getLocalPlayer() && ThePlayerList->getLocalPlayer()->getPlayerTemplate())
+					genIdx = APMissionEntry::templateGeneral(ThePlayerList->getLocalPlayer()->getPlayerTemplate()->getName().str());
+				if (genIdx < 0 && TheCampaignManager->getCurrentCampaign())
+					genIdx = APMissionEntry::campaignGeneral(TheCampaignManager->getCurrentCampaign()->m_name.str());
+				for (size_t i = 0; i < selectedMap->perGeneralVictories.size(); ++i)
+				{
+					const ArchipelagoSlotPerGeneralVictory& pgv = selectedMap->perGeneralVictories[i];
+					if (pgv.general == genIdx && slotData->isMissionRuntimeKey(pgv.runtimeKey))
+					{
+						anyCompleted |= markRuntimeCheckComplete(pgv.runtimeKey, AsciiString("mission-general-victory"));
+						break;
+					}
+				}
+			}
+			return anyCompleted;
 		}
 		DEBUG_LOG(("[Archipelago] No selected mission victory key for map %s", leaf.c_str()));
 		return FALSE;

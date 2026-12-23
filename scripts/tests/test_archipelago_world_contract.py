@@ -1283,6 +1283,47 @@ def test_economy_item_framework() -> None:
     assert payload["economyItemEffects"] == slot_effects
 
 
+def test_r3_r5_location_and_item_namespaces_disjoint() -> None:
+    _, constants, _, items, locations, slot_data = import_generalszh()
+    # Unit index 0 remains forbidden in cluster_unit_location_id while cluster_clear_location_id owns unit_index==0
+    try:
+        constants.cluster_unit_location_id("tank", 0, 0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("cluster_unit_location_id must still reject u00")
+    assert constants.cluster_clear_location_id("tank", 0) == 270040000
+    assert constants.cluster_clear_runtime_key("tank", 0) == "cluster.tank.c00.clear"
+    assert constants.pair_cluster_clear_location_id(0, "tank", 0) == 270230000
+    assert constants.pair_cluster_unit_location_id(8, "toxin", 99, 99) == 271069999
+    assert constants.per_general_victory_location_id("tank", 0) == 270001030
+    assert constants.PAIR_CLUSTER_BASE > constants.ITEM_NAMESPACE_BASE
+    assert len(locations.PER_GENERAL_VICTORY_LOCATION_NAME_TO_ID) == 56
+
+    for item_name, expected_id, expected_cls in (
+        ("Extra Starting Dozer / Worker", 270100409, items.ItemClassification.useful),
+        ("Secondary Income Boost", 270100410, items.ItemClassification.useful),
+        ("Superweapon & General Power Cooldown Reduction", 270100411, items.ItemClassification.useful),
+        ("Supply Drop Cash Crate", 270100412, items.ItemClassification.filler),
+        ("General Experience Crate", 270100413, items.ItemClassification.filler),
+    ):
+        assert items.ITEM_NAME_TO_ID[item_name] == expected_id
+        assert items.DEFAULT_ITEM_CLASSIFICATIONS[item_name] == expected_cls
+
+    # assert_no_selected_future_locations allows capturedBuildings when techBuildingChecksEnabled=True,
+    # while still blocking supplyPileThresholds!
+    from worlds.generalszh import location_catalog
+    catalog = json.loads(LOCATION_CATALOG_PATH.read_text(encoding="utf-8"))
+    fixture = copy.deepcopy(catalog)
+    fixture["maps"]["tank"]["capturedBuildings"].append(
+        {"buildingIndex": 1, "label": "Test Oil", "template": "TechOilDerrick", "sphere": 0, "authorStatus": "candidate"}
+    )
+    payload = slot_data.build_testing_slot_data("seed-001", "Player 1", "run-001", "minimal")
+    slot_data.add_catalog_location_records(payload, list(location_catalog.iter_catalog_location_records(fixture)))
+    payload["techBuildingChecksEnabled"] = True
+    slot_data.assert_no_selected_future_locations(payload)
+
+
 def main() -> int:
     tests = [
         test_world_imports,
@@ -1311,6 +1352,7 @@ def main() -> int:
         test_slot_data_selected_catalog_translation,
         test_production_slot_data_future_families_guarded,
         test_economy_item_framework,
+        test_r3_r5_location_and_item_namespaces_disjoint,
     ]
     failed = 0
     for test in tests:

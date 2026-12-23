@@ -47,12 +47,26 @@ ALL_NON_BOSS_MEDALS: tuple[str, ...] = (
 def _import_worlds():
     fixture._install_archipelago_import_stubs()
     from worlds.generalszh.constants import (
+        GENERAL_KEYS,
         build_slot_data_shell,
+        captured_building_location_id,
+        captured_building_runtime_key,
+        cluster_clear_location_id,
+        cluster_clear_runtime_key,
         cluster_runtime_key,
         cluster_unit_location_id,
+        pair_cluster_clear_location_id,
+        pair_cluster_clear_runtime_key,
+        pair_cluster_unit_location_id,
+        pair_cluster_unit_runtime_key,
+        per_general_victory_location_id,
+        per_general_victory_runtime_key,
     )
+    from worlds.generalszh.native_mission_routes import native_general_can_enter
     from worlds.generalszh.slot_data import canonical_slot_data_json
     from worlds.generalszh import (
+        expanded_rewards,
+        filler_rewards,
         individual_unit_catalog,
         reinforcements,
         roster_catalog,
@@ -60,10 +74,24 @@ def _import_worlds():
     )
 
     return {
+        "GENERAL_KEYS": GENERAL_KEYS,
         "build_slot_data_shell": build_slot_data_shell,
+        "captured_building_location_id": captured_building_location_id,
+        "captured_building_runtime_key": captured_building_runtime_key,
+        "cluster_clear_location_id": cluster_clear_location_id,
+        "cluster_clear_runtime_key": cluster_clear_runtime_key,
         "cluster_runtime_key": cluster_runtime_key,
         "cluster_unit_location_id": cluster_unit_location_id,
+        "pair_cluster_clear_location_id": pair_cluster_clear_location_id,
+        "pair_cluster_clear_runtime_key": pair_cluster_clear_runtime_key,
+        "pair_cluster_unit_location_id": pair_cluster_unit_location_id,
+        "pair_cluster_unit_runtime_key": pair_cluster_unit_runtime_key,
+        "per_general_victory_location_id": per_general_victory_location_id,
+        "per_general_victory_runtime_key": per_general_victory_runtime_key,
+        "native_general_can_enter": native_general_can_enter,
         "canonical_slot_data_json": canonical_slot_data_json,
+        "expanded_rewards": expanded_rewards,
+        "filler_rewards": filler_rewards,
         "individual_unit_catalog": individual_unit_catalog,
         "reinforcements": reinforcements,
         "roster_catalog": roster_catalog,
@@ -147,6 +175,53 @@ def default_money_policy(
         "rewardsEnabled": bool(rewards_enabled),
         "id": f"starting-money-v2:{step}:{cap}:{initial_cash}:{1 if rewards_enabled else 0}",
     }
+
+
+def default_expanded_policy(
+    *,
+    extra_starting_builder_cap: int = 2,
+    secondary_income_boost_cap: int = 30,
+    cooldown_reduction_cap: int = 20,
+) -> dict[str, Any]:
+    w = _import_worlds()
+    er = w["expanded_rewards"]
+    return er.policy(
+        er.ExpandedRewardPolicy(
+            extra_starting_builder_cap=extra_starting_builder_cap,
+            secondary_income_boost_cap=secondary_income_boost_cap,
+            cooldown_reduction_cap=cooldown_reduction_cap,
+        )
+    )
+
+
+def default_filler_policy(*, cash_amount: int = 125, xp_amount: int = 200) -> dict[str, Any]:
+    w = _import_worlds()
+    return w["filler_rewards"].policy(cash_amount=cash_amount, xp_amount=xp_amount)
+
+
+def load_candidate_tech_buildings_by_map() -> dict[str, list[dict[str, Any]]]:
+    w = _import_worlds()
+    cand_path = REPO_ROOT / "build" / "archipelago" / "v2-8map-candidate-20261205" / "foundry-content-v2-8maps.json"
+    b8 = json.loads(cand_path.read_text(encoding="utf-8"))
+    by_map: dict[str, list[dict[str, Any]]] = {mk: [] for mk in MAP_SLOTS}
+    for tb in b8.get("techBuildings", ()):
+        mk = tb["mapKey"]
+        b_idx = int(tb["buildingIndex"]) if "buildingIndex" in tb else int(str(tb["buildingKey"]).removeprefix("b"))
+        pos = tb.get("position", tb)
+        by_map[mk].append({
+            "buildingKey": f"b{b_idx:03d}",
+            "runtimeKey": w["captured_building_runtime_key"](mk, b_idx),
+            "apLocationId": w["captured_building_location_id"](mk, b_idx),
+            "label": tb["label"],
+            "template": tb["template"],
+            "position": {"x": float(pos["x"]), "y": float(pos["y"])},
+            "safetyTier": tb.get("safetyTier", "Opening"),
+            "islandRestricted": bool(tb.get("islandRestricted", False)),
+            "authorStatus": tb.get("authorStatus", "authored"),
+        })
+    for rows in by_map.values():
+        rows.sort(key=lambda r: r["apLocationId"])
+    return by_map
 
 
 def default_trap_policy(
@@ -245,6 +320,16 @@ def build_foundry_v3_artifacts(
     supply_policy: dict[str, Any] | None = None,
     trap_policy: dict[str, Any] | None = None,
     reinforcement_policy: dict[str, Any] | None = None,
+    entry_policy: dict[str, Any] | None = None,
+    expanded_policy: dict[str, Any] | None = None,
+    filler_policy: dict[str, Any] | None = None,
+    medals_required_for_boss: int = 7,
+    camp_check_granularity: str | None = None,
+    pair_specific_camps: bool = False,
+    tech_building_checks_enabled: bool = False,
+    per_general_victories_enabled: bool = False,
+    captured_buildings_by_map: dict[str, list[dict[str, Any]]] | None = None,
+    custom_clusters_by_map: dict[str, list[dict[str, Any]]] | None = None,
     unlocked_groups: list[str] | None = None,
     received_items: list[dict[str, Any]] | None = None,
     received_medals: list[str] | None = None,
@@ -350,6 +435,95 @@ def build_foundry_v3_artifacts(
         slot["supplyEconomyPolicy"] = copy.deepcopy(supply_policy)
         expected_model = "generalszh-foundry-supply-economy-v2"
 
+    if entry_policy is not None:
+        slot["missionEntryPolicy"] = copy.deepcopy(entry_policy)
+        expected_model = "generalszh-foundry-mission-entry-v1"
+
+    has_v2_expanded = (
+        expanded_policy is not None
+        or filler_policy is not None
+        or pair_specific_camps
+        or tech_building_checks_enabled
+        or per_general_victories_enabled
+        or camp_check_granularity == "per_camp"
+        or medals_required_for_boss != 7
+    )
+    if expanded_policy is not None:
+        slot["expandedRewardsPolicy"] = copy.deepcopy(expanded_policy)
+    if filler_policy is not None:
+        slot["fillerPolicy"] = copy.deepcopy(filler_policy)
+    if medals_required_for_boss != 7:
+        slot["medalsRequiredForBoss"] = int(medals_required_for_boss)
+    if camp_check_granularity is not None:
+        slot["campCheckGranularity"] = camp_check_granularity
+    if pair_specific_camps:
+        slot["pairSpecificCamps"] = True
+    if tech_building_checks_enabled:
+        slot["techBuildingChecksEnabled"] = True
+        tb_map = captured_buildings_by_map if captured_buildings_by_map is not None else load_candidate_tech_buildings_by_map()
+        for mk in MAP_SLOTS:
+            slot["maps"][mk]["capturedBuildings"] = copy.deepcopy(tb_map.get(mk, []))
+    if per_general_victories_enabled:
+        slot["perGeneralVictoriesEnabled"] = True
+        for mk in MAP_SLOTS:
+            if mk == "boss":
+                slot["maps"][mk]["perGeneralVictories"] = []
+            else:
+                pgv = []
+                for gi in starter_generals:
+                    gk = w["GENERAL_KEYS"][gi]
+                    if not w["native_general_can_enter"](mk, gk):
+                        continue
+                    pgv.append({
+                        "general": gi,
+                        "generalKey": gk,
+                        "runtimeKey": w["per_general_victory_runtime_key"](mk, gk),
+                        "apLocationId": w["per_general_victory_location_id"](mk, gi),
+                    })
+                slot["maps"][mk]["perGeneralVictories"] = pgv
+    if custom_clusters_by_map is not None:
+        for mk, clusters in custom_clusters_by_map.items():
+            slot["maps"][mk]["clusters"] = copy.deepcopy(clusters)
+    if camp_check_granularity is not None or pair_specific_camps:
+        gran = camp_check_granularity or ("per_camp" if pair_specific_camps else "per_unit")
+        for mk in MAP_SLOTS:
+            for camp in slot["maps"][mk]["clusters"]:
+                camp["checkMode"] = gran
+                ci = int(camp["clusterKey"][1:])
+                if not pair_specific_camps or mk == "boss":
+                    if gran == "per_camp":
+                        camp["clearRuntimeKey"] = w["cluster_clear_runtime_key"](mk, ci)
+                        camp["clearApLocationId"] = w["cluster_clear_location_id"](mk, ci)
+                else:
+                    pair_checks = {}
+                    for gi in starter_generals:
+                        gk = w["GENERAL_KEYS"][gi]
+                        if not w["native_general_can_enter"](mk, gk):
+                            continue
+                        if gran == "per_camp":
+                            pair_checks[gk] = {
+                                "general": gi,
+                                "generalKey": gk,
+                                "clearRuntimeKey": w["pair_cluster_clear_runtime_key"](gk, mk, ci),
+                                "clearApLocationId": w["pair_cluster_clear_location_id"](gi, mk, ci),
+                            }
+                        else:
+                            pair_checks[gk] = {
+                                "general": gi,
+                                "generalKey": gk,
+                                "units": [
+                                    {
+                                        "unitKey": u["unitKey"],
+                                        "runtimeKey": w["pair_cluster_unit_runtime_key"](gk, mk, ci, int(u["unitKey"][1:])),
+                                        "apLocationId": w["pair_cluster_unit_location_id"](gi, mk, ci, int(u["unitKey"][1:])),
+                                    }
+                                    for u in camp["units"]
+                                ],
+                            }
+                    camp["pairChecks"] = pair_checks
+    if has_v2_expanded:
+        expected_model = "generalszh-foundry-v2-expanded-v1"
+
     slot["logicModel"] = expected_model
 
     raw_slot_bytes = w["canonical_slot_data_json"](slot).encode("utf-8")
@@ -405,12 +579,21 @@ def build_foundry_v3_artifacts(
         inbound["trapPolicy"] = copy.deepcopy(trap_policy)
     if reinforcement_policy is not None:
         inbound["reinforcementPolicy"] = copy.deepcopy(reinforcement_policy)
+    if entry_policy is not None:
+        inbound["missionEntryPolicy"] = copy.deepcopy(entry_policy)
+        inbound["startingGenerals"] = list(entry_policy.get("startingGenerals") or [entry_policy["startingGeneral"]])
+        inbound["unlockedGenerals"] = list(inbound["startingGenerals"])
+        inbound["seedStarterGenerals"] = list(starter_generals)
+    if expanded_policy is not None:
+        inbound["expandedRewardsPolicy"] = copy.deepcopy(expanded_policy)
+    if filler_policy is not None:
+        inbound["fillerPolicy"] = copy.deepcopy(filler_policy)
     if received_medals:
         inbound["receivedVictoryMedals"] = list(received_medals)
 
     arch_state: dict[str, Any] | None = None
     if pre_seed_trap_state is not None and trap_policy is not None:
-        ver = 13 if supply_policy else 11 if reinforcement_policy else 10
+        ver = 14 if (expanded_policy is not None or filler_policy is not None) else 13 if supply_policy else 11 if reinforcement_policy else 10
         arch_state = {
             "version": ver,
             "trapPolicy": copy.deepcopy(trap_policy),
@@ -453,6 +636,16 @@ def build_foundry_v3_artifacts(
         if supply_policy is not None:
             arch_state["supplyEconomyPolicy"] = copy.deepcopy(supply_policy)
             arch_state["receivedSupplyEconomy"] = {"supply_yield": [], "supply_reserve": []}
+        if expanded_policy is not None:
+            arch_state["expandedRewardsPolicy"] = copy.deepcopy(expanded_policy)
+            arch_state["receivedExpandedRewards"] = {
+                "extra_starting_builder": [],
+                "secondary_income_boost": [],
+                "cooldown_reduction": [],
+            }
+        if filler_policy is not None:
+            arch_state["fillerPolicy"] = copy.deepcopy(filler_policy)
+            arch_state["receivedFillerRewards"] = {"cash_crate": [], "xp_crate": []}
         if pre_seed_extra_fields:
             arch_state.update(pre_seed_extra_fields)
 
@@ -476,6 +669,7 @@ def write_and_build_scenario(
     max_frames: int = 3600,
     timeout_sec: float = 90.0,
     telemetry_interval_frames: int = 30,
+    allow_trigger_victory: bool = False,
 ) -> Path:
     staged = work_dir / scenario_id / "staged"
     staged.mkdir(parents=True, exist_ok=True)
@@ -493,6 +687,7 @@ def write_and_build_scenario(
         "telemetryIntervalFrames": int(telemetry_interval_frames),
         "maxFrames": int(max_frames),
         "maxWallClockSeconds": int(timeout_sec),
+        "allowTriggerVictory": bool(allow_trigger_victory),
         "initialSeedSlotDataFile": str(slot_file),
         "initialBridgeInboundFile": str(inbound_file),
         "actions": actions,

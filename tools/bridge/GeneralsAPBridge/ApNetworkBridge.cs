@@ -970,10 +970,14 @@ internal static partial class Program
         public bool ApplyToSession(JsonObject session, HashSet<int> selectedLocationIds, Dictionary<int, string> locationIdToRuntimeKey)
         {
             if(SupplyPolicyId(session)!=SupplyPolicyId(SlotData!))throw new InvalidDataException("Supply session policy mismatch");
+            if (ExpandedPolicyId(session) != ExpandedPolicyId(SlotData!)) throw new InvalidDataException("Expanded rewards session policy mismatch");
+            if (FillerPolicyId(session) != FillerPolicyId(SlotData!)) throw new InvalidDataException("Filler session policy mismatch");
             ValidateSupplyReceipts(CloneArray(session["receivedItems"]),SlotData!);
+            ValidateExpandedReceipts(CloneArray(session["receivedItems"]), SlotData!);
+            ValidateFillerReceipts(CloneArray(session["receivedItems"]), SlotData!);
             bool optionalMode = PromotionMode(SlotData!) == "shuffled_optional";
-            bool strictHistory = MissionEntryPolicy(SlotData!) is not null || optionalMode || ReinforcementPolicyId(SlotData!).Length>0 || UnitPolicyId(SlotData!).Length>0 || WorkPolicyId(SlotData!).Length>0 || SupportPolicyId(SlotData!).Length>0 || SupplyPolicyId(SlotData!).Length>0;
-            strictHistory |= _receivedItems.Any(item => item.ItemId is 270100407 or 270100408 || ItemNameById.TryGetValue(item.ItemId,out var name) && SupplyNames.Contains(name));
+            bool strictHistory = MissionEntryPolicy(SlotData!) is not null || optionalMode || ReinforcementPolicyId(SlotData!).Length>0 || UnitPolicyId(SlotData!).Length>0 || WorkPolicyId(SlotData!).Length>0 || SupportPolicyId(SlotData!).Length>0 || SupplyPolicyId(SlotData!).Length>0 || ExpandedPolicyId(SlotData!).Length > 0 || FillerPolicyId(SlotData!).Length > 0;
+            strictHistory |= _receivedItems.Any(item => item.ItemId is 270100407 or 270100408 or >= 270100409 and <= 270100413 || ItemNameById.TryGetValue(item.ItemId,out var name) && (SupplyNames.Contains(name) || ExpandedNames.Contains(name) || FillerNames.Contains(name)));
             if (ReceivedItemsSynced)
             {
                 var unknownItem = _receivedItems.FirstOrDefault(item => !ItemNameById.ContainsKey(item.ItemId));
@@ -1119,6 +1123,42 @@ internal static partial class Program
                         throw new InvalidDataException("Shared unit has wrong item name, policy or general");
                     result.Add(new JsonObject{["sequence"]=item.Sequence,["kind"]="unlock_unit",["groupId"]=sharedUnit.Key,["apItemId"]=item.ItemId,["itemName"]=itemName});continue;
                 }
+                int expandedIndex = item.ItemId is >= 270100409 and <= 270100411 ? (int)(item.ItemId - 270100409) : Array.IndexOf(ExpandedNames, itemName);
+                if (expandedIndex >= 0)
+                {
+                    if (item.ItemId != 270100409 + expandedIndex || itemName != ExpandedNames[expandedIndex] || !ExpandedEnabled(SlotData!, expandedIndex))
+                        throw new InvalidDataException("Expanded reward item has wrong identity or disabled policy");
+                    result.Add(new JsonObject
+                    {
+                        ["sequence"] = item.Sequence,
+                        ["kind"] = "grant_expanded",
+                        ["groupId"] = ExpandedKeys[expandedIndex],
+                        ["apItemId"] = item.ItemId,
+                        ["itemName"] = itemName,
+                        ["sourceLocationId"] = item.SourceLocationId,
+                        ["sourcePlayer"] = item.SourcePlayer,
+                        ["flags"] = item.Flags,
+                    });
+                    continue;
+                }
+                int fillerIndex = item.ItemId is 270100412 or 270100413 ? (int)(item.ItemId - 270100412) : Array.IndexOf(FillerNames, itemName);
+                if (fillerIndex >= 0)
+                {
+                    if (item.ItemId != 270100412 + fillerIndex || itemName != FillerNames[fillerIndex] || !FillerEnabled(SlotData!))
+                        throw new InvalidDataException("Filler item has wrong identity or missing policy");
+                    result.Add(new JsonObject
+                    {
+                        ["sequence"] = item.Sequence,
+                        ["kind"] = "grant_filler",
+                        ["groupId"] = FillerKeys[fillerIndex],
+                        ["apItemId"] = item.ItemId,
+                        ["itemName"] = itemName,
+                        ["sourceLocationId"] = item.SourceLocationId,
+                        ["sourcePlayer"] = item.SourcePlayer,
+                        ["flags"] = item.Flags,
+                    });
+                    continue;
+                }
                 int supplyIndex=item.ItemId is 270100407 or 270100408 ? (int)(item.ItemId-270100407) : Array.IndexOf(SupplyNames,itemName);
                 if(supplyIndex>=0){
                     if(item.ItemId!=270100407+supplyIndex || itemName!=SupplyNames[supplyIndex] || !SupplyFamilyEnabled(SlotData!,supplyIndex))
@@ -1177,7 +1217,8 @@ internal static partial class Program
                         throw new InvalidDataException("Wrong Supply Cache item ID or name");
                     bool permanentSeed = MoneyPolicyId(SlotData!).Length > 0 || SupplyPolicyId(SlotData!).Length > 0
                         || WorkPolicyId(SlotData!).Length > 0 || SupportPolicyId(SlotData!).Length > 0
-                        || TrapPolicyId(SlotData!).Length > 0 || RosterScope(SlotData!) is not null;
+                        || TrapPolicyId(SlotData!).Length > 0 || RosterScope(SlotData!) is not null
+                        || ExpandedPolicyId(SlotData!).Length > 0 || FillerPolicyId(SlotData!).Length > 0;
                     if (permanentSeed)
                         throw new InvalidDataException("Retired Supply Cache cannot be delivered on a permanent-reward seed");
                     continue;
@@ -1274,7 +1315,7 @@ internal static partial class Program
                 ["startingCashBonus"] = MoneyPolicyId(SlotData!).Length > 0 ? 0 : startingMoneyItems * startingMoneyPerItem,
                 ["productionMultiplier"] = WorkPolicyId(SlotData!).Length>0?1.0:Math.Min(productionCap, 1.0 + productionItems * productionStep),
                 ["disableZoomLimit"] = false,
-                ["starterGenerals"] = MissionEntryPolicy(SlotData!) is {} entryPolicy ? new JsonArray(GetInt(entryPolicy,"startingGeneral",-1)) : ReadSeedStarters(SlotData!) is { } starters ? ToJsonArray(starters) : new JsonArray(),
+                ["starterGenerals"] = MissionEntryPolicy(SlotData!) is {} entryPolicy ? ToJsonArray(EntryStartingStarters(entryPolicy).Generals) : ReadSeedStarters(SlotData!) is { } starters ? ToJsonArray(starters) : new JsonArray(),
             };
         }
 

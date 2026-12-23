@@ -358,9 +358,21 @@ def test_mission_intel_uses_map_first_controls() -> None:
     assert "APMissionIntel.wnd:ComboMissionSelect" not in names
     assert "APMissionIntel.wnd:ListMissions" not in names
     assert "APMissionIntel.wnd:ListClusters" not in names
-    for index in range(1, 9):
+    for index in range(1, 10):
         assert f"APMissionIntel.wnd:ButtonClusterMarker{index:02d}" in names
-    assert "APMissionIntel.wnd:ButtonClusterMarker09" not in names
+
+
+def test_r6_ui_marker_count_tech_building_and_camera_ground_height() -> None:
+    shell_cpp = (
+        REPO / "GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/ArchipelagoShell.cpp"
+    ).read_text(encoding="utf-8", errors="replace")
+    assert "AP_MARKER_COUNT = 9" in shell_cpp
+
+    view_cpp = (
+        REPO / "GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/APLogicMapView.cpp"
+    ).read_text(encoding="utf-8", errors="replace")
+    assert "INSPECT_TECH_BUILDING" in view_cpp
+    assert "getGroundHeight(" in view_cpp
 
 
 def test_ap_action_controls_live_in_expected_panels() -> None:
@@ -564,6 +576,7 @@ def main() -> int:
         test_ap_additive_transitions_and_main_menu_injection,
         test_logic_map_v11_typography_and_centering,
         test_ap_shell_strings_cover_layout_keys,
+        test_r6_ui_marker_count_tech_building_and_camera_ground_height,
     ]
     failed = 0
     for test in tests:

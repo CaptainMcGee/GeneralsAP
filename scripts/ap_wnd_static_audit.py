@@ -417,6 +417,14 @@ def audit_single_wnd_text(
     # Flag cluster marker buttons for Phase 2 visual alignment check on APMissionIntel.wnd.
     if wnd_name == "APMissionIntel.wnd":
         markers = [r["name"] for r in records if "ButtonClusterMarker" in r["name"]]
+        if len(markers) < 9:
+            hard_failures.append(
+                {
+                    "kind": "insufficient_cluster_markers",
+                    "control": f"{wnd_name}:ButtonClusterMarker",
+                    "detail": f"Expected >=9 cluster markers for 6-9 camp layouts, found {len(markers)}",
+                }
+            )
         if markers:
             visual_checks.append(
                 {

@@ -37,6 +37,38 @@ class GeneralsZHWorld(World):
     _validated_packaged_key = None
     _v2_scoped_content = None
     _v2_scoped_key = None
+    _v2_resolved_camps_per_mission = None
+
+    @property
+    def pair_specific_camps_enabled(self) -> bool:
+        return bool(getattr(getattr(self.options, 'pair_specific_camps', None), 'value', 0))
+
+    @property
+    def medals_required_for_boss(self) -> int:
+        val = getattr(getattr(self.options, 'medals_required_for_boss', None), 'value', 7)
+        if type(val) is not int or not 4 <= val <= 7:
+            raise ValueError(f'medals_required_for_boss must be 4..7, got {val!r}')
+        return val
+
+    @property
+    def camp_check_granularity(self) -> str:
+        return locations.resolved_camp_check_granularity(self)
+
+    @property
+    def tech_building_checks_enabled(self) -> bool:
+        return locations.tech_building_checks_enabled(self)
+
+    @property
+    def per_general_victories_enabled(self) -> bool:
+        return locations.per_general_victories_enabled(self)
+
+    def expanded_reward_policy(self):
+        from .expanded_rewards import expanded_policy_from_options
+        return expanded_policy_from_options(self.options)
+
+    def filler_policy(self):
+        from .filler_rewards import policy as build_filler_policy
+        return build_filler_policy()
 
     def _placeholder_entry_policy(self):
         entry_mode = getattr(self, '_locked_entry_mode', getattr(getattr(self.options, 'mission_entry_mode', None), 'value', 0))
@@ -46,13 +78,34 @@ class GeneralsZHWorld(World):
         from .native_mission_routes import native_general_can_enter
         from .production import GENERAL_KEYS
         from .constants import MAIN_MAP_KEYS
-        starters = self.require_supported_starters()
+        starters = validate_starter_generals(self.starter_generals)
         mode_name = ('legacy', 'shared', 'pair_specific')[entry_mode]
-        g0 = starters[0]
-        opp0 = next(m for m in MAIN_MAP_KEYS if native_general_can_enter(m, GENERAL_KEYS[g0]))
+        if not self.pair_specific_camps_enabled:
+            g0 = starters[0]
+            opp0 = next(m for m in MAIN_MAP_KEYS if native_general_can_enter(m, GENERAL_KEYS[g0]))
+            return validate_entry_policy(dict(
+                schemaVersion=1, mode=mode_name, startingGeneral=g0,
+                startingOpponent=opp0, enabledGenerals=list(starters),
+            ), starters)
+        pairs = []
+        used_opps = set()
+        by_faction = {}
+        for g in starters:
+            by_faction.setdefault(g // 3, []).append(g)
+        for faction_idx in sorted(by_faction):
+            g = by_faction[faction_idx][0]
+            legal_opps = [m for m in MAIN_MAP_KEYS if native_general_can_enter(m, GENERAL_KEYS[g])]
+            opp = next((m for m in legal_opps if m not in used_opps), legal_opps[0])
+            used_opps.add(opp)
+            pairs.append({'general': g, 'opponent': opp})
         return validate_entry_policy(dict(
-            schemaVersion=1, mode=mode_name, startingGeneral=g0,
-            startingOpponent=opp0, enabledGenerals=list(starters),
+            schemaVersion=2,
+            mode=mode_name,
+            startingGeneral=pairs[0]['general'],
+            startingOpponent=pairs[0]['opponent'],
+            startingGenerals=sorted({p['general'] for p in pairs}),
+            startingPairs=pairs,
+            enabledGenerals=list(starters),
         ), starters)
 
     def _compute_reward_pool(self, precollected, entry_policy_override=None):
@@ -65,7 +118,17 @@ class GeneralsZHWorld(World):
         ep = entry_policy_override if entry_policy_override is not None else getattr(self, '_mission_entry_policy', None)
         if self.uses_ap_logic_v2:
             from .ap_logic_v2 import comfort_mode, plan_pool_v2
-            return plan_pool_v2(self.require_foundry_content(), policy, self.require_supported_starters(), promotion_mode(self), precollected, scope_policy=self.scope_policy(), reinforcement_policy=self.reinforcement_policy(), entry_policy=ep, comfort=comfort_mode(self))
+            return plan_pool_v2(
+                self.require_foundry_content(), policy, self.require_supported_starters(), promotion_mode(self), precollected,
+                scope_policy=self.scope_policy(), reinforcement_policy=self.reinforcement_policy(),
+                entry_policy=ep, comfort=comfort_mode(self),
+                expanded_policy=self.expanded_reward_policy(),
+                camp_check_granularity=self.camp_check_granularity,
+                pair_specific_camps=self.pair_specific_camps_enabled,
+                tech_building_checks_enabled=self.tech_building_checks_enabled,
+                per_general_victories_enabled=self.per_general_victories_enabled,
+                rng=getattr(self, 'random', None),
+            )
         return plan_pool(self.require_foundry_content(), policy, self.require_supported_starters(), promotion_mode(self), precollected, authoring_playtest=self.uses_authoring_playtest, scope_policy=self.scope_policy(), reinforcement_policy=self.reinforcement_policy(), entry_policy=ep)
 
     def planned_reward_pool_report(self):
@@ -161,21 +224,25 @@ class GeneralsZHWorld(World):
             return select_camps(content,scope)
         return content
 
-    def _v2_scope_from_options(self):
+    def _v2_scope_from_options(self, *, camps_override=None):
         from .roster_scope import CATALOG, UNIT_MODES, validate
         get=lambda key,default:getattr(getattr(self.options,key,None),'value',default)
         roster=get('general_roster',0);upgrades=get('upgrade_unlock_mode',0);camps=get('camps_per_mission',0)
         mode=get('unit_unlock_mode',0)
         if any(type(v) is not int for v in (roster, upgrades, camps, mode)) or roster not in (0, 1) or upgrades not in (0, 1) or not (0 <= mode < len(UNIT_MODES)):
             raise ValueError('Unsupported roster/unit/research option value')
-        if (roster or upgrades or mode==3) and camps==0:
-            from .constants import MAP_SLOTS
-            content=self._validated_raw_foundry_content()
-            min_c=min(sum(1 for c in content['camps'] if c['mapKey']==mk) for mk in MAP_SLOTS)
-            if min_c>=6:
-                camps=min(9,min_c)
         if not (roster or upgrades or camps or mode==3):
             return None
+        if camps == 0:
+            if camps_override is not None:
+                camps = camps_override
+            elif getattr(self, '_v2_resolved_camps_per_mission', None) is not None:
+                camps = self._v2_resolved_camps_per_mission
+            else:
+                from .constants import MAP_SLOTS
+                content=self._validated_raw_foundry_content()
+                min_c=min(sum(1 for c in content['camps'] if c['mapKey']==mk) for mk in MAP_SLOTS)
+                camps = 7 if min_c >= 7 else min_c
         return validate(dict(schemaVersion=1, roster=('one_per_faction','all_nine')[roster],
             units=UNIT_MODES[mode], upgrades=('shared','per_general')[upgrades],
             campsPerMission=camps, catalogHash=CATALOG['catalogHash']))
@@ -235,12 +302,26 @@ class GeneralsZHWorld(World):
     def generate_early(self) -> None:
         from .reward_pool import selected_policy, plan_pool
         policy = selected_policy(self)
-        self._locked_scope=self.scope_policy()
-        self._locked_scope_sig=tuple(getattr(getattr(self.options, k, None), 'value', 0) for k in ('general_roster', 'upgrade_unlock_mode', 'camps_per_mission', 'unit_unlock_mode'))
-        self._scope_locked=True
+        unit_mode_val = getattr(getattr(self.options, 'unit_unlock_mode', None), 'value', 0)
+        upgrade_mode_val = getattr(getattr(self.options, 'upgrade_unlock_mode', None), 'value', 0)
+        entry_mode = getattr(getattr(self.options, 'mission_entry_mode', None), 'value', 0)
+        if type(entry_mode) is not int or entry_mode not in (0, 1, 2):
+            raise ValueError('Unknown mission entry mode')
+        if self.uses_ap_logic_v2:
+            if (unit_mode_val in (2, 3) or upgrade_mode_val == 1 or entry_mode == 2) and not self.pair_specific_camps_enabled:
+                raise ValueError(
+                    "unit_unlock_mode ('grouped_per_general'/'individual_general'), upgrade_unlock_mode ('per_general'), "
+                    "and mission_entry_mode ('pair_specific') require pair_specific_camps: true"
+                )
+        elif self.pair_specific_camps_enabled:
+            raise ValueError('pair_specific_camps requires content_mode: combat_lab_v2')
+        _ = self.medals_required_for_boss
+        _ = self.camp_check_granularity
+
         if self.uses_ap_logic_v2 and policy is None:
             raise ValueError('content_mode: combat_lab_v2 requires reward_mode: permanent (Supply Cache filler is retired)')
-        if self._locked_scope and (policy is None or self.uses_authoring_playtest):
+        prelim_scope = self._v2_scope_from_options() if self.uses_ap_logic_v2 else self.scope_policy()
+        if prelim_scope and (policy is None or self.uses_authoring_playtest):
             raise ValueError('New roster/scopes require permanent rewards and a full-world content package')
         self._locked_reward_policy = policy
         self._reward_configuration_locked = True
@@ -269,50 +350,70 @@ class GeneralsZHWorld(World):
                 if any(name in unsupported and count for name,count in getattr(getattr(self.options,field,None),'value',{}).items()):
                     raise ValueError('Starting inventory contains a permanent-mode item in an existing-mode seed')
         if self.starter_generals is None:
-            self._starter_generals = tuple(range(9)) if (self.uses_ap_logic_v2 and self._locked_scope and self._locked_scope['roster'] == 'all_nine') else options.select_starter_generals(self.options, self.random, scope=self._locked_scope)
+            self._starter_generals = tuple(range(9)) if (self.uses_ap_logic_v2 and prelim_scope and prelim_scope['roster'] == 'all_nine') else options.select_starter_generals(self.options, self.random, scope=prelim_scope)
         # Lock even a rejected random result: retrying cannot silently reroll it.
         self._starter_selection_locked = True
-        self.require_supported_starters()
-        entry_mode = getattr(getattr(self.options, 'mission_entry_mode', None), 'value', 0)
-        if type(entry_mode) is not int or entry_mode not in (0, 1, 2):
-            raise ValueError('Unknown mission entry mode')
         if hasattr(self, '_locked_entry_mode') and self._locked_entry_mode != entry_mode:
             raise ValueError('Mission entry mode changed after generation started')
         self._locked_entry_mode = entry_mode
-        self._locked_reinforcements=self.reinforcement_policy();self._reinforcements_locked=True
-        if self._locked_reinforcements and (policy is None or not self.uses_foundry):
-            raise ValueError('Starting reinforcements require permanent Foundry rewards')
         if self.uses_ap_logic_v2 and policy is not None and self.uses_foundry:
             from .ap_logic_v2 import comfort_mode, scale_bundle_to_pool_v2
+            from .constants import MAP_SLOTS
             from .mission_entries import starting_items as entry_starting_items
             if getattr(getattr(self.options, 'start_inventory_from_pool', None), 'value', {}):
                 raise ValueError('start_inventory_from_pool requires unsupported filler replacements')
             raw_inv = Counter(getattr(getattr(self.options, 'start_inventory', None), 'value', {}))
             if entry_mode and any(name.startswith(('Playable General:', 'Mission Entry:')) and count for name, count in raw_inv.items()):
                 raise ValueError('Entry-aware worlds start with exactly one general and opponent; extra starting entry grants are unsupported')
-            # Scale the active v2 camp bundle BEFORE make_policy()/start_predicate() so starting-pair reachability
-            # is verified against the exact surviving camps (never a trimmed-away Easy #2)!
+            # Select 6-9 non-conflicting camps per map BEFORE make_policy()/start_predicate() and locking scope_policy!
             scale_entry_policy = self._placeholder_entry_policy() if entry_mode else None
             scale_inv = Counter(raw_inv)
             if scale_entry_policy is not None:
                 scale_inv.update(entry_starting_items(scale_entry_policy))
             cm = comfort_mode(self)
-            self._v2_scaled_content = scale_bundle_to_pool_v2(
-                self.require_foundry_content(), policy, self.starter_generals, promotion_mode(self), scale_inv,
-                scope_policy=self.scope_policy(), reinforcement_policy=self.reinforcement_policy(),
+            raw_content = self._validated_raw_foundry_content()
+            camps_opt = getattr(getattr(self.options, 'camps_per_mission', None), 'value', 0)
+            from .reinforcements import selected as selected_reinforcements
+            reinf_pol = selected_reinforcements(self.options, validate_starter_generals(self.starter_generals))
+            scaled = scale_bundle_to_pool_v2(
+                raw_content, policy, self.starter_generals, promotion_mode(self), scale_inv,
+                scope_policy=prelim_scope, reinforcement_policy=reinf_pol,
                 entry_policy=scale_entry_policy, comfort=cm,
+                expanded_policy=self.expanded_reward_policy(),
+                camps_per_mission=camps_opt,
+                camp_check_granularity=self.camp_check_granularity,
+                pair_specific_camps=self.pair_specific_camps_enabled,
+                tech_building_checks_enabled=self.tech_building_checks_enabled,
+                per_general_victories_enabled=self.per_general_victories_enabled,
+                rng=self.random,
             )
+            self._v2_scaled_content = scaled
+            if len({c['mapKey'] for c in scaled['camps']}) == len(MAP_SLOTS):
+                self._v2_resolved_camps_per_mission = sum(1 for c in scaled['camps'] if c['mapKey'] == 'tank')
             if not entry_mode and self.multiworld.players == 1 and 0 <= policy.initial_cash:
                 sm_copies = raw_inv.get('Progressive Starting Money', 0)
                 eff_open_cash = policy.initial_cash + policy.benefit('starting_money', sm_copies)
                 if eff_open_cash < 3500:
                     raise ValueError(f'Singleplayer combat_lab_v2 starting cash ({eff_open_cash}) is below minimum opening floor (3500)')
+
+        self._locked_scope=self.scope_policy()
+        self._locked_scope_sig=tuple(getattr(getattr(self.options, k, None), 'value', 0) for k in ('general_roster', 'upgrade_unlock_mode', 'camps_per_mission', 'unit_unlock_mode'))
+        self._scope_locked=True
+        self.require_supported_starters()
+        self._locked_reinforcements=self.reinforcement_policy();self._reinforcements_locked=True
+        if self._locked_reinforcements and (policy is None or not self.uses_foundry):
+            raise ValueError('Starting reinforcements require permanent Foundry rewards')
         if entry_mode and policy is not None and self.uses_foundry and not self.uses_authoring_playtest:
             from .mission_entries import make_policy, start_predicate
             if getattr(self, '_mission_entry_policy', None) is None:
-                self._mission_entry_policy = make_policy(('legacy', 'shared', 'pair_specific')[entry_mode],
-                    self.starter_generals, self.random, reachable=start_predicate(self, ('legacy', 'shared', 'pair_specific')[entry_mode]),
-                    allow_external_start=self.multiworld.players > 1)
+                self._mission_entry_policy = make_policy(
+                    ('legacy', 'shared', 'pair_specific')[entry_mode],
+                    self.starter_generals,
+                    self.random,
+                    reachable=start_predicate(self, ('legacy', 'shared', 'pair_specific')[entry_mode]),
+                    allow_external_start=self.multiworld.players > 1,
+                    pair_specific_camps=self.pair_specific_camps_enabled,
+                )
         if self.uses_foundry:
             if self.uses_entry_estimates:
                 from .mission_entries import validate_estimate_content
@@ -332,7 +433,17 @@ class GeneralsZHWorld(World):
                 if self.uses_ap_logic_v2:
                     from .ap_logic_v2 import comfort_mode, plan_pool_v2
                     cm = comfort_mode(self)
-                    _, rep = plan_pool_v2(self.require_foundry_content(), policy, self.starter_generals, promotion_mode(self), inventory, scope_policy=self.scope_policy(), reinforcement_policy=self.reinforcement_policy(), entry_policy=entry_policy(self), comfort=cm)
+                    _, rep = plan_pool_v2(
+                        self.require_foundry_content(), policy, self.starter_generals, promotion_mode(self), inventory,
+                        scope_policy=self.scope_policy(), reinforcement_policy=self.reinforcement_policy(),
+                        entry_policy=entry_policy(self), comfort=cm,
+                        expanded_policy=self.expanded_reward_policy(),
+                        camp_check_granularity=self.camp_check_granularity,
+                        pair_specific_camps=self.pair_specific_camps_enabled,
+                        tech_building_checks_enabled=self.tech_building_checks_enabled,
+                        per_general_victories_enabled=self.per_general_victories_enabled,
+                        rng=getattr(self, 'random', None),
+                    )
                     self._planned_pool_report = rep
                 else:
                     plan_pool(self.require_foundry_content(), policy, self.starter_generals, promotion_mode(self), inventory, authoring_playtest=self.uses_authoring_playtest,scope_policy=self.scope_policy(),reinforcement_policy=self.reinforcement_policy(),entry_policy=entry_policy(self))
@@ -381,8 +492,22 @@ class GeneralsZHWorld(World):
         if self.uses_foundry:
             from .reward_pool import selected_policy
             policy = selected_policy(self)
+            pool_report = None
             if policy is not None:
-                self.require_reward_pool() # Refuse unsupported item counts before any payload is returned.
+                _, pool_report = self.require_reward_pool() # Refuse unsupported item counts before any payload is returned.
+            extra_seed_kwargs = {}
+            if self.uses_ap_logic_v2:
+                from .expanded_rewards import policy as build_expanded_policy
+                extra_seed_kwargs = dict(
+                    expanded_rewards_policy=build_expanded_policy(self.expanded_reward_policy()),
+                    filler_policy=self.filler_policy(),
+                    medals_required_for_boss=self.medals_required_for_boss,
+                    camp_check_granularity=self.camp_check_granularity,
+                    pair_specific_camps=self.pair_specific_camps_enabled,
+                    tech_building_checks_enabled=self.tech_building_checks_enabled,
+                    per_general_victories_enabled=self.per_general_victories_enabled,
+                    warnings=(pool_report or {}).get('warnings') or None,
+                )
             payload = build_seed_data(self.require_foundry_content(), str(seed_name), slot_name,
                                    f'{seed_name}:{self.player}', starter_generals=selected,
                                    promotion_policy={'schemaVersion': 2 if promotion_mode(self) == 'shuffled_optional' else 1,
@@ -391,7 +516,9 @@ class GeneralsZHWorld(World):
                                    scope_policy=self.scope_policy(),
                                    reinforcement_policy=self.reinforcement_policy(),
                                    entry_policy=getattr(self, '_mission_entry_policy', None),
-                                   reward_policy=policy.to_dict() if policy is not None else None, skip_camp_context_review=self.uses_ap_logic_v2)
+                                   reward_policy=policy.to_dict() if policy is not None else None,
+                                   skip_camp_context_review=self.uses_ap_logic_v2,
+                                   **extra_seed_kwargs)
             if self.uses_authoring_playtest:
                 from .authoring_playtest import declaration
                 payload['authoringPlaytest'] = declaration(self.require_reward_pool()[1])
