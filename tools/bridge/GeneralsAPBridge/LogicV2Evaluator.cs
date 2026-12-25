@@ -1377,17 +1377,24 @@ internal sealed class LogicV2Evaluator
             bool anyRealHold = false, anySimHold = false, anyRealWin = false, anySimWin = false, anySimWinHard = false;
 
             Dictionary<string, MissionEval> evalByGen = new(StringComparer.Ordinal);
+            Dictionary<string, bool> winHardByGen = new(StringComparer.Ordinal);
             foreach (string gk in enabledGenKeys)
             {
+                int gIdx = Array.IndexOf(_cat.GeneralKeys, gk);
                 bool gUnlocked = IsGeneralUnlocked(policy, effectiveCounts, gk);
                 bool gEntry = CanGeneralEnterMap(policy, effectiveCounts, mk, gk);
+                bool hasCaptureForGen = gIdx >= 0 && ScopedHas("Capture Building", policy.Scope, gIdx, effectiveCounts);
                 if (gEntry) anyEntryAllowed = true;
                 MissionEval ev = ExplainMission(policy, effectiveCounts, mk, gk, activeComfort);
                 evalByGen[gk] = ev;
+                bool tightWin = ev.Legal && (activeComfort == "tight"
+                    ? ev.Win
+                    : (ev.Win || ExplainMission(policy, effectiveCounts, mk, gk, "tight").Win));
+                bool winHard = gEntry && !ev.Win && (ev.Hold || tightWin);
+                winHardByGen[gk] = winHard;
                 if (gEntry && ev.Hold) anySimHold = true;
                 if (gEntry && ev.Win) anySimWin = true;
-                if (gEntry && !ev.Win && (ev.Hold || (activeComfort != "tight" && ExplainMission(policy, effectiveCounts, mk, gk, "tight").Win)))
-                    anySimWinHard = true;
+                if (winHard) anySimWinHard = true;
 
                 if (whatIfActive && CanGeneralEnterMap(policy, realItemCounts, mk, gk))
                 {
@@ -1397,8 +1404,9 @@ internal sealed class LogicV2Evaluator
                 }
 
                 string faction = _cat.GeneralRoutes[gk].Faction;
-                int score = (ev.Legal ? 1 : 0) + (gUnlocked ? 2 : 0) + (gEntry ? 8 : 0)
-                    + (ev.Opening ? 16 : 0) + (ev.Hold ? 32 : 0) + (ev.Win ? 64 : 0);
+                int score = (gEntry ? 256 : 0) + (gUnlocked ? 128 : 0)
+                    + (ev.Win ? 64 : 0) + (ev.Hold ? 32 : 0) + (ev.Opening ? 16 : 0)
+                    + (tightWin ? 4 : 0) + (ev.Legal ? 1 : 0);
                 if (score > bestScore) { bestScore = score; bestGen = gk; }
 
                 routesJson[gk] = new JsonObject
@@ -1409,6 +1417,8 @@ internal sealed class LogicV2Evaluator
                     ["opening"] = ev.Opening,
                     ["hold"] = ev.Hold,
                     ["win"] = ev.Win,
+                    ["winHard"] = winHard,
+                    ["hasCaptureBuilding"] = hasCaptureForGen,
                     ["hasWaterCross"] = ev.KitWin?.HasWaterCross ?? false,
                     ["hasWaterCrossCamp"] = ev.KitWin?.HasWaterCrossCamp ?? false,
                     ["hasMobileProducer"] = ev.KitHold?.HasMobileProducer ?? false,
@@ -1857,27 +1867,54 @@ internal sealed class LogicV2Evaluator
                     List<string> bestMissing = [];
                     int bestTbScore = -1;
                     string bTierLower = bTier.Trim().ToLowerInvariant();
+                    JsonObject tbStateByGen = new();
                     foreach (string gk in enabledGenKeys)
                     {
+                        MissionEval bev = evalByGen[gk];
+                        bool gUnlocked = IsGeneralUnlocked(policy, effectiveCounts, gk);
+                        bool gEntry = CanGeneralEnterMap(policy, effectiveCounts, mk, gk);
+                        int gIdx = Array.IndexOf(_cat.GeneralKeys, gk);
+                        bool hasCapture = gIdx >= 0 && ScopedHas("Capture Building", policy.Scope, gIdx, effectiveCounts);
+                        bool hasWater = (bTierLower == "opening" ? bev.KitHold : bev.KitWin)?.HasWaterCrossCamp ?? false;
+                        bool reachOk = !bIsland || hasWater;
                         bool ok = TechBuildingAccessForGeneral(policy, effectiveCounts, mk, bTier, by, bIsland, gk, out var miss, activeComfort);
-                        bool entryOk = CanGeneralEnterMap(policy, effectiveCounts, mk, gk);
                         bool hardOk = false;
-                        if (!ok && entryOk)
+                        bool tightOk = false;
+                        if (!ok && bev.Legal && gUnlocked && gEntry && hasCapture && reachOk)
                         {
-                            int gIdx = Array.IndexOf(_cat.GeneralKeys, gk);
-                            bool hasCapture = gIdx >= 0 && ScopedHas("Capture Building", policy.Scope, gIdx, effectiveCounts);
-                            MissionEval bev = evalByGen[gk];
-                            bool reachOk = !bIsland || (bev.KitWin?.HasWaterCrossCamp ?? false);
-                            if (hasCapture && reachOk)
-                            {
-                                bool tightOk = activeComfort != "tight"
-                                    && TechBuildingAccessForGeneral(policy, effectiveCounts, mk, bTier, by, bIsland, gk, out _, "tight");
-                                bool oneStageBehind = (bTierLower == "hold" && bev.Opening)
-                                    || (bTierLower == "win" && bev.Hold);
-                                hardOk = tightOk || oneStageBehind;
-                            }
+                            tightOk = activeComfort != "tight"
+                                && TechBuildingAccessForGeneral(policy, effectiveCounts, mk, bTier, by, bIsland, gk, out _, "tight");
+                            bool oneStageBehind = (bTierLower == "hold" && bev.Opening)
+                                || (bTierLower == "win" && bev.Hold);
+                            hardOk = tightOk || oneStageBehind;
                         }
-                        int sc = (ok ? 100 : hardOk ? 70 : entryOk ? 30 : 10) - miss.Count;
+                        string gkState = ok
+                            ? (bTierLower == "opening" ? "green_strong" : "green")
+                            : hardOk ? "yellow" : "red";
+                        string gkReason = !bev.Legal
+                            ? "Mirror matchup (illegal)"
+                            : !gUnlocked
+                                ? $"General locked ({gk})"
+                                : !gEntry
+                                    ? (mk == "boss"
+                                        ? $"Need {policy.MedalsRequiredForBoss} Victory Medals"
+                                        : policy.EntryMode == "pair_specific"
+                                            ? $"Missing Mission Entry: {gk} vs {mk}"
+                                            : $"Missing Mission Entry: {mk}")
+                                    : ok
+                                        ? $"In logic ({bTier}, Capture Building ready via {gk})"
+                                        : hardOk
+                                            ? (tightOk
+                                                ? $"Tight comfort only ({gk})"
+                                                : $"Capture ready; missing {(bTierLower == "win" ? "Win" : "Hold")} gate ({gk})")
+                                            : miss.Count > 0 ? string.Join(", ", miss) : $"Locked ({gk})";
+                        tbStateByGen[gk] = new JsonObject
+                        {
+                            ["state"] = gkState,
+                            ["reason"] = gkReason,
+                        };
+
+                        int sc = (ok ? 100 : hardOk ? 70 : gEntry ? 40 : (bev.Legal && gUnlocked) ? 25 : bev.Legal ? 15 : 5) - miss.Count;
                         if (ok) bInLogic = true;
                         if (hardOk) bHardLogic = true;
                         if (sc > bestTbScore)
@@ -1926,6 +1963,7 @@ internal sealed class LogicV2Evaluator
                         ["status"] = bConf ? "confirmed" : bSaved ? "saved" : "unchecked",
                         ["logicState"] = bLogicState,
                         ["reason"] = bReason,
+                        ["stateByGeneral"] = tbStateByGen,
                         ["missing"] = new JsonArray(bestMissing.Select(m => (JsonNode)m).ToArray()),
                         ["hint"] = bHint is null ? null : new JsonObject
                         {
@@ -1938,6 +1976,7 @@ internal sealed class LogicV2Evaluator
                 }
             }
 
+            JsonArray perGeneralVictoriesArr = new();
             if (smap["perGeneralVictories"] is JsonArray pgvArr && mk != "boss")
             {
                 foreach (var pgvNode in pgvArr)
@@ -1945,12 +1984,22 @@ internal sealed class LogicV2Evaluator
                     if (pgvNode is not JsonObject pgvo) continue;
                     string pgk = pgvo["generalKey"]?.GetValue<string>() ?? "";
                     int pLocId = pgvo["apLocationId"]?.GetValue<int>() ?? 0;
+                    string pRuntime = pgvo["runtimeKey"]?.GetValue<string>() ?? "";
                     if (pLocId <= 0 || pgk.Length == 0) continue;
                     bool pConf = serverAckLocations.Contains(pLocId);
                     bool pSav = pConf || localCompletedLocations.Contains(pLocId);
                     hints.TryGetValue(pLocId, out ApHintInfo? pHint);
+                    bool pLegal = NativeGeneralCanEnter(mk, pgk);
+                    bool pUnlocked = IsGeneralUnlocked(policy, effectiveCounts, pgk);
                     bool pEntry = CanGeneralEnterMap(policy, effectiveCounts, mk, pgk);
-                    bool pWin = pEntry && evalByGen.TryGetValue(pgk, out var pEv) && pEv.Win;
+                    MissionEval? pEv = evalByGen.TryGetValue(pgk, out var cachedPgvEv)
+                        ? cachedPgvEv
+                        : (pLegal ? ExplainMission(policy, effectiveCounts, mk, pgk, activeComfort) : null);
+                    bool pHold = pEntry && pEv is not null && pEv.Hold;
+                    bool pWin = pEntry && pEv is not null && pEv.Win;
+                    bool pTightWin = pEntry && !pWin && activeComfort != "tight"
+                        && ExplainMission(policy, effectiveCounts, mk, pgk, "tight").Win;
+                    bool pWinHard = pEntry && !pWin && (pHold || pTightWin);
                     bool pRealWin = whatIfActive && CanGeneralEnterMap(policy, realItemCounts, mk, pgk)
                         && ExplainMission(policy, realItemCounts, mk, pgk).Win;
 
@@ -1961,9 +2010,56 @@ internal sealed class LogicV2Evaluator
                     if (!pSav)
                     {
                         if (pWin) { totalInLogic++; mapInLogic++; }
-                        else if (pEntry) { totalYellow++; mapYellow++; }
+                        else if (pWinHard) { totalYellow++; mapYellow++; }
                     }
                     if (!pSav && pRealWin) realInLogic++;
+
+                    string pLogicState = pWin ? "green" : pWinHard ? "yellow" : "red";
+                    string pState = pConf ? "cleared_confirmed" : pSav ? "cleared_saved" : pLogicState;
+                    string pReason = pConf
+                        ? "Victory confirmed"
+                        : pSav
+                            ? "Victory saved"
+                            : pWin
+                                ? $"In logic (Win ready via {pgk})"
+                                : pWinHard
+                                    ? (pTightWin && !pHold
+                                        ? $"Tight comfort only ({pgk})"
+                                        : $"Hold ready; missing Win gate ({pgk})")
+                                    : !pLegal
+                                        ? "Mirror matchup (illegal)"
+                                        : !pUnlocked
+                                            ? $"General locked ({pgk})"
+                                            : !pEntry
+                                                ? (policy.EntryMode == "pair_specific"
+                                                    ? $"Missing Mission Entry: {pgk} vs {mk}"
+                                                    : $"Missing Mission Entry: {mk}")
+                                                : $"Entry open; missing Hold & Win gates ({pgk})";
+
+                    perGeneralVictoriesArr.Add(new JsonObject
+                    {
+                        ["generalKey"] = pgk,
+                        ["apLocationId"] = pLocId,
+                        ["runtimeKey"] = pRuntime,
+                        ["cleared"] = pSav,
+                        ["confirmed"] = pConf,
+                        ["status"] = pConf ? "confirmed" : pSav ? "saved" : "unchecked",
+                        ["state"] = pState,
+                        ["logicState"] = pLogicState,
+                        ["entryAllowed"] = pEntry,
+                        ["unlocked"] = pUnlocked,
+                        ["hold"] = pHold,
+                        ["win"] = pWin,
+                        ["winHard"] = pWinHard,
+                        ["reason"] = pReason,
+                        ["hint"] = pHint is null ? null : new JsonObject
+                        {
+                            ["itemName"] = pHint.ItemName,
+                            ["receivingPlayer"] = pHint.ReceivingPlayer,
+                            ["flags"] = pHint.Flags,
+                            ["found"] = pHint.Found,
+                        },
+                    });
                 }
             }
 
@@ -2015,6 +2111,7 @@ internal sealed class LogicV2Evaluator
                 ["routes"] = routesJson,
                 ["camps"] = campsArr,
                 ["techBuildings"] = techBuildingsArr,
+                ["perGeneralVictories"] = perGeneralVictoriesArr,
             };
         }
 

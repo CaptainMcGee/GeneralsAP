@@ -118,6 +118,8 @@ static void normAngle(Real &angle)
 
 Real W3DView::getHeightAroundPos(Real x, Real y, Real terrainSampleSize) const
 {
+	if (!TheTerrainLogic)
+		return 0.0f;
 	Real terrainHeight = TheTerrainLogic->getGroundHeight(x, y);
 
 #if PRESERVE_RETAIL_SCRIPTED_CAMERA
@@ -2604,13 +2606,17 @@ Bool W3DView::screenToTerrain( const ICoord2D *screen, Coord3D *world )
 //-------------------------------------------------------------------------------------------------
 void W3DView::lookAt( const Coord3D *o )
 {
+	if (!o || !TheTerrainLogic)
+		return;
+
 	Coord3D pos = *o;
 
 // no, don't call the super-lookAt, since it will munge our coords
 // as for a 2d view. just call setPosition.
 //View::lookAt(&pos);
 
-	if (o->z > PATHFIND_CELL_SIZE_F+TheTerrainLogic->getGroundHeight(pos.x, pos.y)) {
+	if (TheTerrainLogic && m_3DCamera && TheTerrainRenderObject
+		&& o->z > PATHFIND_CELL_SIZE_F+TheTerrainLogic->getGroundHeight(pos.x, pos.y)) {
 		// Pos.z is not used, so if we want to look at something off the ground,
 		// we have to look at the spot on the ground such that the object intersects
 		// with the look at vector in the center of the screen.  jba.

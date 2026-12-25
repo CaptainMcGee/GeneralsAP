@@ -633,6 +633,195 @@ def _convert_to_png(src: Path, dst: Path) -> None:
         im.convert("RGB").save(dst, format="PNG")
 
 
+def _normalize_manifest_record(record: dict[str, Any], shots_dir: Path = VISUAL_SHOTS_DIR) -> dict[str, Any]:
+    rec = dict(record)
+    rel_file = str(rec.get("file") or "").replace("\\", "/").strip("/")
+    if not rel_file and rec.get("pngPath"):
+        png_p = Path(str(rec["pngPath"]))
+        try:
+            rel_file = png_p.resolve().relative_to(shots_dir.resolve()).as_posix()
+        except Exception:
+            parts = png_p.parts
+            rel_file = "/".join(parts[-2:]) if len(parts) >= 2 else png_p.name
+
+    res = str(rec.get("resolution") or "").strip()
+    tgt = str(rec.get("target") or "").strip()
+    sess = str(rec.get("session") or "").strip()
+    if not sess:
+        if rel_file.endswith("-pair9.png") or str(rec.get("targetId") or "").endswith("-pair9"):
+            sess = "pair-camps"
+        else:
+            sess = "default"
+
+    if not rel_file and res and tgt:
+        suffix = "-pair9" if (sess == "pair-camps" and not tgt.endswith("-pair9")) else ""
+        rel_file = f"{res}/{tgt}{suffix}.png"
+
+    target_id = str(rec.get("targetId") or "").replace("\\", "/").strip("/")
+    if not target_id:
+        if rel_file:
+            target_id = rel_file[:-4] if rel_file.lower().endswith(".png") else rel_file
+        elif res and tgt:
+            suffix = "-pair9" if (sess == "pair-camps" and not tgt.endswith("-pair9")) else ""
+            target_id = f"{res}/{tgt}{suffix}"
+        else:
+            target_id = tgt or "unknown"
+
+    rec["targetId"] = target_id
+    if rel_file:
+        rec["file"] = rel_file
+    rec["session"] = sess
+    return rec
+
+
+def _manifest_record_sort_key(record: dict[str, Any]) -> tuple[int, str, int, int, str]:
+    res = str(record.get("resolution") or "")
+    res_rank = {"800x600": 0, "1280x720": 1, "qol": 2}.get(res, 3)
+    sess = str(record.get("session") or "default")
+    sess_rank = 0 if sess == "default" else (1 if sess == "pair-camps" else 2)
+    tgt = str(record.get("target") or "")
+    if tgt in SHELL_TARGETS:
+        tgt_rank = SHELL_TARGETS.index(tgt)
+    elif tgt == "ingame_hud_controlbar":
+        tgt_rank = len(SHELL_TARGETS) + 1
+    elif tgt == "ingame_f9_overlay":
+        tgt_rank = len(SHELL_TARGETS) + 2
+    else:
+        tgt_rank = len(SHELL_TARGETS) + 10
+    return (res_rank, res, sess_rank, tgt_rank, str(record.get("targetId") or ""))
+
+
+def merge_screenshot_manifest(
+    manifest_path: Path,
+    new_records: list[dict[str, Any]],
+    *,
+    shots_dir: Path | None = None,
+    leftover_processes: list[dict[str, Any]] | None = None,
+    captured_at: str | None = None,
+) -> dict[str, Any]:
+    eff_shots_dir = shots_dir if shots_dir is not None else manifest_path.parent
+    merged_by_key: dict[str, dict[str, Any]] = {}
+
+    if manifest_path.is_file():
+        try:
+            existing_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            existing_list = existing_doc.get("screenshots") if isinstance(existing_doc, dict) else None
+            if isinstance(existing_list, list):
+                for item in existing_list:
+                    if not isinstance(item, dict):
+                        continue
+                    norm = _normalize_manifest_record(item, shots_dir=eff_shots_dir)
+                    key = str(norm.get("file") or norm["targetId"])
+                    merged_by_key[key] = norm
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    for item in new_records:
+        norm = _normalize_manifest_record(item, shots_dir=eff_shots_dir)
+        key = str(norm.get("file") or norm["targetId"])
+        merged_by_key[key] = norm
+
+    ordered = sorted(merged_by_key.values(), key=_manifest_record_sort_key)
+    manifest = {
+        "capturedAt": captured_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "total": len(ordered),
+        "passed": sum(1 for r in ordered if r.get("passed")),
+        "leftoverProcesses": list(leftover_processes or []),
+        "screenshots": ordered,
+    }
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+def reconcile_manifest_from_disk(
+    shots_dir: Path = VISUAL_SHOTS_DIR,
+    runs_dir: Path = VISUAL_RUNS_DIR,
+    manifest_path: Path | None = None,
+) -> dict[str, Any]:
+    """Headlessly reconcile screenshot manifest.json from deterministic PNGs & receipts on disk (NEVER launches game)."""
+    eff_manifest_path = manifest_path if manifest_path is not None else (shots_dir / "manifest.json")
+    existing_by_file: dict[str, dict[str, Any]] = {}
+    existing_captured_at: str | None = None
+    if eff_manifest_path.is_file():
+        try:
+            doc = json.loads(eff_manifest_path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                if isinstance(doc.get("capturedAt"), str):
+                    existing_captured_at = doc["capturedAt"]
+                for item in doc.get("screenshots") or []:
+                    if isinstance(item, dict):
+                        norm = _normalize_manifest_record(item, shots_dir=shots_dir)
+                        if norm.get("file"):
+                            existing_by_file[str(norm["file"])] = norm
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    discovered: list[dict[str, Any]] = []
+    for w, h in SHELL_RESOLUTIONS:
+        res_str = f"{w}x{h}"
+        res_dir = shots_dir / res_str
+        if not res_dir.is_dir():
+            continue
+        for png_path in sorted(res_dir.glob("*.png")):
+            rel_file = f"{res_str}/{png_path.name}"
+            stem = png_path.stem
+            stats = _image_stats(png_path)
+            ok = bool(stats["nonBlank"] and stats["width"] == w and stats["height"] == h)
+            prior = existing_by_file.get(rel_file, {})
+
+            if stem.endswith("-pair9"):
+                target = stem[:-6]
+                session = "pair-camps"
+            else:
+                target = stem
+                session = "default"
+
+            rec: dict[str, Any] = {
+                "targetId": f"{res_str}/{stem}",
+                "file": rel_file,
+                "resolution": res_str,
+                "target": target,
+                "session": session,
+                "passed": ok,
+            }
+            if "elapsedSeconds" in prior:
+                rec["elapsedSeconds"] = prior["elapsedSeconds"]
+
+            raw_shot = prior.get("rawScreenshot")
+            if not raw_shot:
+                run_dir = runs_dir / f"shell_{res_str}_{stem}"
+                cands = _find_engine_screenshots(run_dir / "UserData")
+                if cands:
+                    raw_shot = str(cands[-1])
+            if raw_shot:
+                rec["rawScreenshot"] = raw_shot
+
+            rec["pngPath"] = str(png_path)
+            rec.update(stats)
+            discovered.append(rec)
+
+    return merge_screenshot_manifest(
+        eff_manifest_path,
+        discovered,
+        shots_dir=shots_dir,
+        leftover_processes=[],
+        captured_at=existing_captured_at,
+    )
+
+
+def cmd_reconcile_manifest(args: argparse.Namespace) -> int:
+    shots_dir = Path(args.shots_dir).resolve() if getattr(args, "shots_dir", "") else VISUAL_SHOTS_DIR
+    runs_dir = Path(args.runs_dir).resolve() if getattr(args, "runs_dir", "") else VISUAL_RUNS_DIR
+    manifest = reconcile_manifest_from_disk(shots_dir=shots_dir, runs_dir=runs_dir)
+    print(
+        f"[VISUAL-AUDIT] MANIFEST RECONCILED (HEADLESS) | {manifest['passed']}/{manifest['total']} passed | "
+        f"manifest={shots_dir / 'manifest.json'}",
+        flush=True,
+    )
+    return 0 if manifest["passed"] == manifest["total"] else 1
+
+
 def cmd_capture_shell(args: argparse.Namespace) -> int:
     exe = VISUAL_RUNTIME_DIR / "generalszh.exe"
     if not exe.is_file():
@@ -717,8 +906,11 @@ def cmd_capture_shell(args: argparse.Namespace) -> int:
                 print(f"  -> FAIL (no screenshot in {elapsed}s)", flush=True)
                 results.append(
                     {
+                        "targetId": f"{w}x{h}/{target}{name_suffix}",
+                        "file": f"{w}x{h}/{target}{name_suffix}.png",
                         "resolution": f"{w}x{h}",
                         "target": target,
+                        "session": session_mode,
                         "passed": False,
                         "elapsedSeconds": elapsed,
                         "error": "No sshot*.bmp/tga written before timeout/exit",
@@ -737,8 +929,11 @@ def cmd_capture_shell(args: argparse.Namespace) -> int:
             )
             results.append(
                 {
+                    "targetId": f"{w}x{h}/{target}{name_suffix}",
+                    "file": f"{w}x{h}/{target}{name_suffix}.png",
                     "resolution": f"{w}x{h}",
                     "target": target,
+                    "session": session_mode,
                     "passed": ok,
                     "elapsedSeconds": elapsed,
                     "rawScreenshot": str(shot_file),
@@ -748,22 +943,22 @@ def cmd_capture_shell(args: argparse.Namespace) -> int:
             )
 
     leftover = _count_running_generals()
-    manifest = {
-        "capturedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "total": len(results),
-        "passed": sum(1 for r in results if r.get("passed")),
-        "leftoverProcesses": leftover,
-        "screenshots": results,
-    }
     VISUAL_SHOTS_DIR.mkdir(parents=True, exist_ok=True)
     manifest_path = VISUAL_SHOTS_DIR / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest = merge_screenshot_manifest(
+        manifest_path,
+        results,
+        shots_dir=VISUAL_SHOTS_DIR,
+        leftover_processes=leftover,
+    )
+    batch_passed = sum(1 for r in results if r.get("passed"))
     print(
-        f"[VISUAL-AUDIT] SHELL DONE | {manifest['passed']}/{manifest['total']} passed | "
+        f"[VISUAL-AUDIT] SHELL DONE | batch={batch_passed}/{len(results)} | "
+        f"manifest={manifest['passed']}/{manifest['total']} passed | "
         f"leftoverProcs={len(leftover)} | manifest={manifest_path}",
         flush=True,
     )
-    return 0 if (manifest["passed"] == manifest["total"] and not leftover) else 1
+    return 0 if (batch_passed == len(results) and not leftover) else 1
 
 
 # --- Win32 helpers for capture-ingame (zero external deps beyond ctypes + PIL) ---
@@ -980,6 +1175,32 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
                 "diagChallenge": str(diag_challenge_png),
             }
             (run_dir / "ingame-receipt.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+            merge_screenshot_manifest(
+                VISUAL_SHOTS_DIR / "manifest.json",
+                [
+                    {
+                        "targetId": "1280x720/ingame_hud_controlbar",
+                        "file": "1280x720/ingame_hud_controlbar.png",
+                        "resolution": "1280x720",
+                        "target": "ingame_hud_controlbar",
+                        "session": "default",
+                        "passed": bool(hud_stats["nonBlank"] and hud_stats["width"] == w and hud_stats["height"] == h),
+                        "pngPath": str(hud_png),
+                        **hud_stats,
+                    },
+                    {
+                        "targetId": "1280x720/ingame_f9_overlay",
+                        "file": "1280x720/ingame_f9_overlay.png",
+                        "resolution": "1280x720",
+                        "target": "ingame_f9_overlay",
+                        "session": "default",
+                        "passed": bool(f9_stats["nonBlank"] and f9_stats["width"] == w and f9_stats["height"] == h),
+                        "pngPath": str(f9_png),
+                        **f9_stats,
+                    },
+                ],
+                shots_dir=VISUAL_SHOTS_DIR,
+            )
             return 0 if (hud_stats["nonBlank"] and f9_stats["nonBlank"]) else 1
     finally:
         _kill_proc_tree(proc)
@@ -1306,6 +1527,14 @@ def build_parser() -> argparse.ArgumentParser:
     cq.add_argument("--launch-y", type=int, default=676)
     cq.add_argument("--load-wait", type=float, default=18.0)
     cq.set_defaults(func=cmd_capture_qol)
+
+    rm = sub.add_parser(
+        "reconcile-manifest",
+        help="Headlessly reconcile screenshots/manifest.json from existing PNGs and receipts on disk (0 windows)",
+    )
+    rm.add_argument("--shots-dir", default="")
+    rm.add_argument("--runs-dir", default="")
+    rm.set_defaults(func=cmd_reconcile_manifest)
     return p
 
 

@@ -409,6 +409,19 @@ struct TechBuildingData
 	std::string status; // unchecked | saved | confirmed
 	std::string logicState;
 	std::string reason;
+	std::map<std::string, CampGenState> stateByGeneral;
+	HintData hint;
+};
+
+struct PerGeneralVictoryData
+{
+	std::string generalKey;
+	Int apLocationId = 0;
+	std::string runtimeKey;
+	Bool cleared = FALSE;
+	std::string status; // unchecked | saved | confirmed
+	std::string logicState;
+	std::string reason;
 	HintData hint;
 };
 
@@ -420,6 +433,9 @@ struct RouteData
 	Bool opening = FALSE;
 	Bool hold = FALSE;
 	Bool win = FALSE;
+	Bool winHard = FALSE;
+	Bool hasCaptureBuilding = FALSE;
+	Bool hasCaptureBuildingKnown = FALSE;
 	Bool hasWaterCross = FALSE;
 	Bool hasWaterCrossCamp = FALSE;
 	Int cashOpen = 3500;
@@ -460,6 +476,7 @@ struct MapData
 	std::map<std::string, RouteData> routes;
 	std::vector<CampData> camps;
 	std::vector<TechBuildingData> techBuildings;
+	std::vector<PerGeneralVictoryData> perGeneralVictories;
 };
 
 struct TrackableItemData
@@ -1805,9 +1822,23 @@ static Bool loadFallbackFromSlotData()
 			{
 				const ArchipelagoSlotPerGeneralVictory& pv = sm->perGeneralVictories[vi];
 				if (pv.runtimeKey.isEmpty() || pv.apLocationId <= 0) continue;
+				PerGeneralVictoryData pvd;
+				pvd.generalKey = pv.generalKey.str();
+				pvd.apLocationId = pv.apLocationId;
+				pvd.runtimeKey = pv.runtimeKey.str();
+				const Bool pvDone = TheArchipelagoState->isCheckComplete(pv.runtimeKey);
+				pvd.cleared = pvDone;
+				pvd.status = pvDone ? "saved" : "unchecked";
+				const Int pvGenIdx = generalIndexFromKey(pvd.generalKey);
+				const Bool pvCanEnter = (pvGenIdx >= 0)
+					? TheArchipelagoState->canEnterChallengeMapAsGeneral(sm->mapLeafName, pvGenIdx)
+					: md.entryAllowed;
+				pvd.logicState = pvCanEnter ? "unknown" : "red";
+				pvd.reason = pvCanEnter ? "Start Bridge for live ap_logic_v2 rating" : "Entry locked";
+				md.perGeneralVictories.push_back(pvd);
 				md.countTotal++;
 				snap.totalChecks++;
-				if (TheArchipelagoState->isCheckComplete(pv.runtimeKey))
+				if (pvDone)
 				{
 					md.countCleared++;
 					snap.totalCleared++;
@@ -2143,6 +2174,9 @@ static void loadLogicMapState(Bool force = FALSE)
 					rd.opening = jBool(&ro, "opening", FALSE);
 					rd.hold = jBool(&ro, "hold", FALSE);
 					rd.win = jBool(&ro, "win", FALSE);
+					rd.winHard = jBool(&ro, "winHard", FALSE);
+					rd.hasCaptureBuildingKnown = (ro.get("hasCaptureBuilding") != nullptr);
+					rd.hasCaptureBuilding = jBool(&ro, "hasCaptureBuilding", FALSE);
 					rd.hasWaterCross = jBool(&ro, "hasWaterCross", FALSE);
 					rd.hasWaterCrossCamp = jBool(&ro, "hasWaterCrossCamp", rd.hasWaterCross);
 					if (const JsonValue* cf = ro.get("cashFloors"))
@@ -2379,6 +2413,23 @@ static void loadLogicMapState(Bool force = FALSE)
 					tb.status = jStr(&bo, "status", "unchecked");
 					tb.logicState = jStr(&bo, "logicState", "unknown");
 					tb.reason = jStr(&bo, "reason");
+					if (const JsonValue* sbg = bo.get("stateByGeneral"); sbg && sbg->type == JsonValue::JSON_OBJECT)
+					{
+						for (auto sit = sbg->objectValue.begin(); sit != sbg->objectValue.end(); ++sit)
+						{
+							CampGenState tgs;
+							if (sit->second.type == JsonValue::JSON_OBJECT)
+							{
+								tgs.state = jStr(&sit->second, "state", "red");
+								tgs.reason = jStr(&sit->second, "reason");
+							}
+							else if (sit->second.type == JsonValue::JSON_STRING)
+							{
+								tgs.state = sit->second.stringValue;
+							}
+							tb.stateByGeneral[sit->first] = tgs;
+						}
+					}
 					tb.hint = parseHint(bo.get("hint"));
 					md.techBuildings.push_back(tb);
 				}
@@ -2406,6 +2457,52 @@ static void loadLogicMapState(Bool force = FALSE)
 						tb.status = (!tb.runtimeKey.empty() && TheArchipelagoState->isCheckComplete(sb.runtimeKey)) ? "saved" : "unchecked";
 						tb.logicState = md.entryAllowed ? "unknown" : "red";
 						md.techBuildings.push_back(tb);
+					}
+				}
+			}
+
+			if (mk != "boss")
+			{
+				if (const JsonValue* pgvs = mo.get("perGeneralVictories"); pgvs && pgvs->type == JsonValue::JSON_ARRAY)
+				{
+					for (size_t vi = 0; vi < pgvs->arrayValue.size(); ++vi)
+					{
+						const JsonValue& pvo = pgvs->arrayValue[vi];
+						PerGeneralVictoryData pvd;
+						pvd.generalKey = jStr(&pvo, "generalKey");
+						pvd.apLocationId = jInt(&pvo, "apLocationId", 0);
+						pvd.runtimeKey = jStr(&pvo, "runtimeKey");
+						if (pvd.generalKey.empty() || pvd.apLocationId <= 0) continue;
+						pvd.cleared = jBool(&pvo, "cleared", FALSE);
+						const Bool pConf = jBool(&pvo, "confirmed", FALSE);
+						pvd.status = jStr(&pvo, "status", pConf ? "confirmed" : (pvd.cleared ? "saved" : "unchecked"));
+						if (pvd.status == "confirmed" || pvd.status == "saved") pvd.cleared = TRUE;
+						pvd.logicState = jStr(&pvo, "logicState", "unknown");
+						pvd.reason = jStr(&pvo, "reason");
+						pvd.hint = parseHint(pvo.get("hint"));
+						md.perGeneralVictories.push_back(pvd);
+					}
+				}
+				else
+				{
+					const ArchipelagoSlotData* sdPgvRef = TheArchipelagoState->getMissionSelectionSlotData();
+					if (!sdPgvRef || !sdPgvRef->isLoaded()) sdPgvRef = TheArchipelagoState->getSlotData();
+					if (const ArchipelagoSlotMap* smRef = (sdPgvRef && sdPgvRef->isLoaded()) ? sdPgvRef->findMapByKey(AsciiString(mk.c_str())) : nullptr)
+					{
+						for (size_t vi = 0; vi < smRef->perGeneralVictories.size(); ++vi)
+						{
+							const ArchipelagoSlotPerGeneralVictory& pv = smRef->perGeneralVictories[vi];
+							if (pv.runtimeKey.isEmpty() || pv.apLocationId <= 0) continue;
+							PerGeneralVictoryData pvd;
+							pvd.generalKey = pv.generalKey.str();
+							pvd.apLocationId = pv.apLocationId;
+							pvd.runtimeKey = pv.runtimeKey.str();
+							const Bool pvDone = TheArchipelagoState->isCheckComplete(pv.runtimeKey);
+							pvd.cleared = pvDone;
+							pvd.status = pvDone ? "saved" : "unchecked";
+							pvd.logicState = "unknown";
+							md.perGeneralVictories.push_back(pvd);
+						}
 					}
 				}
 			}
@@ -2515,19 +2612,173 @@ static Bool isTechBuildingLocallyDone(const TechBuildingData& tb, Bool* outConfi
 	return FALSE;
 }
 
-static std::string effectiveTechBuildingState(const TechBuildingData& tb, const MapData& md, const RouteData* rt)
+static Bool hasCaptureBuildingOwnedForRoute(const RouteData* rt, const std::string& genKey)
+{
+	if (rt && rt->hasCaptureBuildingKnown)
+		return rt->hasCaptureBuilding;
+
+	const Int genIdx = generalIndexFromKey(genKey);
+	if (!g_view.snap.items.empty())
+	{
+		if (g_view.snap.upgradeScope == "per_general")
+		{
+			static const char* const kGenUpgradeTags[9] = {
+				"Air Force", "Laser", "Superweapon",
+				"Tank", "Infantry", "Nuke",
+				"Toxin", "Demolition", "Stealth"
+			};
+			if (genIdx >= 0 && genIdx < 9)
+			{
+				const std::string tag = kGenUpgradeTags[genIdx];
+				for (size_t i = 0; i < g_view.snap.items.size(); ++i)
+				{
+					const TrackableItemData& it = g_view.snap.items[i];
+					if (it.name.find("Capture Building (") == 0 && it.name.find(tag) != std::string::npos)
+						return it.simCount > 0 ? TRUE : FALSE;
+				}
+			}
+		}
+		else
+		{
+			for (size_t i = 0; i < g_view.snap.items.size(); ++i)
+			{
+				const TrackableItemData& it = g_view.snap.items[i];
+				if (it.name == "Capture Building" || it.name == "Free Capture Building")
+					return it.simCount > 0 ? TRUE : FALSE;
+			}
+		}
+	}
+
+	if (TheArchipelagoState && genIdx >= 0)
+		return TheArchipelagoState->hasCaptureBuildingForGeneral(genIdx);
+	return FALSE;
+}
+
+static std::string effectiveTechBuildingState(const TechBuildingData& tb, const MapData& md, const RouteData* rt, std::string* outReason = nullptr)
 {
 	Bool conf = FALSE;
 	if (isTechBuildingLocallyDone(tb, &conf))
+	{
+		if (outReason) *outReason = conf ? "Capture confirmed on AP server" : "Captured (saved locally)";
 		return conf ? "cleared_confirmed" : "cleared_saved";
-	if (!tb.logicState.empty() && tb.logicState != "unknown")
+	}
+	if (!g_view.selectedGeneral.empty())
+	{
+		auto it = tb.stateByGeneral.find(g_view.selectedGeneral);
+		if (it != tb.stateByGeneral.end() && !it->second.state.empty())
+		{
+			if (outReason) *outReason = it->second.reason.empty() ? tb.reason : it->second.reason;
+			return it->second.state;
+		}
+	}
+	else if (!tb.logicState.empty() && tb.logicState != "unknown")
+	{
+		if (outReason) *outReason = tb.reason;
 		return tb.logicState;
-	Bool entry = rt ? rt->entryAllowed : md.entryAllowed;
-	if (!entry) return "red";
+	}
+
+	if (rt == nullptr)
+	{
+		if (!g_view.selectedGeneral.empty())
+		{
+			if (!md.routes.empty())
+			{
+				if (outReason) *outReason = "General locked";
+				return "red";
+			}
+			if (TheArchipelagoState && !md.mapLeaf.empty())
+			{
+				const Int gi = generalIndexFromKey(g_view.selectedGeneral);
+				if (gi >= 0 && !TheArchipelagoState->canEnterChallengeMapAsGeneral(AsciiString(md.mapLeaf.c_str()), gi))
+				{
+					if (outReason) *outReason = (g_view.selectedGeneral == md.mapKey) ? "Mirror matchup (illegal)" : "Mission entry locked";
+					return "red";
+				}
+			}
+		}
+		if (outReason) *outReason = md.entryAllowed ? tb.reason : "Mission entry locked";
+		return md.entryAllowed ? "unknown" : "red";
+	}
+
+	if (!rt->legal || !rt->unlocked || !rt->entryAllowed)
+	{
+		if (outReason)
+		{
+			*outReason = !rt->legal ? "Mirror matchup (illegal)"
+				: !rt->unlocked ? "General locked" : "Mission entry locked";
+		}
+		return "red";
+	}
+
+	std::string routeGenKey = !g_view.selectedGeneral.empty() ? g_view.selectedGeneral : md.bestGeneral;
+	for (auto rit = md.routes.begin(); rit != md.routes.end(); ++rit)
+	{
+		if (&rit->second == rt)
+		{
+			routeGenKey = rit->first;
+			break;
+		}
+	}
+
+	if (!hasCaptureBuildingOwnedForRoute(rt, routeGenKey))
+	{
+		if (outReason) *outReason = "Capture Building";
+		return "red";
+	}
+
+	const Bool isIsland = tb.islandRestricted || (md.mapKey == "superweapon" && tb.y > 1340.0f);
+	if (isIsland && !rt->hasWaterCrossCamp)
+	{
+		if (outReason) *outReason = "Off-island: requires air or Sneak Attack crossing";
+		return "red";
+	}
+
 	const AsciiString tierAscii(tb.safetyTier.c_str());
-	if (tierAscii.compareNoCase("win") == 0) return (rt && rt->win) ? "green" : (rt && rt->hold) ? "yellow" : "red";
-	if (tierAscii.compareNoCase("hold") == 0) return (rt && rt->hold) ? "green" : (rt && rt->opening) ? "yellow" : "red";
-	return (rt && rt->opening) ? "green_strong" : (rt ? "red" : "unknown");
+	if (tierAscii.compareNoCase("win") == 0)
+		return rt->win ? "green" : (rt->hold || rt->winHard) ? "yellow" : "red";
+	if (tierAscii.compareNoCase("hold") == 0)
+		return rt->hold ? "green" : rt->opening ? "yellow" : "red";
+	return rt->opening ? "green_strong" : "red";
+}
+
+static Bool isPerGeneralVictoryLocallyDone(const PerGeneralVictoryData& pv, Bool* outConfirmed = nullptr)
+{
+	Bool conf = (pv.status == "confirmed");
+	if (outConfirmed) *outConfirmed = conf;
+	if (conf || pv.status == "saved" || pv.cleared) return TRUE;
+	if (TheArchipelagoState && !pv.runtimeKey.empty()
+		&& TheArchipelagoState->isCheckComplete(AsciiString(pv.runtimeKey.c_str())))
+		return TRUE;
+	return FALSE;
+}
+
+static std::string effectivePerGeneralVictoryState(const PerGeneralVictoryData& pv, const MapData& md)
+{
+	Bool conf = FALSE;
+	if (isPerGeneralVictoryLocallyDone(pv, &conf))
+		return conf ? "cleared_confirmed" : "cleared_saved";
+	if (!pv.logicState.empty() && pv.logicState != "unknown")
+		return pv.logicState;
+	auto rit = md.routes.find(pv.generalKey);
+	if (rit != md.routes.end())
+	{
+		const RouteData& r = rit->second;
+		if (!r.legal || !r.unlocked || !r.entryAllowed) return "red";
+		if (r.win) return "green";
+		if (r.hold || r.winHard) return "yellow";
+		return "red";
+	}
+	if (md.routes.empty())
+	{
+		if (TheArchipelagoState && !md.mapLeaf.empty())
+		{
+			const Int gi = generalIndexFromKey(pv.generalKey);
+			if (gi >= 0 && !TheArchipelagoState->canEnterChallengeMapAsGeneral(AsciiString(md.mapLeaf.c_str()), gi))
+				return "red";
+		}
+		return md.entryAllowed ? "unknown" : "red";
+	}
+	return "red";
 }
 
 static void computeLiveCampCounts(const CampData& c, Int& outTotal, Int& outSaved, Int& outConfirmed, Int& outRem, Int& outHinted, const std::string& mapKey = "")
@@ -2638,22 +2889,66 @@ static Bool isClearedState(const std::string& st)
 	return st == "cleared_confirmed" || st == "cleared_saved";
 }
 
+static Int scoreRouteForAutoSelection(const RouteData& r)
+{
+	return (r.entryAllowed ? 256 : 0)
+		+ (r.unlocked ? 128 : 0)
+		+ (r.win ? 64 : 0)
+		+ (r.hold ? 32 : 0)
+		+ (r.opening ? 16 : 0)
+		+ (r.winHard ? 4 : 0)
+		+ (r.legal ? 1 : 0);
+}
+
 static const RouteData* activeRouteForMap(const MapData& md, std::string* outGenKey = nullptr)
 {
-	std::string gk = !g_view.selectedGeneral.empty() ? g_view.selectedGeneral : md.bestGeneral;
-	if (!gk.empty())
+	if (!g_view.selectedGeneral.empty())
 	{
-		auto it = md.routes.find(gk);
-		if (it != md.routes.end())
+		auto it = md.routes.find(g_view.selectedGeneral);
+		if (outGenKey) *outGenKey = g_view.selectedGeneral;
+		return (it != md.routes.end()) ? &it->second : nullptr;
+	}
+	if (!md.bestGeneral.empty())
+	{
+		auto it = md.routes.find(md.bestGeneral);
+		if (it != md.routes.end() && (!md.entryAllowed || it->second.entryAllowed))
 		{
-			if (outGenKey) *outGenKey = gk;
+			if (outGenKey) *outGenKey = md.bestGeneral;
 			return &it->second;
 		}
 	}
-	if (!md.routes.empty())
+	const RouteData* bestRt = nullptr;
+	std::string bestKey;
+	Int bestScore = -1;
+	for (auto it = md.routes.begin(); it != md.routes.end(); ++it)
 	{
-		if (outGenKey) *outGenKey = md.routes.begin()->first;
-		return &md.routes.begin()->second;
+		if (md.entryAllowed && !it->second.entryAllowed)
+			continue;
+		const Int sc = scoreRouteForAutoSelection(it->second);
+		if (sc > bestScore)
+		{
+			bestScore = sc;
+			bestRt = &it->second;
+			bestKey = it->first;
+		}
+	}
+	if (!bestRt)
+	{
+		for (auto it = md.routes.begin(); it != md.routes.end(); ++it)
+		{
+			const Int sc = scoreRouteForAutoSelection(it->second);
+			if (sc > bestScore)
+			{
+				bestScore = sc;
+				bestRt = &it->second;
+				bestKey = it->first;
+			}
+		}
+	}
+	if (bestRt)
+	{
+		if (outGenKey) *outGenKey = bestKey;
+		return bestRt;
 	}
 	if (outGenKey) outGenKey->clear();
 	return nullptr;
@@ -2700,7 +2995,7 @@ static RGBA victoryRgba(const MapData& md, const RouteData* rt)
 		return th.stateClearedSaved;
 	Bool entry = rt ? rt->entryAllowed : md.entryAllowed;
 	if (entry && rt && rt->win) return th.stateGreen;
-	if (entry && rt && rt->hold) return th.stateYellow;
+	if (entry && rt && (rt->hold || rt->winHard)) return th.stateYellow;
 	return th.stateRed;
 }
 
@@ -3454,8 +3749,27 @@ static void computeMapLiveStats(const MapData& md, const RouteData* rt,
 		Bool vd = isVictoryLocallyDone(md, &vConf);
 		if (vd) outCleared++;
 		else if (rt && rt->entryAllowed && rt->win) outInLogic++;
-		else if (rt && rt->entryAllowed && rt->hold) outYellow++;
+		else if (rt && rt->entryAllowed && (rt->hold || rt->winHard)) outYellow++;
 		if (!vd && md.victoryHint.present) outHinted++;
+
+		for (size_t vi = 0; vi < md.perGeneralVictories.size(); ++vi)
+		{
+			const PerGeneralVictoryData& pv = md.perGeneralVictories[vi];
+			if (!g_view.selectedGeneral.empty() && pv.generalKey != g_view.selectedGeneral)
+				continue;
+			outTotal++;
+			if (isPerGeneralVictoryLocallyDone(pv))
+			{
+				outCleared++;
+			}
+			else
+			{
+				if (pv.hint.present) outHinted++;
+				const std::string pst = effectivePerGeneralVictoryState(pv, md);
+				if (isInLogicState(pst)) outInLogic++;
+				else if (pst == "yellow") outYellow++;
+			}
+		}
 	}
 	for (size_t ci = 0; ci < md.camps.size(); ++ci)
 	{
@@ -4458,16 +4772,20 @@ static void drawUniversalInspectorDossier(
 	const MapData* pMd = (mit != snap.maps.end()) ? &mit->second : nullptr;
 	std::string rGen;
 	const RouteData* rt = pMd ? activeRouteForMap(*pMd, &rGen) : nullptr;
-
-	// ---- CASE 1: CAMP VISUAL DOSSIER (Huge cameos, tactile check squares, zero text walls!) ----
+	const CampData* inspectCampPtr = nullptr;
 	if (target.kind == INSPECT_CAMP && pMd)
 	{
-		const CampData* cp = nullptr;
 		std::string ckWant = !target.strArg2.empty() ? target.strArg2 : target.strArg;
 		for (size_t i = 0; i < pMd->camps.size(); ++i)
 		{
-			if (pMd->camps[i].clusterKey == ckWant) { cp = &pMd->camps[i]; break; }
+			if (pMd->camps[i].clusterKey == ckWant) { inspectCampPtr = &pMd->camps[i]; break; }
 		}
+	}
+
+	// ---- CASE 1: CAMP VISUAL DOSSIER (Huge cameos, tactile check squares, zero text walls!) ----
+	if (target.kind == INSPECT_CAMP && pMd && inspectCampPtr)
+	{
+		const CampData* cp = inspectCampPtr;
 		if (cp)
 		{
 			const CampData& c = *cp;
@@ -4960,6 +5278,47 @@ static void drawUniversalInspectorDossier(
 			sy += hbH + sc(12);
 		}
 
+		if (pMd->mapKey != "boss" && !pMd->perGeneralVictories.empty())
+		{
+			drawSectionTitle("PER-GENERAL VICTORY CHECKS", th.textSecondary.toColor());
+			Int rh = sc(38, 28);
+			for (size_t vi = 0; vi < pMd->perGeneralVictories.size(); ++vi)
+			{
+				const PerGeneralVictoryData& pv = pMd->perGeneralVictories[vi];
+				if (!g_view.selectedGeneral.empty() && pv.generalKey != g_view.selectedGeneral)
+					continue;
+				Bool pvConf = FALSE;
+				const Bool pvDone = isPerGeneralVictoryLocallyDone(pv, &pvConf);
+				const std::string pvSt = effectivePerGeneralVictoryState(pv, *pMd);
+				const RGBA pvCol = stateRgba(pvSt);
+				if (outNextHintLocId == 0 && !pvDone && !pv.hint.present && pv.apLocationId > 0)
+				{
+					outNextHintLocId = pv.apLocationId;
+					outHintBtnLabel = "HINT GEN WIN";
+				}
+				Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
+				drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
+					hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
+				drawHQMarker(sx + sc(20), sy + rh / 2, sc(9, 6), pvCol.toColor());
+				const std::string pvLbl = "Victory (" + generalShortLabel(pv.generalKey) + ")";
+				drawText(g_view.fontSmallBold, sx + sc(40), centerTextY(g_view.fontSmallBold, sy, rh),
+					pvLbl, hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(136));
+				const std::string pvTag = pvConf ? "SYNCED" : pvDone ? "DONE"
+					: isInLogicState(pvSt) ? "IN LOGIC" : (pvSt == "yellow" ? "HARD" : "LOCKED");
+				drawText(g_view.fontMicroBold, sx + sw - sc(88), centerTextY(g_view.fontMicroBold, sy, rh),
+					pvTag, pvCol.toColor(), sc(80), TRUE);
+				if (hov)
+				{
+					if (pv.hint.present)
+						setHoverDetail(pvLbl, "HINT: " + prettyItemLabel(pv.hint.itemName, "", FALSE) + " -> " + pv.hint.receivingPlayer, hintRgba(pv.hint.flags).toColor());
+					else
+						setHoverDetail(pvLbl, pv.reason.empty() ? ("Defeat " + pMd->label + " as " + generalShortLabel(pv.generalKey) + ".") : pv.reason, pvCol.toColor());
+				}
+				sy += rh + sc(6);
+			}
+			sy += sc(6);
+		}
+
 		if (rt)
 		{
 			drawSectionTitle("VICTORY READINESS  (HOVER FOR IDEAS)", th.panelBorderStrong.toColor());
@@ -5178,7 +5537,8 @@ static void drawUniversalInspectorDossier(
 			const TechBuildingData& tb = *pTb;
 			Bool tbConf = FALSE;
 			Bool tbDone = isTechBuildingLocallyDone(tb, &tbConf);
-			std::string tst = effectiveTechBuildingState(tb, *pMd, rt);
+			std::string tbReason;
+			std::string tst = effectiveTechBuildingState(tb, *pMd, rt, &tbReason);
 			RGBA stCol = stateRgba(tst);
 			if (!tbDone && !tb.hint.present && tb.apLocationId > 0)
 			{
@@ -5219,10 +5579,11 @@ static void drawUniversalInspectorDossier(
 
 			Int cH = sc(42, 32);
 			Bool entryOpen = rt ? rt->entryAllowed : pMd->entryAllowed;
+			const std::string& effTbReason = !tbReason.empty() ? tbReason : tb.reason;
 			drawReqChip(sx, sy, sw, cH, tbDone || entryOpen,
 				tbConf ? "Capture Confirmed" : tbDone ? "Captured (Saved)" : (entryOpen ? "Capture With Infantry" : "Mission Locked"),
 				"Tech Building Capture",
-				tb.reason.empty() ? "Capture this neutral Tech Building with a Ranger, Red Guard, Rebel, or Terrorist." : tb.reason);
+				effTbReason.empty() ? "Capture this neutral Tech Building with a Ranger, Red Guard, Rebel, or Terrorist." : effTbReason);
 			sy += cH + sc(10);
 
 			if (tb.islandRestricted)
@@ -5270,6 +5631,30 @@ static void drawUniversalInspectorDossier(
 			if (!isHoverPreview && sy + rh > contentBox.y && sy < contentBox.y + contentBox.h)
 				pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_ENEMY_HQ), pMd->mapKey);
 			sy += rh + sc(6);
+
+			for (size_t vi = 0; vi < pMd->perGeneralVictories.size(); ++vi)
+			{
+				const PerGeneralVictoryData& pv = pMd->perGeneralVictories[vi];
+				if (!g_view.selectedGeneral.empty() && pv.generalKey != g_view.selectedGeneral)
+					continue;
+				const std::string pvSt = effectivePerGeneralVictoryState(pv, *pMd);
+				const Bool pvDone = isPerGeneralVictoryLocallyDone(pv);
+				const RGBA pvc = stateRgba(pvSt);
+				const Bool pvHov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
+				drawInfoCard(sx, sy, sw, rh, pvHov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
+					pvHov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), pvHov);
+				drawHQMarker(sx + sc(22), sy + rh / 2, sc(10, 7), pvc.toColor());
+				const std::string pvTitle = "Victory (" + generalShortLabel(pv.generalKey) + ")";
+				drawText(g_view.fontSmallBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+					pvTitle, pvHov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(112));
+				drawText(g_view.fontSmallBold, sx + sw - sc(60), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+					pvDone ? "1/1" : "0/1", pvc.toColor(), sc(52));
+				if (pvHov)
+					setHoverDetail(pvTitle, "Per-general mission victory check — click to inspect Enemy HQ.", pvc.toColor());
+				if (!isHoverPreview && sy + rh > contentBox.y && sy < contentBox.y + contentBox.h)
+					pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_ENEMY_HQ), pMd->mapKey);
+				sy += rh + sc(6);
+			}
 		}
 		for (size_t ci = 0; ci < pMd->camps.size(); ++ci)
 		{
@@ -5375,28 +5760,62 @@ static void ensureValidSelection()
 			g_view.selectedMap = g_view.snap.maps.begin()->first;
 	}
 	const MapData& md = g_view.snap.maps[g_view.selectedMap];
-	Bool foundCamp = FALSE;
-	for (size_t i = 0; i < md.camps.size(); ++i)
+	if (md.camps.empty())
 	{
-		if (md.camps[i].clusterKey == g_view.selectedCampKey)
-		{
-			foundCamp = TRUE;
-			break;
-		}
+		g_view.selectedCampKey.clear();
 	}
-	if (!foundCamp && !md.camps.empty())
+	else
 	{
-		// Prefer first in-logic camp on this map, else first camp
-		g_view.selectedCampKey = md.camps[0].clusterKey;
+		Bool foundCamp = FALSE;
 		for (size_t i = 0; i < md.camps.size(); ++i)
 		{
-			if (isInLogicState(effectiveCampState(md.camps[i])))
+			if (md.camps[i].clusterKey == g_view.selectedCampKey)
 			{
-				g_view.selectedCampKey = md.camps[i].clusterKey;
+				foundCamp = TRUE;
 				break;
 			}
 		}
+		if (!foundCamp)
+		{
+			// Prefer first in-logic camp on this map, else first camp
+			g_view.selectedCampKey = md.camps[0].clusterKey;
+			for (size_t i = 0; i < md.camps.size(); ++i)
+			{
+				if (isInLogicState(effectiveCampState(md.camps[i])))
+				{
+					g_view.selectedCampKey = md.camps[i].clusterKey;
+					break;
+				}
+			}
+		}
 	}
+
+	auto campTargetExists = [&](const InspectTarget& t) -> Bool {
+		const std::string& tMap = !t.strArg.empty() ? t.strArg : g_view.selectedMap;
+		auto tIt = g_view.snap.maps.find(tMap);
+		if (tIt == g_view.snap.maps.end() || tIt->second.camps.empty())
+			return FALSE;
+		const std::string& ckWant = !t.strArg2.empty() ? t.strArg2 : t.strArg;
+		for (size_t i = 0; i < tIt->second.camps.size(); ++i)
+		{
+			if (tIt->second.camps[i].clusterKey == ckWant)
+				return TRUE;
+		}
+		return FALSE;
+	};
+
+	if (g_view.mapPinned.kind == INSPECT_CAMP && !campTargetExists(g_view.mapPinned))
+		g_view.mapPinned = InspectTarget{};
+	if (g_view.overallPinned.kind == INSPECT_CAMP && !campTargetExists(g_view.overallPinned))
+	{
+		const std::string fallbackMap = !g_view.overallPinned.strArg.empty()
+			&& g_view.snap.maps.find(g_view.overallPinned.strArg) != g_view.snap.maps.end()
+			? g_view.overallPinned.strArg : g_view.selectedMap;
+		g_view.overallPinned = InspectTarget{};
+		g_view.overallPinned.kind = INSPECT_MAP_SUMMARY;
+		g_view.overallPinned.strArg = fallbackMap;
+	}
+
 	if (!g_view.mapPinned.valid())
 	{
 		if (!g_view.selectedCampKey.empty())
@@ -6897,7 +7316,7 @@ static void drawLedgerTab(const RectI& body, Int mx, Int my)
 			const RouteData* rt = activeRouteForMap(md);
 			std::string lst = vConf ? "cleared_confirmed" : vDone ? "cleared_saved"
 				: (rt && rt->entryAllowed && rt->win) ? "green_strong"
-				: (rt && rt->entryAllowed && rt->hold) ? "yellow" : "red";
+				: (rt && rt->entryAllowed && (rt->hold || rt->winHard)) ? "yellow" : "red";
 			if (passState(vDone, lst, md.victoryHint.present))
 			{
 				LedgerRow r;
@@ -6908,6 +7327,28 @@ static void drawLedgerTab(const RectI& body, Int mx, Int my)
 				r.status = vConf ? "Confirmed" : vDone ? "Saved" : "Open";
 				r.logicState = lst;
 				r.hint = md.victoryHint;
+				r.targetKind = INSPECT_ENEMY_HQ;
+				rows.push_back(r);
+			}
+
+			for (size_t vi = 0; vi < md.perGeneralVictories.size(); ++vi)
+			{
+				const PerGeneralVictoryData& pv = md.perGeneralVictories[vi];
+				if (!g_view.selectedGeneral.empty() && pv.generalKey != g_view.selectedGeneral)
+					continue;
+				Bool pvConf = FALSE;
+				const Bool pvDone = isPerGeneralVictoryLocallyDone(pv, &pvConf);
+				const std::string pvLst = effectivePerGeneralVictoryState(pv, md);
+				if (!passState(pvDone, pvLst, pv.hint.present))
+					continue;
+				LedgerRow r;
+				r.mapKey = mk;
+				r.campKey = ""; // pins Enemy HQ on click
+				r.campName = "Enemy HQ";
+				r.label = "Victory (" + generalShortLabel(pv.generalKey) + ")";
+				r.status = pvConf ? "Confirmed" : pvDone ? "Saved" : "Open";
+				r.logicState = pvLst;
+				r.hint = pv.hint;
 				r.targetKind = INSPECT_ENEMY_HQ;
 				rows.push_back(r);
 			}
@@ -7375,7 +7816,7 @@ static void handleHit(const HitRect& hr, Bool isRightClick)
 					if (c.clusterKey != g_view.selectedCampKey) continue;
 					pos.x = c.x; pos.y = c.y;
 					pos.z = TheTerrainLogic ? TheTerrainLogic->getGroundHeight(pos.x, pos.y) : 0.0f;
-					hasPos = TRUE; label = c.clusterKey;
+					hasPos = TRUE; label = !c.displayName.empty() ? c.displayName : c.clusterKey;
 					break;
 				}
 			}
@@ -7386,7 +7827,7 @@ static void handleHit(const HitRect& hr, Bool isRightClick)
 					TheRadar->createEvent(&pos, RADAR_EVENT_INFORMATION, 8.0f);
 					showToast("Pinged " + label + " on radar!", 1800);
 				}
-				else if (hr.action == HIT_JUMP_CAMERA && TheTacticalView)
+				else if (hr.action == HIT_JUMP_CAMERA && TheTacticalView && TheTerrainLogic != nullptr)
 				{
 					TheTacticalView->lookAt(&pos);
 					if (TheRadar) TheRadar->createEvent(&pos, RADAR_EVENT_INFORMATION, 5.0f);

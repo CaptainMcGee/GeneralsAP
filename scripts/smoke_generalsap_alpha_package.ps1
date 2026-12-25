@@ -31,15 +31,14 @@ function New-FixtureRuntime {
     param([Parameter(Mandatory = $true)][string]$Root)
 
     $runtime = Join-Path $Root "FixtureRuntime"
-    New-Item -ItemType Directory -Force -Path (Join-Path $runtime "Data\INI") | Out-Null
-    New-Item -ItemType Directory -Force -Path (Join-Path $runtime "MappedImages\HandCreated") | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $runtime "Data\INI\MappedImages\HandCreated") | Out-Null
     Set-Content -LiteralPath (Join-Path $runtime "generalszh.exe") -Value "fixture exe" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $runtime "zlib1.dll") -Value "fixture zlib" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $runtime "Game.dat") -Value "fixture dat" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $runtime "Data\INI\Archipelago.ini") -Value "; fixture archipelago" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $runtime "Data\INI\ArchipelagoChallengeUnitProtection.ini") -Value "; fixture protection" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $runtime "Data\INI\UnlockableChecksDemo.ini") -Value "; fixture checks" -Encoding ASCII
-    Set-Content -LiteralPath (Join-Path $runtime "MappedImages\HandCreated\zz_ArchipelagoLock.ini") -Value "; fixture image" -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $runtime "Data\INI\MappedImages\HandCreated\zz_ArchipelagoLock.ini") -Value "; fixture image" -Encoding ASCII
     return $runtime
 }
 
@@ -103,6 +102,7 @@ try {
         "payload\Game\generalszh.exe",
         "payload\Game\Run-GeneralsAP.cmd",
         "payload\Game\Data\INI\Archipelago.ini",
+        "payload\Game\Data\INI\MappedImages\HandCreated\zz_ArchipelagoLock.ini",
         "payload\Bridge\GeneralsAPBridge.exe",
         "payload\APWorld\generalszh\archipelago.json",
         "README-PACKAGE.txt"

@@ -74,6 +74,33 @@ function Copy-IfPresent {
     $CopiedFiles.Add($RelativePath.Replace("\", "/")) | Out-Null
 }
 
+function Copy-MappedImageIfPresent {
+    param(
+        [Parameter(Mandatory = $true)][string]$DestinationRoot,
+        [Parameter(Mandatory = $true)][string]$TargetRelativePath,
+        [Parameter(Mandatory = $true)][string[]]$CandidateSources,
+        [AllowEmptyCollection()][Parameter(Mandatory = $true)][System.Collections.Generic.List[string]]$CopiedFiles
+    )
+
+    $normalized = $TargetRelativePath.Replace("\", "/")
+    if ($CopiedFiles.Contains($normalized)) {
+        return
+    }
+
+    foreach ($source in $CandidateSources) {
+        if (-not $source -or -not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            continue
+        }
+        Assert-NoReparsePath -Path $source
+        $destination = Join-Path $DestinationRoot $TargetRelativePath
+        $destinationDir = Split-Path -Path $destination -Parent
+        New-Item -ItemType Directory -Force -Path $destinationDir | Out-Null
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+        $CopiedFiles.Add($normalized) | Out-Null
+        return
+    }
+}
+
 function Assert-NoRetailArchives {
     param([Parameter(Mandatory = $true)][string]$PackageRoot)
 
@@ -188,7 +215,14 @@ function Get-GitValue {
 
 $repoRoot = Get-RepoRoot
 if (-not $RuntimeDir) {
-    $RuntimeDir = Join-Path $repoRoot "build\win32-vcpkg-playtest\GeneralsMD\Release"
+    $fixtureOffRelease = Join-Path $repoRoot "build\headless-fixture-off\GeneralsMD\Release"
+    $legacyPlaytest = Join-Path $repoRoot "build\win32-vcpkg-playtest\GeneralsMD\Release"
+    if (Test-Path -LiteralPath (Join-Path $fixtureOffRelease "generalszh.exe") -PathType Leaf) {
+        $RuntimeDir = $fixtureOffRelease
+    }
+    else {
+        $RuntimeDir = $legacyPlaytest
+    }
 }
 else {
     $RuntimeDir = [System.IO.Path]::GetFullPath($RuntimeDir)
@@ -268,17 +302,45 @@ function New-StagedAlphaPackage {
         "Game.dat",
         "Data\INI\Archipelago.ini",
         "Data\INI\ArchipelagoChallengeUnitProtection.ini",
-        "Data\INI\UnlockableChecksDemo.ini",
-        "MappedImages\HandCreated\zz_ArchipelagoLock.ini",
-        "MappedImages\HandCreated\HandCreatedMappedImages.INI",
-        "MappedImages\TextureSize_512\HandCreatedMappedImages.INI"
+        "Data\INI\UnlockableChecksDemo.ini"
     )
 
     foreach ($relativePath in $allowlist) {
         Copy-IfPresent -SourceRoot $RuntimeDir -RelativePath $relativePath -DestinationRoot $gameRoot -CopiedFiles $copiedFiles
     }
 
-    foreach ($requiredPath in @("generalszh.exe", "zlib1.dll", "Data/INI/Archipelago.ini", "Data/INI/ArchipelagoChallengeUnitProtection.ini", "Data/INI/UnlockableChecksDemo.ini")) {
+    Copy-MappedImageIfPresent `
+        -DestinationRoot $gameRoot `
+        -TargetRelativePath "Data\INI\MappedImages\HandCreated\zz_ArchipelagoLock.ini" `
+        -CandidateSources @(
+            (Join-Path $RuntimeDir "Data\INI\MappedImages\HandCreated\zz_ArchipelagoLock.ini"),
+            (Join-Path $RuntimeDir "MappedImages\HandCreated\zz_ArchipelagoLock.ini"),
+            (Join-Path $repoRoot "Data\INI\MappedImages\HandCreated\zz_ArchipelagoLock.ini")
+        ) `
+        -CopiedFiles $copiedFiles
+
+    foreach ($optionalMappedRel in @(
+        "MappedImages\HandCreated\HandCreatedMappedImages.INI",
+        "MappedImages\TextureSize_512\HandCreatedMappedImages.INI"
+    )) {
+        Copy-MappedImageIfPresent `
+            -DestinationRoot $gameRoot `
+            -TargetRelativePath ("Data\INI\" + $optionalMappedRel) `
+            -CandidateSources @(
+                (Join-Path $RuntimeDir ("Data\INI\" + $optionalMappedRel)),
+                (Join-Path $RuntimeDir $optionalMappedRel)
+            ) `
+            -CopiedFiles $copiedFiles
+    }
+
+    foreach ($requiredPath in @(
+        "generalszh.exe",
+        "zlib1.dll",
+        "Data/INI/Archipelago.ini",
+        "Data/INI/ArchipelagoChallengeUnitProtection.ini",
+        "Data/INI/UnlockableChecksDemo.ini",
+        "Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini"
+    )) {
         if (-not $copiedFiles.Contains($requiredPath)) {
             throw "Prepared runtime missing required package overlay file: $requiredPath"
         }

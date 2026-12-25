@@ -1523,6 +1523,28 @@ Bool ArchipelagoState::ownsScopedUpgrade(const Player *player,const APRosterCata
 		&&m_receivedUpgrades.count(AsciiString(entry->key));
 }
 
+Bool ArchipelagoState::hasCaptureBuildingForGeneral(Int generalIndex) const
+{
+	if (generalIndex < 0 || generalIndex >= GENERAL_COUNT)
+		return FALSE;
+	if (APRosterPolicy::modern(m_upgradeMode.str()))
+	{
+		const bool wantScoped = APRosterPolicy::scoped(m_upgradeMode.str());
+		for (const auto& r : APRosterCatalog::Upgrades)
+		{
+			if (r.scoped == wantScoped && r.general == generalIndex
+				&& std::strcmp(r.native, "Upgrade_InfantryCaptureBuilding") == 0)
+			{
+				return m_receivedUpgrades.count(AsciiString(r.key)) != 0 ? TRUE : FALSE;
+			}
+		}
+		return FALSE;
+	}
+	if (m_upgradeMode.compareNoCase("ap_items") == 0)
+		return m_receivedUpgrades.count(AsciiString("capture_building")) != 0 ? TRUE : FALSE;
+	return isUnitUnlocked(AsciiString("Upgrade_InfantryCaptureBuilding"));
+}
+
 Bool ArchipelagoState::scopedUpgradeChoice(Object *obj,const UpgradeTemplate *upgrade) const
 {
 	Player* player=obj?obj->getControllingPlayer():NULL;
@@ -3056,6 +3078,16 @@ void ArchipelagoState::deployExtraStartingBuilders( void )
 	if (!player || player->m_apExtraBuildersGrantedThisMatch || !expandedRewardsReady(player))
 		return;
 	const Int count = getExtraStartingBuilderCount(player);
+	if (TheGameLogic->getFrame() > (UnsignedInt)(10 * LOGICFRAMES_PER_SECOND))
+	{
+		player->m_apExtraBuildersGrantedThisMatch = TRUE;
+		if (count > 0)
+		{
+			DEBUG_LOG(("[Archipelago] Extra starting builders opening window expired at frame %u (pending=%d): deferred to next mission start",
+				TheGameLogic->getFrame(), count));
+		}
+		return;
+	}
 	if (count <= 0)
 		return;
 	const Int genIdx = player->getPlayerTemplate()

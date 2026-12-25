@@ -115,6 +115,7 @@ public:
 	Bool isFreeDroneReplacementAllowed( const Object *obj, const UpgradeTemplate *upgrade ) const;
 	Bool applyFreeUpgradeChoice( Object *obj, const UpgradeTemplate *upgrade );
 	Bool ownsScopedUpgrade(const Player *player,const APRosterCatalog::Upgrade *entry) const;
+	Bool hasCaptureBuildingForGeneral(Int generalIndex) const;
 	Bool scopedUpgradeChoice(Object *obj,const UpgradeTemplate *upgrade) const;
 	void reconcileScopedUpgrades();
 	Int getUnlockedGroupCount( void ) const;

@@ -569,28 +569,31 @@ namespace
 			{
 				const ArchipelagoSlotMap* map = data->findMapByKey(keys[i]);
 				if (!map) continue;
-				APCheckFixture victory;
-				victory.id = map->missionRuntimeKey;
-				victory.label = "Mission victory";
-				victory.source = labels[i];
-				victory.checked = TheArchipelagoState->isCheckComplete(victory.id);
-				next.checks.push_back(victory);
-				selectedIds[victory.id.str()] = map->missionApLocationId;
-				identity.selectedLocations.insert(map->missionApLocationId);
-				for (size_t v = 0; v < map->perGeneralVictories.size(); ++v)
+				if (std::strcmp(keys[i], "boss") != 0)
 				{
-					const ArchipelagoSlotPerGeneralVictory& pv = map->perGeneralVictories[v];
-					if (pv.runtimeKey.isEmpty() || pv.apLocationId <= 0) continue;
-					APCheckFixture row;
-					row.id = pv.runtimeKey;
-					row.label = "General victory (";
-					row.label.concat(pv.generalKey);
-					row.label.concat(")");
-					row.source = labels[i];
-					row.checked = TheArchipelagoState->isCheckComplete(row.id);
-					next.checks.push_back(row);
-					selectedIds[row.id.str()] = pv.apLocationId;
-					identity.selectedLocations.insert(pv.apLocationId);
+					APCheckFixture victory;
+					victory.id = map->missionRuntimeKey;
+					victory.label = "Mission victory";
+					victory.source = labels[i];
+					victory.checked = TheArchipelagoState->isCheckComplete(victory.id);
+					next.checks.push_back(victory);
+					selectedIds[victory.id.str()] = map->missionApLocationId;
+					identity.selectedLocations.insert(map->missionApLocationId);
+					for (size_t v = 0; v < map->perGeneralVictories.size(); ++v)
+					{
+						const ArchipelagoSlotPerGeneralVictory& pv = map->perGeneralVictories[v];
+						if (pv.runtimeKey.isEmpty() || pv.apLocationId <= 0) continue;
+						APCheckFixture row;
+						row.id = pv.runtimeKey;
+						row.label = "General victory (";
+						row.label.concat(pv.generalKey);
+						row.label.concat(")");
+						row.source = labels[i];
+						row.checked = TheArchipelagoState->isCheckComplete(row.id);
+						next.checks.push_back(row);
+						selectedIds[row.id.str()] = pv.apLocationId;
+						identity.selectedLocations.insert(pv.apLocationId);
+					}
 				}
 				for (size_t c = 0; c < map->clusters.size(); ++c)
 				{

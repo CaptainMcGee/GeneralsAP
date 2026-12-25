@@ -49,9 +49,14 @@ class AlphaPackageStagingTests(unittest.TestCase):
         self.assertEqual((docs / 'LICENSE.md').read_bytes(), (REPO / 'LICENSE.md').read_bytes())
         self.assertIn('not supplied', (docs / 'SOURCE.txt').read_text(encoding='utf-8-sig'))
         self.assertIn('omits the bridge', (docs / 'BRIDGE-SETUP.txt').read_text(encoding='utf-8-sig'))
+        lock_rel = 'Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini'
+        repo_lock_bytes = (REPO / lock_rel).read_bytes()
+        self.assertEqual((root / 'payload/Game' / lock_rel).read_bytes(), repo_lock_bytes)
         with ZipFile(archive) as zipped:
             self.assertEqual(zipped.read('payload/Docs/LICENSE.md'), (REPO / 'LICENSE.md').read_bytes())
+            self.assertEqual(zipped.read('payload/Game/' + lock_rel), repo_lock_bytes)
             manifest = json.loads(zipped.read('GeneralsAP-Release-Manifest.json').decode('utf-8-sig'))
+        self.assertIn(lock_rel, manifest['payload']['gameOverlayFiles'])
         self.assertEqual(manifest['slotDataVersion'], 2)
         self.assertEqual(manifest['payload']['apworldPayload'], 'folder')
         (root / 'keeper.txt').write_text('previous local work', encoding='ascii')
@@ -112,7 +117,9 @@ class AlphaPackageStagingTests(unittest.TestCase):
             for name in ('__init__.py', 'world.py', 'foundry_content.py'):
                 archive.writestr('generalszh/' + name, '# placeholder module, never imported')
         binding_path = self.root / 'foundry-binding.json'
+        lock_rel = 'Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini'
         game_files = {name: sha256((self.runtime / name).read_bytes()).hexdigest() for name in REQUIRED_RUNTIME}
+        game_files[lock_rel] = sha256((REPO / lock_rel).read_bytes()).hexdigest()
         game_files['Data/APCampMarauder.ini'] = sha256(candidate_asset.read_bytes()).hexdigest()
         binding = {'kind': 'generalsap_alpha_foundry_input_binding', 'schemaVersion': 1,
                    'generalsApCommit': 'fixture-only', 'superHackersRef': 'fixture-only',
@@ -225,6 +232,39 @@ class AlphaPackageStagingTests(unittest.TestCase):
         self.assertIn('PACKAGE_ZIP_VALIDATION_OK', result.stdout)
         with ZipFile(self.output / f'GeneralsAP-{VERSION}.zip') as zipped:
             self.assertEqual(zipped.read('payload/APWorld/generalszh.apworld'), apworld.read_bytes())
+            self.assertIn('payload/Game/Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini', zipped.namelist())
+
+    def test_mapped_images_stage_into_data_ini_mapped_images_from_repo_or_runtime(self):
+        lock_rel = 'Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini'
+        hand_rel = 'Data/INI/MappedImages/HandCreated/HandCreatedMappedImages.INI'
+        tex512_rel = 'Data/INI/MappedImages/TextureSize_512/HandCreatedMappedImages.INI'
+
+        # 1) Runtime lacks MappedImages -> zz_ArchipelagoLock.ini falls back to repo Data/INI/MappedImages/...
+        res_default = self.package('0.1.0-mapped-repo')
+        self.assertEqual(res_default.returncode, 0, res_default.stdout + res_default.stderr)
+        pkg_default = self.output / 'GeneralsAP-0.1.0-mapped-repo'
+        self.assertEqual(
+            (pkg_default / 'payload/Game' / lock_rel).read_bytes(),
+            (REPO / lock_rel).read_bytes(),
+        )
+
+        # 2) Runtime provides Data/INI/MappedImages/... overrides (+ optional HandCreatedMappedImages.INI)
+        custom_lock = b'; custom runtime lock ini\n'
+        custom_hand = b'; custom handcreated mapped images\n'
+        custom_tex512 = b'; custom tex512 mapped images\n'
+        for rel, data in ((lock_rel, custom_lock), (hand_rel, custom_hand), (tex512_rel, custom_tex512)):
+            dst = self.runtime / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+
+        res_override = self.package('0.1.0-mapped-runtime')
+        self.assertEqual(res_override.returncode, 0, res_override.stdout + res_override.stderr)
+        with ZipFile(self.output / 'GeneralsAP-0.1.0-mapped-runtime.zip') as zipped:
+            manifest = json.loads(zipped.read('GeneralsAP-Release-Manifest.json').decode('utf-8-sig'))
+            overlay_files = set(manifest['payload']['gameOverlayFiles'])
+            for rel, expected in ((lock_rel, custom_lock), (hand_rel, custom_hand), (tex512_rel, custom_tex512)):
+                self.assertIn(rel, overlay_files)
+                self.assertEqual(zipped.read('payload/Game/' + rel), expected)
 
 
 if __name__ == '__main__':
