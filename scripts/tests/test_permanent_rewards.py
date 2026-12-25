@@ -1,13 +1,46 @@
 """Policy/count/opening checks only; synthetic thresholds are not mission proof."""
 from dataclasses import replace
 import importlib
+from pathlib import Path
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _ap_cand in (
+    _REPO_ROOT / "vendor" / "archipelago" / "upstream",
+    _REPO_ROOT / "build" / "archipelago" / "archipelago-worktree",
+):
+    if (_ap_cand / "BaseClasses.py").is_file() and str(_ap_cand) not in sys.path:
+        sys.path.insert(0, str(_ap_cand))
+
+
+def _ensure_real_ap_baseclasses() -> None:
+    bc = sys.modules.get("BaseClasses")
+    if bc is not None and not hasattr(bc, "MultiWorld"):
+        for k in [
+            m for m in list(sys.modules.keys())
+            if m in ("BaseClasses", "Options", "test_foundry_ap_state")
+            or m == "worlds"
+            or m.startswith("worlds.")
+        ]:
+            sys.modules.pop(k, None)
+
+
+_ensure_real_ap_baseclasses()
+
 from test_foundry_content import c, fixtures
 
 r = importlib.import_module('_foundry_offline.permanent_rewards')
 
 
 class PermanentRewardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _ensure_real_ap_baseclasses()
+
     def test_defaults_caps_and_roundtrip(self):
         p = r.RewardPolicy()
         self.assertEqual(r.RewardPolicy.from_dict(p.to_dict()), p)

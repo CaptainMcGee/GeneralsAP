@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import pathlib
 import sys
 import tempfile
@@ -658,6 +659,357 @@ class TestApBalanceSweepHardening(unittest.TestCase):
                     else "generalszh-foundry-supply-economy-v2"
                 )
                 self.assertEqual(slot_06c["logicModel"], expected_06c)
+
+    def test_f5_01_sweep_hardened_macro_bot_fixes(self) -> None:
+        # 1) Air Force Combat Chinook requires War Factory before Supply Center queues Chinook #2:
+        #    Must place AirF_AmericaWarFactory instead of phantom-draining $1,200 on doomed Chinook #2.
+        af_prof = sweep.GENERAL_PROFILES["air_force"]
+        tank_map = sweep.MAP_PROFILES["tank"]
+        af_kit = {
+            "id": "06c_ap_hold_exact_eco",
+            "mode": "hold_tech",
+            "horizon": 27000,
+            "groups": sweep._ap_hold_exact_groups(af_prof, "tank"),
+        }
+        af_ctrl = sweep.SweepHardenedMacroBotV2Controller(af_prof, tank_map, "tank", af_kit, upgrade_mode="free-v3")
+        notes: list[str] = []
+        ctx_af = {
+            "frame": 1600,
+            "cash": 2300,
+            "initial_cash": 5400,
+            "builder_cnt": 2,
+            "idle_builders": 1,
+            "cc_cnt": 1,
+            "cc_hp_pct": 100.0,
+            "base_anchor": tuple(tank_map["pStart"]),
+            "all_structs": {
+                af_ctrl.g["power"]: 2,
+                af_ctrl.g["supply"]: 1,
+                af_ctrl.g["rax"]: 1,
+            },
+            "done_structs": {
+                af_ctrl.g["power"]: 2,
+                af_ctrl.g["supply"]: 1,
+                af_ctrl.g["rax"]: 1,
+            },
+            "harvester_cnt": 1,
+            "supply_income": 1200,
+            "wave_u": 0,
+            "has_core_defenses": False,
+            "army_cnt": 4,
+            "mobile_combat_cnt": 4,
+            "garrisoned_inf_cnt": 0,
+            "ground_siege_cnt": 0,
+            "army_tmpls": {},
+            "status": {"hasSufficientPower": True, "powerProduction": 10, "powerConsumption": 4},
+            "note": notes.append,
+        }
+        act_before_wf = af_ctrl.economy.maybe_core_infra(ctx_af)
+        self.assertIsNotNone(act_before_wf)
+        assert act_before_wf is not None
+        self.assertEqual(act_before_wf["template"], af_ctrl.g["factory"])
+        self.assertNotEqual(act_before_wf["template"], "AirF_AmericaVehicleChinook")
+
+        # Once AirF_AmericaWarFactory is done, Chinook #2 queues cleanly.
+        ctx_af["cash"] = 2300
+        ctx_af["idle_builders"] = 1
+        ctx_af["frame"] = 2600
+        ctx_af["all_structs"][af_ctrl.g["factory"]] = 1
+        ctx_af["done_structs"][af_ctrl.g["factory"]] = 1
+        act_after_wf = af_ctrl.economy.maybe_core_infra(ctx_af)
+        self.assertIsNotNone(act_after_wf)
+        assert act_after_wf is not None
+        self.assertEqual(act_after_wf["template"], "AirF_AmericaVehicleChinook")
+
+        # 2) Duplicate supply_main guard: while Dozer #1 is driving to primaryDock (300f after placement),
+        #    idle Dozer #2 must NOT place a second $2,000 supply_main!
+        laser_map = sweep.MAP_PROFILES["laser"]
+        af_laser_ctrl = sweep.SweepHardenedMacroBotV2Controller(af_prof, laser_map, "laser", af_kit, upgrade_mode="free-v3")
+        ctx_sup = {
+            "frame": 765,
+            "cash": 4500,
+            "initial_cash": 6000,
+            "builder_cnt": 1,
+            "idle_builders": 1,
+            "cc_cnt": 1,
+            "cc_hp_pct": 100.0,
+            "base_anchor": tuple(laser_map["pStart"]),
+            "all_structs": {af_laser_ctrl.g["power"]: 1},
+            "done_structs": {af_laser_ctrl.g["power"]: 1},
+            "harvester_cnt": 1,
+            "supply_income": 0,
+            "wave_u": 0,
+            "has_core_defenses": False,
+            "army_cnt": 0,
+            "mobile_combat_cnt": 0,
+            "garrisoned_inf_cnt": 0,
+            "ground_siege_cnt": 0,
+            "army_tmpls": {},
+            "status": {"hasSufficientPower": True, "powerProduction": 5, "powerConsumption": 0},
+            "note": lambda _: None,
+        }
+        act_sup1 = af_laser_ctrl.economy.maybe_core_infra(ctx_sup)
+        self.assertIsNotNone(act_sup1)
+        assert act_sup1 is not None
+        self.assertEqual(act_sup1.get("tag"), "supply_main")
+        # 300 frames later, supply_cnt is still 0 because Dozer is en route: must place rax_1, NOT duplicate supply_main!
+        ctx_sup["frame"] = 1065
+        ctx_sup["idle_builders"] = 1
+        act_sup2 = af_laser_ctrl.economy.maybe_core_infra(ctx_sup)
+        self.assertIsNotNone(act_sup2)
+        assert act_sup2 is not None
+        self.assertEqual(act_sup2.get("tag"), "rax_1")
+
+        # 3) Opening bank reserve & ArmyManager surplus-cash guard while supply_main is under construction:
+        #    GLA Toxin on $6,000 opening bank must protect $2,000 ArmsDealer reserve and NOT boost rocket_tgt to 12.
+        tox_prof = sweep.GENERAL_PROFILES["toxin"]
+        tox_kit = {
+            "id": "06b_ap_hold_exact",
+            "mode": "hold_tech",
+            "horizon": 27000,
+            "groups": sweep._ap_hold_exact_groups(tox_prof, "laser"),
+        }
+        tox_ctrl = sweep.SweepHardenedMacroBotV2Controller(tox_prof, laser_map, "laser", tox_kit, upgrade_mode="free-v3")
+        ctx_tox = {
+            "frame": 1100,
+            "cash": 3400,
+            "initial_cash": 6000,
+            "builder_cnt": 2,
+            "idle_builders": 0,
+            "cc_cnt": 1,
+            "cc_hp_pct": 100.0,
+            "base_anchor": tuple(laser_map["pStart"]),
+            "all_structs": {tox_ctrl.g["rax"]: 1, tox_ctrl.g["supply"]: 1},
+            "done_structs": {tox_ctrl.g["rax"]: 1},  # supply_main still under construction!
+            "harvester_cnt": 0,
+            "supply_income": 0,
+            "wave_u": 0,
+            "has_core_defenses": False,
+            "army_cnt": 7,
+            "mobile_combat_cnt": 7,
+            "garrisoned_inf_cnt": 0,
+            "ground_siege_cnt": 0,
+            "army_tmpls": {tox_ctrl.g["rocket"]: 7, tox_ctrl.g["rifle"]: 4},
+            "status": {},
+            "note": lambda _: None,
+        }
+        tox_ctrl.economy.maybe_core_infra(ctx_tox)
+        self.assertEqual(ctx_tox["emergency_reserve"], tox_ctrl.g["factoryCost"])
+        # Already at opening target (7 rocket + 4 rifle); surplus-cash boost to 12 MUST be suppressed until infra is online!
+        self.assertIsNone(tox_ctrl.army.maybe_produce_ground(ctx_tox))
+
+        # 4) Safe mid_map_patrol: must NOT march a 6-unit defensive force away from home; only sends 2 scouts at >=12 mobile units.
+        ctx_patrol = {
+            "frame": 12000,
+            "wave_u": 0,
+            "has_core_defenses": True,
+            "mobile_combat_cnt": 6,
+            "mobile_combat_cost": 4800,
+            "base_anchor": tuple(tank_map["pStart"]),
+            "note": lambda _: None,
+        }
+        self.assertIsNone(af_ctrl.tactics.maybe_mid_map_patrol(ctx_patrol))
+        ctx_patrol["mobile_combat_cnt"] = 12
+        patrol_act = af_ctrl.tactics.maybe_mid_map_patrol(ctx_patrol)
+        self.assertIsNotNone(patrol_act)
+        assert patrol_act is not None
+        self.assertEqual(patrol_act["maxCount"], 2)
+        self.assertTrue(patrol_act["idleOnly"])
+        dist_from_base = math.hypot(
+            patrol_act["pos"]["x"] - tank_map["pStart"][0],
+            patrol_act["pos"]["y"] - tank_map["pStart"][1],
+        )
+        self.assertLessEqual(dist_from_base, 555.0)
+
+        # 5) DefenseManager respects emergency_reserve (never steals $2,000 supply_main reserve) and builds USA FireBase first.
+        ctx_def = {
+            "frame": 1600,
+            "cash": 2600,
+            "emergency_reserve": 2000,
+            "save_reserve": 0,
+            "idle_builders": 1,
+            "cc_cnt": 1,
+            "base_anchor": tuple(laser_map["pStart"]),
+            "all_structs": {af_laser_ctrl.g["power"]: 1, af_laser_ctrl.g["rax"]: 1},
+            "done_structs": {af_laser_ctrl.g["power"]: 1, af_laser_ctrl.g["rax"]: 1},
+            "note": lambda _: None,
+        }
+        self.assertIsNone(af_laser_ctrl.defense.maybe_build_defense(ctx_def))
+        ctx_def["emergency_reserve"] = 0
+        def_first = af_laser_ctrl.defense.maybe_build_defense(ctx_def)
+        self.assertIsNotNone(def_first)
+        assert def_first is not None
+        self.assertEqual(def_first["template"], af_laser_ctrl.g["defSec"])  # FireBase (0 Power!) before Patriot
+
+        # 6) Free Capture Building + nearby Oil Derrick triggers at least 1 capture rifle even when rocket_tgt is unfilled.
+        ctx_cap_rifle = {
+            "frame": 3900,
+            "cash": 900,
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "wave_u": 1,
+            "base_anchor": tuple(tank_map["pStart"]),
+            "all_structs": {
+                af_ctrl.g["power"]: 2,
+                af_ctrl.g["supply"]: 1,
+                af_ctrl.g["rax"]: 1,
+                af_ctrl.g["factory"]: 1,
+            },
+            "done_structs": {
+                af_ctrl.g["power"]: 2,
+                af_ctrl.g["supply"]: 1,
+                af_ctrl.g["rax"]: 1,
+                af_ctrl.g["factory"]: 1,
+            },
+            "army_tmpls": {af_ctrl.g["rocket"]: 2, af_ctrl.g["rifle"]: 0},
+            "garrisoned_inf_cnt": 2,
+            "tech_buildings": [
+                {"objectId": 77, "template": "TechOilDerrick", "owner": "neutral", "x": 600.0, "y": 500.0}
+            ],
+            "status": {"hasCaptureUpgrade": True},
+            "note": lambda _: None,
+        }
+        rifle_act = af_ctrl.army.maybe_produce_ground(ctx_cap_rifle)
+        self.assertIsNotNone(rifle_act)
+        assert rifle_act is not None
+        self.assertEqual(rifle_act["template"], af_ctrl.g["rifle"])
+
+        # 7) GLA dedicated non-ferrying builder: when all 7 workers are ferrying supplies (idle=0, harv=7), trains worker #8.
+        ctx_gla_idle = {
+            "frame": 16500,
+            "cash": 1200,
+            "initial_cash": 6000,
+            "builder_cnt": 7,
+            "idle_builders": 0,
+            "cc_cnt": 1,
+            "cc_hp_pct": 95.0,
+            "base_anchor": tuple(tank_map["pStart"]),
+            "all_structs": {tox_ctrl.g["rax"]: 1, tox_ctrl.g["supply"]: 2, tox_ctrl.g["factory"]: 1},
+            "done_structs": {tox_ctrl.g["rax"]: 1, tox_ctrl.g["supply"]: 2, tox_ctrl.g["factory"]: 1},
+            "harvester_cnt": 7,
+            "supply_income": 18000,
+            "wave_u": 2,
+            "has_core_defenses": True,
+            "army_cnt": 8,
+            "mobile_combat_cnt": 5,
+            "garrisoned_inf_cnt": 3,
+            "ground_siege_cnt": 0,
+            "army_tmpls": {},
+            "status": {},
+            "note": lambda _: None,
+        }
+        gla_w8 = tox_ctrl.economy.maybe_core_infra(ctx_gla_idle)
+        self.assertIsNotNone(gla_w8)
+        assert gla_w8 is not None
+        self.assertEqual(gla_w8["template"], tox_ctrl.g["builder"])
+
+        # 8) GLA on GC_LaserGeneral places supply_main FIRST at sheltered west dock pos (394.0, 509.0)
+        #    and rax_1 at tucked west flank (-20, 200) matching USA/China so rax_1 never blocks worker pathing.
+        tox_laser_ctrl = sweep.SweepHardenedMacroBotV2Controller(tox_prof, laser_map, "laser", tox_kit, upgrade_mode="free-v3")
+        tox_laser_ctrl.economy.did_initial_dozer_order = True
+        ctx_gla_sup = {
+            "frame": 90,
+            "cash": 5800,
+            "initial_cash": 6000,
+            "builder_cnt": 2,
+            "idle_builders": 1,
+            "cc_cnt": 1,
+            "cc_hp_pct": 100.0,
+            "base_anchor": tuple(laser_map["pStart"]),
+            "all_structs": {},
+            "done_structs": {},
+            "harvester_cnt": 0,
+            "supply_income": 0,
+            "wave_u": 0,
+            "has_core_defenses": False,
+            "army_cnt": 0,
+            "mobile_combat_cnt": 0,
+            "garrisoned_inf_cnt": 0,
+            "ground_siege_cnt": 0,
+            "army_tmpls": {},
+            "status": {"homeSupplyBoxesRemaining": 400},
+            "note": lambda _: None,
+        }
+        gla_sup_act = tox_laser_ctrl.economy.maybe_core_infra(ctx_gla_sup)
+        self.assertIsNotNone(gla_sup_act)
+        assert gla_sup_act is not None
+        self.assertEqual(gla_sup_act.get("tag"), "supply_main")
+        self.assertEqual(gla_sup_act["pos"], {"x": 394.0, "y": 509.0})
+
+        ctx_gla_rax = dict(ctx_gla_sup)
+        ctx_gla_rax.update({
+            "frame": 390,
+            "cash": 4300,
+            "idle_builders": 1,
+            "all_structs": {tox_laser_ctrl.g["supply"]: 1},
+        })
+        gla_rax_act = tox_laser_ctrl.economy.maybe_core_infra(ctx_gla_rax)
+        self.assertIsNotNone(gla_rax_act)
+        assert gla_rax_act is not None
+        self.assertEqual(gla_rax_act.get("tag"), "rax_1")
+        self.assertEqual(gla_rax_act["pos"], sweep._bot_cc_offset(laser_map, -20, 200))
+
+        # Mid-game SupplyStash loss with boxes remaining borrows a busy worker (requireIdleBuilder=False),
+        # whereas 0 boxes remaining after ArmsDealer is up does NOT lock emergency_reserve = $1,500
+        # (only keeps the $200 GLA worker lifeline reserve).
+        ctx_gla_rebuild = dict(ctx_gla_sup)
+        ctx_gla_rebuild.update({
+            "frame": 11000,
+            "cash": 1800,
+            "builder_cnt": 4,
+            "idle_builders": 0,
+            "all_structs": {tox_laser_ctrl.g["rax"]: 1, tox_laser_ctrl.g["factory"]: 1},
+            "done_structs": {tox_laser_ctrl.g["rax"]: 1, tox_laser_ctrl.g["factory"]: 1},
+            "status": {"homeSupplyBoxesRemaining": 250},
+        })
+        gla_reb_act = tox_laser_ctrl.economy.maybe_core_infra(ctx_gla_rebuild)
+        self.assertIsNotNone(gla_reb_act)
+        assert gla_reb_act is not None
+        self.assertEqual(gla_reb_act.get("tag"), "supply_main")
+        self.assertFalse(gla_reb_act["requireIdleBuilder"])
+
+        ctx_gla_dry = dict(ctx_gla_rebuild)
+        ctx_gla_dry["frame"] = 20000
+        ctx_gla_dry["idle_builders"] = 2
+        ctx_gla_dry["status"] = {"homeSupplyBoxesRemaining": 0}
+        self.assertIsNone(tox_laser_ctrl.economy.maybe_core_infra(ctx_gla_dry))
+        self.assertEqual(ctx_gla_dry["emergency_reserve"], tox_laser_ctrl.g["builderCost"])
+
+        # 9) Single-dock GLA saves for 2nd Tunnel / Stinger once 7+ mobile defenders are fielded and base is safe.
+        ctx_gla_def2 = dict(ctx_gla_sup)
+        ctx_gla_def2.update({
+            "frame": 9000,
+            "cash": 850,
+            "builder_cnt": 8,
+            "idle_builders": 2,
+            "harvester_cnt": 6,
+            "has_core_defenses": True,
+            "army_cnt": 10,
+            "mobile_combat_cnt": 8,
+            "garrisoned_inf_cnt": 2,
+            "all_structs": {
+                tox_laser_ctrl.g["rax"]: 1,
+                tox_laser_ctrl.g["supply"]: 1,
+                tox_laser_ctrl.g["factory"]: 1,
+                tox_laser_ctrl.g["defSec"]: 1,
+                tox_laser_ctrl.g["defAA"]: 1,
+            },
+            "done_structs": {
+                tox_laser_ctrl.g["rax"]: 1,
+                tox_laser_ctrl.g["supply"]: 1,
+                tox_laser_ctrl.g["factory"]: 1,
+                tox_laser_ctrl.g["defSec"]: 1,
+                tox_laser_ctrl.g["defAA"]: 1,
+            },
+        })
+        tox_laser_ctrl.economy.maybe_core_infra(ctx_gla_def2)
+        self.assertEqual(ctx_gla_def2["save_reserve"], tox_laser_ctrl.g["defSecCost"] + 250)
+        self.assertTrue(ctx_gla_def2["save_for_second_def"])
+        ctx_gla_def2["cash"] = tox_laser_ctrl.g["builderCost"] + tox_laser_ctrl.g["defSecCost"] + 250
+        def2_act = tox_laser_ctrl.defense.maybe_build_defense(ctx_gla_def2)
+        self.assertIsNotNone(def2_act)
+        assert def2_act is not None
+        self.assertEqual(def2_act["template"], tox_laser_ctrl.g["defSec"])
 
 
 if __name__ == "__main__":

@@ -1911,6 +1911,7 @@ def run_feature_matrix(
                 "specialPowerReloadFramesEquals": {"specialPower": "SuperweaponParticleUplinkCannon", "expectedFrames": 7200},
             },
             {"type": "command", "verb": "start_power_recharge", "specialPower": "SpecialPowerSpySatellite"},
+            {"type": "command", "verb": "start_power_recharge", "specialPower": "SuperweaponCrateDrop"},
             {"type": "fast_forward", "frames": 30},
             {
                 "type": "assert",
@@ -1918,8 +1919,22 @@ def run_feature_matrix(
                 "specialPowerModuleState": {
                     "specialPower": "SpecialPowerSpySatellite",
                     "isReady": False,
+                    "minReadyFrame": 1825,
+                    "maxReadyFrame": 1850,
                     "minPercentReady": 0.0,
-                    "maxPercentReady": 0.25,
+                    "maxPercentReady": 0.05,
+                },
+            },
+            {
+                "type": "assert",
+                "label": "crate_drop_recharging_0pct",
+                "specialPowerModuleState": {
+                    "specialPower": "SuperweaponCrateDrop",
+                    "isReady": False,
+                    "minReadyFrame": 18025,
+                    "maxReadyFrame": 18050,
+                    "minPercentReady": 0.0,
+                    "maxPercentReady": 0.01,
                 },
             },
         ],
@@ -1952,6 +1967,7 @@ def run_feature_matrix(
                 "specialPowerReloadFramesEquals": {"specialPower": "SuperweaponParticleUplinkCannon", "expectedFrames": 5760},
             },
             {"type": "command", "verb": "start_power_recharge", "specialPower": "SpecialPowerSpySatellite"},
+            {"type": "command", "verb": "start_power_recharge", "specialPower": "SuperweaponCrateDrop"},
             {"type": "fast_forward", "frames": 30},
             {
                 "type": "assert",
@@ -1959,8 +1975,22 @@ def run_feature_matrix(
                 "specialPowerModuleState": {
                     "specialPower": "SpecialPowerSpySatellite",
                     "isReady": False,
+                    "minReadyFrame": 1465,
+                    "maxReadyFrame": 1490,
                     "minPercentReady": 0.0,
-                    "maxPercentReady": 0.25,
+                    "maxPercentReady": 0.05,
+                },
+            },
+            {
+                "type": "assert",
+                "label": "crate_drop_recharging_20pct",
+                "specialPowerModuleState": {
+                    "specialPower": "SuperweaponCrateDrop",
+                    "isReady": False,
+                    "minReadyFrame": 14425,
+                    "maxReadyFrame": 14450,
+                    "minPercentReady": 0.0,
+                    "maxPercentReady": 0.01,
                 },
             },
         ],
@@ -2009,19 +2039,51 @@ def run_feature_matrix(
         ],
         max_frames=420,
     )
+
+    def _extract_power_ready_frames(run_dict: dict[str, Any]) -> dict[str, int]:
+        rr_path = Path(run_dict["outputDir"]) / "runner-receipt.json"
+        if not rr_path.is_file():
+            return {}
+        rr = json.loads(rr_path.read_text(encoding="utf-8"))
+        timers = (rr.get("summary") or {}).get("telemetry", {}).get("specialPowerTimers") or []
+        out: dict[str, int] = {}
+        for t in timers:
+            p = str(t.get("power") or "")
+            rf = int(t.get("readyFrame", 0))
+            if p and rf > 0:
+                out[p] = rf
+        return out
+
+    ctrl_rf = _extract_power_ready_frames(r08c_ctrl)
+    red_rf = _extract_power_ready_frames(r08c_red)
+    spy_delta = ctrl_rf.get("SpecialPowerSpySatellite", 0) - red_rf.get("SpecialPowerSpySatellite", 0)
+    crate_delta = ctrl_rf.get("SuperweaponCrateDrop", 0) - red_rf.get("SuperweaponCrateDrop", 0)
+    ready_frame_deltas_ok = (350 <= spy_delta <= 370) and (3590 <= crate_delta <= 3610)
+
     mid_rr = json.loads((Path(r08c_mid["outputDir"]) / "runner-receipt.json").read_text(encoding="utf-8"))
     mid_timers = (mid_rr.get("summary") or {}).get("telemetry", {}).get("specialPowerTimers") or []
     spy_timers = [t for t in mid_timers if t.get("power") == "SpecialPowerSpySatellite"]
-    timers_ok = bool(spy_timers) and all(0.0 <= float(t.get("percentReady", -1.0)) <= 1.0 and int(t.get("readyFrame", 0)) > 0 for t in spy_timers)
+    timers_ok = (
+        ready_frame_deltas_ok
+        and bool(spy_timers)
+        and all(0.0 <= float(t.get("percentReady", -1.0)) <= 1.0 and int(t.get("readyFrame", 0)) > 0 for t in spy_timers)
+    )
     record(
         "08c_cooldown_reduction",
         "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
         r08c_ctrl["passed"] and r08c_red["passed"] and r08c_mid["passed"] and timers_ok,
-        "Cooldown Reduction (-20% cap): reload 7200f -> 5760f + start_power_recharge/specialPowerModuleState/specialPowerTimers + mid-recharge percentReady >= 0.0f verified",
+        (
+            f"Cooldown Reduction (-20% cap): reload 7200f->5760f + readyFrame deltas verified "
+            f"(SpySat -{spy_delta}f, CrateDrop -{crate_delta}f) + mid-recharge percentReady >= 0.0f"
+        ),
         {
             "control": r08c_ctrl,
             "reduced20": r08c_red,
             "midRecharge": r08c_mid,
+            "controlReadyFrames": ctrl_rf,
+            "reduced20ReadyFrames": red_rf,
+            "spySatelliteReadyFrameDelta": spy_delta,
+            "crateDropReadyFrameDelta": crate_delta,
             "specialPowerTimersSample": spy_timers,
             "observedTopLevelWindows": max(
                 r08c_ctrl["observedTopLevelWindows"],
@@ -2546,11 +2608,14 @@ def run_feature_matrix(
         },
     )
 
-    # 08i: Runtime F9 -> JUMP Terrain-Height Camera Verification on elevated Challenge maps (Tank, Nuke, Laser)
+    # 08i: Runtime F9 -> JUMP Terrain-Height Camera Verification on elevated Challenge maps (Tank, Nuke, Laser, Superweapon)
     cand_bundle = json.loads(
         (REPO_ROOT / "build" / "archipelago" / "v2-8map-candidate-20261205" / "foundry-content-v2-8maps.json").read_text(
             encoding="utf-8"
         )
+    )
+    map_geom_doc = json.loads(
+        (REPO_ROOT / "Data" / "Archipelago" / "UI" / "Maps" / "map_geometry.json").read_text(encoding="utf-8")
     )
     logic_map_src = (
         REPO_ROOT / "GeneralsMD" / "Code" / "GameEngine" / "Source" / "GameClient" / "GUI" / "GUICallbacks" / "Menus" / "APLogicMapView.cpp"
@@ -2562,18 +2627,33 @@ def run_feature_matrix(
         and "TheTacticalView->lookAt(&pos)" in jump_block
     )
 
-    jump_runs: dict[str, Any] = {}
-    jump_samples: dict[str, list[dict[str, Any]]] = {}
-    for mk, map_name, pgen in (
+    jump_map_specs = (
         ("tank", "GC_TankGeneral", "air_force"),
         ("nuke", "GC_NukeGeneral", "air_force"),
         ("laser", "GC_LaserGeneral", "air_force"),
-    ):
+        ("superweapon", "GC_SuperWeaponsGeneral", "air_force"),
+    )
+    jump_runs: dict[str, Any] = {}
+    jump_samples: dict[str, list[dict[str, Any]]] = {}
+    for mk, map_name, pgen in jump_map_specs:
         mk_camps = [c for c in cand_bundle.get("camps", []) if c.get("mapKey") == mk]
         mk_tbs = tb_map.get(mk, [])
+        mk_geom = (map_geom_doc.get("maps") or {}).get(mk) or {}
+        enemy_hq_xy = mk_geom.get("enemyBase")
+        min_camp_z = 0.0 if mk == "superweapon" else 1.0
         probe_specs: list[dict[str, Any]] = [
             {"label": f"{mk}_player_start", "anchor": "Player_1_Start", "minGroundHeight": 1.0, "invokeLookAt": True},
         ]
+        if isinstance(enemy_hq_xy, list) and len(enemy_hq_xy) >= 2:
+            probe_specs.append(
+                {
+                    "label": f"{mk}_enemy_hq",
+                    "x": float(enemy_hq_xy[0]),
+                    "y": float(enemy_hq_xy[1]),
+                    "minGroundHeight": 1.0,
+                    "invokeLookAt": True,
+                }
+            )
         if mk_camps:
             c0 = mk_camps[0]
             probe_specs.append(
@@ -2581,13 +2661,13 @@ def run_feature_matrix(
                     "label": f"{mk}_{c0['clusterKey']}",
                     "x": float(c0["center"]["x"]),
                     "y": float(c0["center"]["y"]),
-                    "minGroundHeight": 1.0,
+                    "minGroundHeight": min_camp_z,
                     "invokeLookAt": True,
                 }
             )
             c_last = mk_camps[-1]
             if c_last is not c0:
-                # Some canyon/valley camps (e.g. nuke_c11) sit at real terrain z=0.0; verify finite lookAt without forcing z>=1.
+                # Some canyon/valley/coastal camps (e.g. nuke_c11, coastal superweapon) sit at real terrain z=0.0; verify finite lookAt.
                 probe_specs.append(
                     {
                         "label": f"{mk}_{c_last['clusterKey']}",
@@ -2604,7 +2684,7 @@ def run_feature_matrix(
                     "label": f"{mk}_{tb0['buildingKey']}",
                     "x": float(tb0["position"]["x"]),
                     "y": float(tb0["position"]["y"]),
-                    "minGroundHeight": 1.0,
+                    "minGroundHeight": min_camp_z,
                     "invokeLookAt": True,
                 }
             )
@@ -2647,29 +2727,395 @@ def run_feature_matrix(
                     )
         jump_samples[mk] = samples
 
+    jump_map_keys = tuple(mk for mk, _, _ in jump_map_specs)
     jump_all_ok = (
         source_ground_height_ok
         and all(r["passed"] for r in jump_runs.values())
         and all(
-            sum(1 for s in jump_samples[mk] if float(s.get("groundHeightZ", 0.0)) >= 1.0) >= 3
+            sum(1 for s in jump_samples[mk] if float(s.get("groundHeightZ", 0.0)) >= 1.0)
+            >= (2 if mk == "superweapon" else 3)
+            and any(str(s.get("label", "")).endswith("_enemy_hq") for s in jump_samples[mk])
             and all(s.get("lookAtInvoked") is True for s in jump_samples[mk])
-            for mk in ("tank", "nuke", "laser")
+            for mk in jump_map_keys
         )
     )
     sample_summary = ", ".join(
         f"{mk}:z=[{','.join(str(s['groundHeightZ']) for s in jump_samples[mk])}]"
-        for mk in ("tank", "nuke", "laser")
+        for mk in jump_map_keys
     )
     record(
         "08i_jump_camera_terrain_elevation",
         "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
         jump_all_ok,
-        f"HIT_JUMP_CAMERA getGroundHeight + lookAt resolved non-zero terrain elevation on Tank/Nuke/Laser ({sample_summary})",
+        f"HIT_JUMP_CAMERA getGroundHeight + lookAt resolved elevated terrain incl. enemy_hq on Tank/Nuke/Laser/Superweapon ({sample_summary})",
         {
             "sourceGroundHeightContractOk": source_ground_height_ok,
             "samples": jump_samples,
             "runs": jump_runs,
             "observedTopLevelWindows": max(r["observedTopLevelWindows"] for r in jump_runs.values()),
+        },
+    )
+
+    # 08j: In-mission .sav Xfer v11 reload verification across Expanded Rewards, Tech Building capture, and Repeatable Filler
+    laser_repair_tb = next(
+        (tb for tb in tb_map["laser"] if "Repair" in str(tb.get("template", ""))),
+        tb_map["laser"][1],
+    )
+    xfer_v11_initial_items = [
+        {"sequence": 1, "kind": "unlock_group", "groupId": "Shared_WarFactoriesArmsDealers"},
+        {"sequence": 2, "kind": "unlock_group", "groupId": "Shared_Tanks"},
+        {"sequence": 3, "kind": "grant_expanded", "groupId": "extra_starting_builder", "apItemId": 270100409},
+        {"sequence": 4, "kind": "grant_expanded", "groupId": "secondary_income_boost", "apItemId": 270100410},
+        {"sequence": 5, "kind": "grant_expanded", "groupId": "secondary_income_boost", "apItemId": 270100410},
+        {"sequence": 6, "kind": "grant_work", "groupId": "production", "apItemId": 270100007},
+        {"sequence": 7, "kind": "grant_support", "groupId": "vehicle_discount", "apItemId": 270100402},
+        {"sequence": 8, "kind": "grant_upgrade", "groupId": "research.shared.all.Upgrade_InfantryCaptureBuilding.level1", "apItemId": 270100321},
+        {"sequence": 9, "kind": "grant_filler", "groupId": "cash_crate", "apItemId": 270100412},
+        {"sequence": 10, "kind": "grant_filler", "groupId": "xp_crate", "apItemId": 270100413},
+    ]
+    xfer_v11_mid_crates = [
+        {"sequence": 11, "kind": "grant_filler", "groupId": "cash_crate", "apItemId": 270100412},
+        {"sequence": 12, "kind": "grant_filler", "groupId": "xp_crate", "apItemId": 270100413},
+    ]
+    xfer_v11_postload_new_crates = [
+        {"sequence": 13, "kind": "grant_filler", "groupId": "cash_crate", "apItemId": 270100412},
+        {"sequence": 14, "kind": "grant_filler", "groupId": "xp_crate", "apItemId": 270100413},
+    ]
+    r08j = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08j_xfer_v11_filler_and_expanded_save_reload",
+        description="In-mission .sav Xfer v11 reload: zero double-grant on Extra Builder, Secondary Income, Tech Capture, & Filler Crates; clean post-load new crate grant",
+        map_name="GC_LaserGeneral",
+        player_general="tank",
+        telemetry_interval_frames=5,
+        artifacts=b.build_foundry_v3_artifacts(
+            seed_id="hv2-08j-xfer-v11",
+            nonce="hv2-08j-xfer",
+            starter_generals=[2, 3, 6],
+            upgrade_version=4,
+            tech_building_checks_enabled=True,
+            captured_buildings_by_map=tb_map,
+            expanded_policy=exp_pol,
+            filler_policy=fill_pol,
+            work_policy=b.default_work_policy(production=True, repairs=False),
+            support_policy=b.default_support_policy(vehicle_discount=True),
+            money_policy=b.default_money_policy(initial_cash=4000, rewards_enabled=False),
+            received_items=xfer_v11_initial_items,
+        ),
+        actions=[
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "xfer_v11_initial_grants",
+                "cashEquals": 4125,
+                "skillPointsEquals": 201,
+                "extraBuildersGrantedEquals": 1,
+                "localTemplateCountEquals": {"Tank_ChinaVehicleDozer": 2},
+                "secondaryIncomeBoostPctEquals": 20,
+                "productionMultiplierEquals": 1.25,
+                "templatePurchaseCostEquals": {
+                    "Tank_ChinaTankBattleMaster": 665,
+                    "Tank_ChinaVehicleDozer": 1000,
+                },
+            },
+            # Mid-mission crate bundle (seq 11..12) + Secondary Income Boost crate verification ($250 * 1.20 = $300)
+            {
+                "type": "bridge_inject",
+                "pollImmediately": True,
+                "addReceivedItems": xfer_v11_mid_crates,
+            },
+            {"type": "fast_forward", "untilBridgeSequenceAtLeast": 12, "maxFrames": 240},
+            {"type": "fast_forward", "frames": 5},
+            {
+                "type": "assert",
+                "label": "xfer_v11_mid_crates_granted",
+                "cashEquals": 4250,
+                "skillPointsEquals": 402,
+            },
+            {"type": "spawn_unit", "template": "SupplyDropZoneCrate", "owner": "neutral", "pos": {"anchor": "local_cc", "dx": 0, "dy": 0}},
+            {"type": "fast_forward", "frames": 10},
+            {"type": "assert", "label": "xfer_v11_boosted_crate_300", "cashEquals": 4550},
+            # Capture non-cash TechRepairbay check prior to in-mission .sav save/load
+            {
+                "type": "spawn_unit",
+                "template": "Tank_ChinaInfantryRedguard",
+                "owner": "local",
+                "tag": "xfer_cap_ranger",
+                "pos": {"x": float(laser_repair_tb["position"]["x"]) - 35.0, "y": float(laser_repair_tb["position"]["y"])},
+            },
+            {"type": "fast_forward", "frames": 600},
+            {
+                "type": "command",
+                "verb": "capture",
+                "owner": "local",
+                "tag": "xfer_cap_ranger",
+                "targetNearestTechBuilding": True,
+                "near": {"x": float(laser_repair_tb["position"]["x"]), "y": float(laser_repair_tb["position"]["y"])},
+            },
+            {"type": "fast_forward", "untilCheckComplete": laser_repair_tb["runtimeKey"], "maxFrames": 900},
+            {"type": "fast_forward", "frames": 10},
+            {
+                "type": "assert",
+                "label": "xfer_v11_pre_save_state",
+                "cashEquals": 4550,
+                "skillPointsMin": 402,
+                "capturedBuildingCountEquals": 1,
+                "capturedBuildingComplete": laser_repair_tb["runtimeKey"],
+                "outboundHasCheck": laser_repair_tb["runtimeKey"],
+                "localTemplateCountEquals": {"Tank_ChinaVehicleDozer": 2},
+            },
+            # Execute in-mission .sav save & reload (Xfer v11 Player/ArchipelagoState persistence)
+            {"type": "save_load", "filename": "APFixtureMidFight.sav"},
+            {"type": "fast_forward", "frames": 30},
+            # Re-inject the EXACT same sequence 1..12 history and force bridge poll: MUST produce ZERO double-grants
+            {
+                "type": "bridge_inject",
+                "pollImmediately": True,
+                "addReceivedItems": [],
+            },
+            {"type": "fast_forward", "frames": 45},
+            {
+                "type": "assert",
+                "label": "xfer_v11_post_reload_zero_double_grant",
+                "cashEquals": 4550,
+                "skillPointsMin": 402,
+                "extraBuildersGrantedEquals": 1,
+                "localTemplateCountEquals": {"Tank_ChinaVehicleDozer": 2},
+                "secondaryIncomeBoostPctEquals": 20,
+                "productionMultiplierEquals": 1.25,
+                "templatePurchaseCostEquals": {
+                    "Tank_ChinaTankBattleMaster": 665,
+                    "Tank_ChinaVehicleDozer": 1000,
+                },
+                "capturedBuildingCountEquals": 1,
+                "capturedBuildingComplete": laser_repair_tb["runtimeKey"],
+                "outboundHasCheck": laser_repair_tb["runtimeKey"],
+            },
+            # Inject ONE new post-load crate sequence pair (seq 13..14): MUST grant cleanly once (+$125, +201 XP)
+            {
+                "type": "bridge_inject",
+                "pollImmediately": True,
+                "addReceivedItems": xfer_v11_postload_new_crates,
+            },
+            {"type": "fast_forward", "untilBridgeSequenceAtLeast": 14, "maxFrames": 240},
+            {"type": "fast_forward", "frames": 10},
+            {
+                "type": "assert",
+                "label": "xfer_v11_post_reload_new_crate_single_grant",
+                "cashEquals": 4675,
+                "skillPointsMin": 603,
+                "localTemplateCountEquals": {"Tank_ChinaVehicleDozer": 2},
+                "capturedBuildingCountEquals": 1,
+                "capturedBuildingComplete": laser_repair_tb["runtimeKey"],
+            },
+        ],
+        max_frames=2600,
+    )
+    r08j_sum_path = Path(r08j["outputDir"]) / "summary.json"
+    r08j_sum_doc = (
+        json.loads(r08j_sum_path.read_text(encoding="utf-8"))
+        if r08j_sum_path.is_file()
+        else {}
+    )
+    r08j_counters = (
+        ((r08j_sum_doc.get("telemetry") or {}).get("counters"))
+        or r08j_sum_doc.get("counters")
+        or {}
+    )
+    r08j_ev_path = Path(r08j["outputDir"]) / "events.jsonl"
+    r08j_sp_by_label: dict[str, int] = {}
+    if r08j_ev_path.is_file():
+        last_sp = 0
+        for line in r08j_ev_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if "skillPoints" in ev:
+                last_sp = int(ev["skillPoints"])
+            if ev.get("event") == "assert_result" and ev.get("label") in (
+                "xfer_v11_pre_save_state",
+                "xfer_v11_post_reload_zero_double_grant",
+                "xfer_v11_post_reload_new_crate_single_grant",
+            ):
+                r08j_sp_by_label[str(ev["label"])] = last_sp
+    sp_pre_save = r08j_sp_by_label.get("xfer_v11_pre_save_state", -1)
+    sp_post_reload = r08j_sp_by_label.get("xfer_v11_post_reload_zero_double_grant", -2)
+    sp_post_new = r08j_sp_by_label.get("xfer_v11_post_reload_new_crate_single_grant", -3)
+    r08j_xp_idempotent_ok = (sp_pre_save >= 402) and (sp_post_reload == sp_pre_save) and (sp_post_new == sp_pre_save + 201)
+    r08j_saves_ok = int(r08j_counters.get("saves", 0)) >= 1 and int(r08j_counters.get("loads", 0)) >= 1
+    record(
+        "08j_xfer_v11_filler_and_expanded_save_reload",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08j["passed"] and r08j_saves_ok and r08j_xp_idempotent_ok,
+        (
+            f"Xfer v11 .sav reload (saves={r08j_counters.get('saves', 0)}, loads={r08j_counters.get('loads', 0)}): "
+            f"zero double-grant across Cash/XP Crates ({sp_pre_save}->{sp_post_reload} XP), Extra Dozer, Secondary Income (+20%), "
+            f"Vehicle Discount (-5%), & {laser_repair_tb['runtimeKey']}; post-load crate seq 13..14 granted once ($4550->$4675, {sp_post_reload}->{sp_post_new} XP)"
+        ),
+        {
+            "run": r08j,
+            "counters": r08j_counters,
+            "skillPointsAtAssertions": r08j_sp_by_label,
+            "observedTopLevelWindows": r08j["observedTopLevelWindows"],
+        },
+    )
+
+    # 08k: pair_specific_camps + per_unit runtime + C# Bridge verification across two unlocked generals without cross-general leakage
+    import os as _os
+    import shutil as _shutil
+    import subprocess as _subprocess
+
+    pair_unit_udir = work_dir / "08k_pair_per_unit_udir"
+    if pair_unit_udir.exists():
+        _shutil.rmtree(pair_unit_udir)
+    (pair_unit_udir / "Save").mkdir(parents=True, exist_ok=True)
+    (pair_unit_udir / "Archipelago").mkdir(parents=True, exist_ok=True)
+
+    pair_per_unit_artifacts = b.build_foundry_v3_artifacts(
+        seed_id="hv2-08k-pair-perunit",
+        nonce="hv2-08k-session",
+        starter_generals=[0, 4, 6],
+        camp_check_granularity="per_unit",
+        pair_specific_camps=True,
+        custom_clusters_by_map={"tank": custom_per_camp_tank},
+    )
+    pair_slot_doc = json.loads(pair_per_unit_artifacts["slotBytes"].decode("utf-8"))
+    pair_checks_c00 = pair_slot_doc["maps"]["tank"]["clusters"][0]["pairChecks"]
+    af_units = pair_checks_c00["air_force"]["units"]
+    inf_units = pair_checks_c00["infantry"]["units"]
+    tox_units = pair_checks_c00["toxin"]["units"]
+    af_u1_key, af_u1_id = af_units[0]["runtimeKey"], int(af_units[0]["apLocationId"])
+    af_u2_key, af_u2_id = af_units[1]["runtimeKey"], int(af_units[1]["apLocationId"])
+    inf_u1_key, inf_u1_id = inf_units[0]["runtimeKey"], int(inf_units[0]["apLocationId"])
+    tox_u1_key, tox_u1_id = tox_units[0]["runtimeKey"], int(tox_units[0]["apLocationId"])
+    tox_u2_key, tox_u2_id = tox_units[1]["runtimeKey"], int(tox_units[1]["apLocationId"])
+
+    def _run_bridge_once_08k(arch_dir: Path) -> dict[str, Any]:
+        startupinfo = None
+        cflags = getattr(_subprocess, "CREATE_NO_WINDOW", 0x08000000 if _os.name == "nt" else 0)
+        if _os.name == "nt":
+            startupinfo = _subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= _subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0
+        proc = _subprocess.run(
+            [str(bridge_rt.DOTNET_EXE), str(bridge_rt.BRIDGE_DLL), "--archipelago-dir", str(arch_dir), "--once"],
+            cwd=str(REPO_ROOT),
+            stdin=_subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30.0,
+            creationflags=cflags,
+            startupinfo=startupinfo,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"08k GeneralsAPBridge --once failed: {proc.stderr or proc.stdout}")
+        return json.loads((arch_dir / "Bridge-Inbound.json").read_text(encoding="utf-8"))
+
+    r08k_af = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08k_pair_specific_per_unit_air_force",
+        description="pair_specific_camps + per_unit (General 1: air_force) emits individual gair_force unit runtimeKeys without cross-general leakage",
+        map_name="GC_TankGeneral",
+        player_general="air_force",
+        user_data_dir=pair_unit_udir,
+        artifacts=pair_per_unit_artifacts,
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {"type": "spawn_unit", "template": "ChinaTankOverlord", "owner": "local", "count": 4, "veterancy": 3, "pos": {"anchorCheckId": af_u1_key, "dx": -120, "dy": 0}},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": af_u1_key},
+            {"type": "fast_forward", "untilCheckComplete": af_u1_key, "maxFrames": 360},
+            {
+                "type": "assert",
+                "label": "af_u01_isolated_per_unit",
+                "checkComplete": af_u1_key,
+                "outboundHasCheck": af_u1_key,
+                "checkNotComplete": [
+                    af_u2_key,
+                    tox_u1_key,
+                    tox_u2_key,
+                    inf_u1_key,
+                    "cluster.tank.c00.u01",
+                    "cluster.tank.gair_force.c00.clear",
+                ],
+            },
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": af_u2_key, "allowMissingTarget": True},
+            {"type": "fast_forward", "untilCheckComplete": af_u2_key, "maxFrames": 420},
+            {
+                "type": "assert",
+                "label": "af_u01_and_u02_complete_other_generals_untouched",
+                "checkComplete": [af_u1_key, af_u2_key],
+                "outboundHasCheck": [af_u1_key, af_u2_key],
+                "checkNotComplete": [tox_u1_key, tox_u2_key, inf_u1_key, "cluster.tank.gair_force.c00.clear"],
+            },
+        ],
+        max_frames=1000,
+    )
+
+    inb_after_af = _run_bridge_once_08k(pair_unit_udir / "Archipelago")
+    af_locs_after_bridge = sorted(int(x) for x in inb_after_af.get("completedLocations", []))
+    af_bridge_ok = af_locs_after_bridge == sorted([af_u1_id, af_u2_id])
+
+    pair_per_unit_artifacts_tox = dict(pair_per_unit_artifacts)
+    pair_per_unit_artifacts_tox["inbound"] = inb_after_af
+
+    r08k_tox = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08k_pair_specific_per_unit_toxin",
+        description="pair_specific_camps + per_unit (General 2: toxin) spawns fresh gtoxin defenders while preserving gair_force locations",
+        map_name="GC_TankGeneral",
+        player_general="toxin",
+        user_data_dir=pair_unit_udir,
+        artifacts=pair_per_unit_artifacts_tox,
+        actions=[
+            {"type": "fast_forward", "frames": 30},
+            {
+                "type": "assert",
+                "label": "toxin_pair_units_alive_while_af_persisted",
+                "checkAlive": [tox_u1_key, tox_u2_key],
+                "locationComplete": [af_u1_id, af_u2_id],
+                "locationNotComplete": [tox_u1_id, tox_u2_id, inf_u1_id],
+            },
+            {"type": "spawn_unit", "template": "ChinaTankOverlord", "owner": "local", "count": 4, "veterancy": 3, "pos": {"anchorCheckId": tox_u1_key, "dx": -120, "dy": 0}},
+            {"type": "command", "verb": "force_attack", "combatOnly": True, "targetCheckId": tox_u1_key},
+            {"type": "fast_forward", "untilCheckComplete": tox_u1_key, "maxFrames": 360},
+            {
+                "type": "assert",
+                "label": "toxin_u01_emitted_u02_and_infantry_isolated",
+                "checkComplete": [af_u1_key, af_u2_key, tox_u1_key],
+                "outboundHasCheck": [af_u1_key, af_u2_key, tox_u1_key],
+                "checkNotComplete": [tox_u2_key, inf_u1_key, "cluster.tank.gtoxin.c00.clear"],
+                "locationNotComplete": [tox_u2_id, inf_u1_id],
+            },
+        ],
+        max_frames=900,
+    )
+
+    inb_after_tox = _run_bridge_once_08k(pair_unit_udir / "Archipelago")
+    tox_locs_after_bridge = sorted(int(x) for x in inb_after_tox.get("completedLocations", []))
+    tox_bridge_ok = tox_locs_after_bridge == sorted([af_u1_id, af_u2_id, tox_u1_id])
+
+    record(
+        "08k_pair_specific_camps_per_unit",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08k_af["passed"] and af_bridge_ok and r08k_tox["passed"] and tox_bridge_ok,
+        (
+            f"pair_specific_camps + per_unit verified across air_force ({af_u1_id}, {af_u2_id}) and "
+            f"toxin ({tox_u1_id}; {tox_u2_id} & infantry {inf_u1_id} untouched) via C++ runtime + C# Bridge --once with zero cross-general leakage"
+        ),
+        {
+            "airForceRun": r08k_af,
+            "airForceBridgeLocations": af_locs_after_bridge,
+            "toxinRun": r08k_tox,
+            "toxinBridgeLocations": tox_locs_after_bridge,
+            "observedTopLevelWindows": max(r08k_af["observedTopLevelWindows"], r08k_tox["observedTopLevelWindows"]),
         },
     )
 

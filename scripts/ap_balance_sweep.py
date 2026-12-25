@@ -59,6 +59,11 @@ from worlds.generalszh.slot_data import (  # noqa: E402
 )
 from worlds.generalszh.testing_catalog import MAP_CLUSTER_CENTERS, all_testing_clusters  # noqa: E402
 from ap_bot import MacroBotV2Controller  # noqa: E402
+from ap_bot.army import ArmyManager as _BaseBotArmyManager  # noqa: E402
+from ap_bot.config import MAP_LANDMARKS as _BOT_MAP_LANDMARKS, cc_offset as _bot_cc_offset, distance as _bot_distance  # noqa: E402
+from ap_bot.defense import DefenseManager as _BaseBotDefenseManager  # noqa: E402
+from ap_bot.economy import EconomyManager as _BaseBotEconomyManager  # noqa: E402
+from ap_bot.tactics import TacticsManager as _BaseBotTacticsManager  # noqa: E402
 
 ALL_MAP_KEYS: tuple[str, ...] = (
     "air_force",
@@ -2711,6 +2716,1077 @@ def _stage_breach_probe(
     return sc_path, map_out / kit_id
 
 
+class SweepHardenedEconomyManager(_BaseBotEconomyManager):
+    """Pure Zero Hour macro economy hardening for ap_balance_sweep v2 runs.
+
+    Fixes four pure-Zero-Hour opening/macro failure modes diagnosed in F5-01:
+    1. Air Force Combat Chinook (`AirF_AmericaVehicleChinook`) requires a completed
+       `AirF_AmericaWarFactory` in retail Zero Hour before `SupplyCenter` can queue
+       extra Chinooks; queueing before `fac_done` soft-fails in C++ while draining
+       $1,200 phantom cash from `ctx['cash']` and starving `WarFactory` placement.
+    2. `supply_main` pending-placement cooldown raised from 240f (8s) to 1050f (35s)
+       while builders exist so a Dozer driving to the primary dock never triggers a
+       second $2,000 `supply_main` placement at f+300.
+    3. `emergency_reserve` protects `factoryCost` as soon as `supply_cnt >= 1` (while
+       `supply_main` is still constructing), preventing Barracks spam from draining the
+       opening $6,000 bank before `WarFactory`/`ArmsDealer` can be placed.
+    4. `safe_to_save` counts half of garrisoned defensive infantry toward the 6-defender
+       safety floor so garrisoning 4 Missile Defenders in a Fire Base does not block
+       saving $2,000 for `supply_2`.
+    """
+
+    def __init__(self, g: dict[str, Any], m: dict[str, Any], groups: set[str], mode: str, upgrade_mode: str):
+        super().__init__(g, m, groups, mode, upgrade_mode)
+        self.last_any_capture_frame = -9999
+
+    def _harvester_prereq_ready(self, fac_done: bool) -> bool:
+        if self.g.get("key") == "air_force" or self.g.get("harvester") == "AirF_AmericaVehicleChinook":
+            return fac_done
+        return True
+
+    def _next_power_offset(self, count: int) -> dict[str, Any]:
+        ring = [
+            (-110, -160),
+            (-190, -210),
+            (-260, -160),
+            (-110, -260),
+            (-240, -270),
+            (-320, -210),
+            (-320, -120),
+            (-200, -320),
+        ]
+        fwd, rgt = ring[count % len(ring)]
+        pstart = (float(self.m["pStart"][0]), float(self.m["pStart"][1]))
+        abs_pos = _bot_cc_offset(self.m, fwd, rgt, anchor_xy=pstart, use_absolute=True)
+        if float(abs_pos["x"]) < 185.0 or float(abs_pos["y"]) < 185.0:
+            flipped = _bot_cc_offset(self.m, fwd, -rgt, anchor_xy=pstart, use_absolute=True)
+            if min(float(flipped["x"]), float(flipped["y"])) > min(float(abs_pos["x"]), float(abs_pos["y"])):
+                rgt = -rgt
+                abs_pos = flipped
+        if float(abs_pos["x"]) < 185.0 or float(abs_pos["y"]) < 185.0:
+            return {
+                "x": round(max(185.0, float(abs_pos["x"])), 1),
+                "y": round(max(185.0, float(abs_pos["y"])), 1),
+            }
+        return _bot_cc_offset(self.m, fwd, rgt)
+
+    def maybe_core_infra(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        g = self.g
+        m = self.m
+        frame = ctx["frame"]
+        cash = ctx["cash"]
+        builder_cnt = ctx["builder_cnt"]
+        idle_builders = ctx["idle_builders"]
+        cc_cnt = ctx["cc_cnt"]
+        all_s = ctx["all_structs"]
+        done_s = ctx["done_structs"]
+        wave_u = ctx["wave_u"]
+        income = ctx["supply_income"]
+        is_hold_only = self.mode in ("baseline", "def_only", "def_rpg")
+
+        power_cnt = int(all_s.get(g["power"], 0)) if g.get("power") else 1
+        power_done = True if not g.get("power") else int(done_s.get(g["power"], 0)) >= 1
+        supply_cnt = int(all_s.get(g["supply"], 0))
+        supply_done_cnt = int(done_s.get(g["supply"], 0))
+        supply_done = supply_done_cnt >= 1
+        rax_cnt = int(all_s.get(g["rax"], 0))
+        rax_done = int(done_s.get(g["rax"], 0)) >= 1
+        fac_cnt = int(all_s.get(g["factory"], 0))
+        fac_done = int(done_s.get(g["factory"], 0)) >= 1
+        strat_cnt = int(all_s.get(g["strategy"], 0))
+        strat_done = int(done_s.get(g["strategy"], 0)) >= 1
+        alt_cnt = int(all_s.get(g["altMoney"], 0))
+        alt_done = int(done_s.get(g["altMoney"], 0)) >= 1
+        sw_cnt = int(all_s.get(g["superweapon"], 0))
+
+        pdx, pdy = m["primaryDock"]
+        sdx, sdy = m["secondaryDock"]
+        dock_hazard = bool(m.get("openingStrikeDockHazard"))
+        tight_opening = (frame < 1800 and ctx["initial_cash"] < 8000)
+        core_defenses_up = bool(ctx["has_core_defenses"])
+        status_doc = ctx.get("status") or {}
+        home_boxes = int(status_doc.get("homeSupplyBoxesRemaining", 400))
+
+        need_home_supply = (
+            supply_cnt == 0
+            and power_done
+            and (
+                frame < 3600
+                or home_boxes > 0
+                or ("Shared_WarFactoriesArmsDealers" in self.groups and fac_cnt == 0)
+            )
+        )
+        build_gap = 210 if idle_builders >= 2 else 300
+        gla_borrow_missing_core = (
+            self.faction == "gla"
+            and idle_builders == 0
+            and (frame - self.last_build_frame) >= 600
+            and (
+                (need_home_supply and frame >= 1200 and builder_cnt >= 2)
+                or (
+                    supply_done
+                    and builder_cnt >= 5
+                    and (rax_cnt == 0 or ("Shared_WarFactoriesArmsDealers" in self.groups and fac_cnt == 0))
+                )
+            )
+        )
+        can_build_struct = (idle_builders > 0 and ((frame - self.last_build_frame) >= build_gap)) or gla_borrow_missing_core
+        supply_retry_gap = 450 if builder_cnt > 0 else 240
+        harv_tmpl = g.get("harvester", "")
+        harv_cost = int(g.get("harvesterCost", 0))
+        harv_prereq_ok = self._harvester_prereq_ready(fac_done)
+
+        sd_dist = _bot_distance(sdx, sdy, m["pStart"][0], m["pStart"][1])
+        sd_enemy_dist = _bot_distance(sdx, sdy, m["enemyCenter"][0], m["enemyCenter"][1])
+        pd_sd_dist = _bot_distance(sdx, sdy, pdx, pdy)
+        map_has_safe_second_dock = (
+            not bool(m.get("waterBarrier"))
+            and pd_sd_dist >= 220.0
+            and 220.0 <= sd_dist <= 1550.0
+            and sd_enemy_dist >= 900.0
+        )
+        is_single_dock_layout = not map_has_safe_second_dock
+
+        # Seed opening/emergency reserve upfront so early returns in steps 1..4 still protect
+        # Supply/Barracks/WarFactory cash in APM slot #2 (ArmyManager / DefenseManager),
+        # plus a $200 single-dock GLA worker-lifeline reserve after f=4500 so an Anthrax Bomb / A-10
+        # wipe of fragile infantry workers never leaves <$200 for urgent_rebuild_builder.
+        initial_emergency_reserve = 0
+        if harv_tmpl and harv_prereq_ok and supply_done_cnt >= 1 and ctx["harvester_cnt"] == 0 and harv_cost > 0:
+            initial_emergency_reserve = harv_cost
+        elif need_home_supply:
+            initial_emergency_reserve = g["supplyCost"]
+        elif rax_cnt == 0 and power_done:
+            initial_emergency_reserve = g["raxCost"]
+        elif "Shared_WarFactoriesArmsDealers" in self.groups and fac_cnt == 0 and supply_cnt >= 1:
+            initial_emergency_reserve = g["factoryCost"]
+        elif self.faction == "gla" and is_single_dock_layout and frame >= 4500 and builder_cnt > 0 and cc_cnt > 0:
+            initial_emergency_reserve = int(g["builderCost"])
+        ctx["emergency_reserve"] = initial_emergency_reserve
+        ctx.setdefault("save_reserve", 0)
+        ctx["save_for_second_def"] = False
+
+        def emit_struct(tmpl: str, pos: dict[str, Any], cost: int, label: str, tag: str = "") -> dict[str, Any]:
+            self.last_build_frame = frame
+            ctx["cash"] -= cost
+            ctx["idle_builders"] = max(0, ctx["idle_builders"] - 1)
+            self.build_slots += 1
+            eff_pos = pos
+            if eff_pos.get("anchor") == "local_cc" and ctx["cc_cnt"] <= 0:
+                ax, ay = ctx["base_anchor"]
+                eff_pos = {
+                    "x": round(ax + float(eff_pos.get("dx", 0.0)), 1),
+                    "y": round(ay + float(eff_pos.get("dy", 0.0)), 1),
+                }
+            req_idle = not (
+                gla_borrow_missing_core and tag in ("supply_main", "rax_1", "fac_1")
+            )
+            act: dict[str, Any] = {
+                "type": "build",
+                "template": tmpl,
+                "pos": eff_pos,
+                "instantComplete": False,
+                "autoFindLocation": True,
+                "requireIdleBuilder": req_idle,
+                "softFailOnPlacement": True,
+            }
+            if tag:
+                act["tag"] = tag
+            ctx["note"](f"build {label} ({tmpl})")
+            return act
+
+        # 1. Opening Power / Supply / Barracks
+        sup_pos = (
+            {"x": 394.0, "y": 509.0}
+            if m.get("mapName") == "GC_LaserGeneral"
+            else {"x": pdx, "y": pdy}
+        )
+        if self.faction in ("usa", "china"):
+            if can_build_struct and power_cnt == 0 and cash >= g["powerCost"]:
+                return emit_struct(g["power"], self._next_power_offset(0), g["powerCost"], "pp_1", tag="pp_1")
+            if (
+                can_build_struct
+                and need_home_supply
+                and (not dock_hazard or frame >= 900)
+                and (frame - self.last_supply_attempt_frame >= supply_retry_gap)
+                and cash >= g["supplyCost"]
+            ):
+                self.last_supply_attempt_frame = frame
+                return emit_struct(g["supply"], sup_pos, g["supplyCost"], "supply_main", tag="supply_main")
+            if can_build_struct and rax_cnt == 0 and power_done and cash >= g["raxCost"]:
+                return emit_struct(g["rax"], _bot_cc_offset(m, -20, 200), g["raxCost"], "rax_1", tag="rax_1")
+        else:
+            if not self.did_initial_dozer_order and builder_cnt < 3 and cc_cnt > 0 and cash >= g["builderCost"] + 500:
+                self.did_initial_dozer_order = True
+                self.last_builder_train_frame = frame
+                ctx["cash"] -= g["builderCost"]
+                ctx["note"](f"train opening worker ({g['builder']})")
+                return {"type": "build", "template": g["builder"], "softFailOnQueue": True}
+            is_laser_map = m.get("mapName") == "GC_LaserGeneral"
+            if (
+                is_laser_map
+                and can_build_struct
+                and need_home_supply
+                and (frame - self.last_supply_attempt_frame >= supply_retry_gap)
+                and cash >= g["supplyCost"]
+            ):
+                self.last_supply_attempt_frame = frame
+                return emit_struct(g["supply"], sup_pos, g["supplyCost"], "supply_main", tag="supply_main")
+            rax_pos = (
+                _bot_cc_offset(m, -20, 200)
+                if is_laser_map
+                else (_bot_cc_offset(m, -40, -180) if dock_hazard else _bot_cc_offset(m, 140, 80))
+            )
+            if can_build_struct and rax_cnt == 0 and cash >= g["raxCost"]:
+                return emit_struct(g["rax"], rax_pos, g["raxCost"], "rax_1", tag="rax_1")
+            if (
+                can_build_struct
+                and need_home_supply
+                and (not dock_hazard or frame >= 900)
+                and (frame - self.last_supply_attempt_frame >= supply_retry_gap)
+                and cash >= g["supplyCost"]
+            ):
+                self.last_supply_attempt_frame = frame
+                return emit_struct(g["supply"], sup_pos, g["supplyCost"], "supply_main", tag="supply_main")
+
+        # 2. Extra builders (2 Dozers for USA/China once core defenses + 2 harvesters are online on tight AP cash floors;
+        #    6-7 Workers for GLA + dedicated CommandCenter builder when all workers are ferrying supplies)
+        gla_needs_dedicated_builder = (
+            self.faction == "gla"
+            and supply_done
+            and idle_builders == 0
+            and int(ctx.get("harvester_cnt", 0)) >= 4
+        )
+        target_builders = (
+            2
+            if self.faction in ("usa", "china")
+            else (9 if gla_needs_dedicated_builder else (7 if not is_hold_only else 6))
+        )
+        usa_china_dozer2_ready = (
+            ctx["initial_cash"] >= 8000
+            or builder_cnt < 1
+            or (
+                core_defenses_up
+                and (fac_done or "Shared_WarFactoriesArmsDealers" not in self.groups)
+                and (int(ctx.get("harvester_cnt", 0)) >= 2 or income >= 4500)
+            )
+            or cash >= 2600
+        )
+        builder_cash_pad = 150 if gla_needs_dedicated_builder else (900 if tight_opening else 200)
+        allow_extra_builder = (
+            cc_cnt > 0
+            and builder_cnt < target_builders
+            and (frame - self.last_builder_train_frame) >= (210 if self.faction == "gla" else 450)
+            and cash >= g["builderCost"] + builder_cash_pad
+            and supply_done
+            and (self.faction == "gla" or usa_china_dozer2_ready)
+            and (
+                self.faction == "gla"
+                or (not tight_opening and rax_cnt >= 1)
+                or income >= 2000
+                or cash >= 2200
+            )
+        )
+        if allow_extra_builder and (wave_u == 0 or builder_cnt < 2 or gla_needs_dedicated_builder):
+            self.last_builder_train_frame = frame
+            ctx["cash"] -= g["builderCost"]
+            ctx["note"](f"train builder #{builder_cnt + 1} ({g['builder']})")
+            b_act: dict[str, Any] = {"type": "build", "template": g["builder"], "softFailOnQueue": True}
+            if gla_needs_dedicated_builder and cc_cnt > 0:
+                b_act["producerTemplate"] = f"{g['prefix']}GLACommandCenter"
+            return b_act
+
+        # 3. Harvester saturation (only when faction prerequisite is actually satisfied!)
+        # Mandatory first 2 harvesters on supply_main train with zero excess buffer so Air Force Chinook #2
+        # never gets starved by continuous Humvee/infantry spending once WarFactory completes.
+        harv_tmpl = g.get("harvester", "")
+        harv_cost = int(g.get("harvesterCost", 0))
+        harv_prereq_ok = self._harvester_prereq_ready(fac_done)
+        max_harv = 4 if self.faction == "usa" else 5
+        target_harv = min(max_harv, 2 * supply_done_cnt) if (harv_tmpl and harv_prereq_ok and supply_done_cnt >= 1 and harv_cost > 0) else 0
+        if target_harv > 0 and ctx["harvester_cnt"] < target_harv:
+            under_two_harv = ctx["harvester_cnt"] < min(2, target_harv)
+            harv_gap = 270 if under_two_harv else 420
+            harv_pad = 0 if under_two_harv else (500 if tight_opening else 250)
+            if (
+                (frame - self.last_harvester_train_frame) >= harv_gap
+                and cash >= harv_cost + harv_pad
+                and (wave_u == 0 or under_two_harv)
+            ):
+                self.last_harvester_train_frame = frame
+                ctx["cash"] -= harv_cost
+                ctx["note"](f"train harvester #{ctx['harvester_cnt'] + 1}/{target_harv} ({harv_tmpl})")
+                return {"type": "build", "template": harv_tmpl, "softFailOnQueue": True}
+
+        # 4. Proactive Power Plants (USA/China) — never double-queue while a PP is already building unless in active brownout!
+        sw_margin = 10 if ("Shared_Superweapons" in self.groups and strat_done and sw_cnt == 0) else 2
+        unfinished_pp = max(0, power_cnt - int(done_s.get(g["power"], 0))) if g.get("power") else 0
+        in_brownout = not bool(status_doc.get("hasSufficientPower", True))
+        if (
+            can_build_struct
+            and self.faction in ("usa", "china")
+            and power_done
+            and supply_cnt >= 1
+            and (in_brownout or unfinished_pp == 0)
+            and self._power_deficit_risk(all_s, status=ctx.get("status"), extra_margin=sw_margin)
+        ):
+            avail_pp = cash if in_brownout else max(0, cash - initial_emergency_reserve - int(ctx.get("save_reserve", 0)))
+            if avail_pp >= g["powerCost"] + (0 if in_brownout else 150) and power_cnt < 14:
+                return emit_struct(g["power"], self._next_power_offset(power_cnt), g["powerCost"], f"pp_{power_cnt + 1}")
+
+        # Continuous opening & emergency reserve: keep factoryCost protected even while supply_main is still under construction!
+        emergency_reserve = 0
+        if harv_tmpl and harv_prereq_ok and supply_done_cnt >= 1 and ctx["harvester_cnt"] == 0 and harv_cost > 0:
+            emergency_reserve = harv_cost
+            if cash >= harv_cost and (frame - self.last_harvester_train_frame) >= 240:
+                self.last_harvester_train_frame = frame
+                ctx["cash"] -= harv_cost
+                ctx["emergency_reserve"] = emergency_reserve
+                ctx["save_reserve"] = 0
+                ctx["note"](f"emergency_harvester ({harv_tmpl})")
+                return {"type": "build", "template": harv_tmpl, "softFailOnQueue": True}
+        elif need_home_supply:
+            emergency_reserve = g["supplyCost"]
+        elif rax_cnt == 0 and power_done:
+            emergency_reserve = g["raxCost"]
+        elif "Shared_WarFactoriesArmsDealers" in self.groups and fac_cnt == 0 and supply_cnt >= 1:
+            emergency_reserve = g["factoryCost"]
+        elif self.faction == "gla" and is_single_dock_layout and frame >= 4500 and builder_cnt > 0 and cc_cnt > 0:
+            emergency_reserve = int(g["builderCost"])
+
+        supply_2_eligible = (
+            not is_hold_only
+            and map_has_safe_second_dock
+            and (supply_cnt == 1 or (supply_cnt == 0 and frame >= 3600 and home_boxes <= 0))
+            and power_done
+            and self.expand_attempts < 2
+        )
+
+        save_reserve = 0
+        ground_siege_cnt = int(ctx.get("ground_siege_cnt", 0))
+        mobile_cnt = int(ctx.get("mobile_combat_cnt", ctx["army_cnt"]))
+        garr_inf_cnt = int(ctx.get("garrisoned_inf_cnt", 0))
+        def_sec_cnt = int(all_s.get(g["defSec"], 0)) if g.get("defSec") else 1
+        def_aa_cnt = int(all_s.get(g["defAA"], 0)) if g.get("defAA") else 1
+        turret_cnt = (int(done_s.get(g["defSec"], 0)) if g.get("defSec") else 0) + (
+            int(done_s.get(g["defAA"], 0)) if g.get("defAA") else 0
+        )
+        effective_defenders = mobile_cnt + garr_inf_cnt + (2 * turret_cnt)
+        cc_hp_pct = float(ctx.get("cc_hp_pct", float(status_doc.get("commandCenterHpPct", 100.0))))
+        single_dock_map = (not supply_2_eligible) and (supply_cnt <= 1)
+        safe_to_save = (wave_u == 0) and (cc_hp_pct >= 90.0) and (effective_defenders >= 6)
+
+        # Priority save #0: mandatory 2nd harvester on home Supply Center once prerequisite is online!
+        # Priority save #1: keep at least 1 defSec + 1 defAA alive (including rebuilding a destroyed StingerSite / Patriot!).
+        need_core_def_save = (
+            "Shared_BaseDefenses" in self.groups
+            and rax_done
+            and (fac_cnt >= 1 or "Shared_WarFactoriesArmsDealers" not in self.groups)
+            and (def_sec_cnt < 1 or def_aa_cnt < 1)
+        )
+        gla_lifeline_only = (
+            self.faction == "gla"
+            and is_single_dock_layout
+            and frame >= 4500
+            and builder_cnt > 0
+            and cc_cnt > 0
+            and emergency_reserve == int(g["builderCost"])
+        )
+        no_blocking_emerg = (emergency_reserve == 0) or gla_lifeline_only
+        if (
+            no_blocking_emerg
+            and target_harv >= 2
+            and ctx["harvester_cnt"] < 2
+            and cc_hp_pct >= 70.0
+            and wave_u <= 3
+        ):
+            save_reserve = harv_cost
+        elif (
+            no_blocking_emerg
+            and need_core_def_save
+            and cc_hp_pct >= 65.0
+            and wave_u <= 3
+        ):
+            save_reserve = (g["defSecCost"] + 50) if def_sec_cnt < 1 else (g["defAACost"] + 50)
+        elif (
+            no_blocking_emerg
+            and not is_hold_only
+            and core_defenses_up
+            and supply_2_eligible
+            and fac_done
+            and (self.faction == "gla" or ctx["harvester_cnt"] >= 2)
+            and (
+                safe_to_save
+                or (home_boxes <= 110 and wave_u <= 1 and cc_hp_pct >= 75.0 and effective_defenders >= 5)
+            )
+        ):
+            save_reserve = g["supplyCost"]
+        elif no_blocking_emerg and not is_hold_only and core_defenses_up and safe_to_save:
+            strat_req_g = "Shared_BaseDefenses" if self.faction == "china" else "Shared_StrategyBuildings"
+            target_alt = 1 if self.faction == "china" else 3
+            hacker_tmpl_m = g.get("hacker", "")
+            hacker_cnt_m = int(ctx["army_tmpls"].get(hacker_tmpl_m, 0)) if hacker_tmpl_m else 0
+            china_hackers_ok = (self.faction != "china") or (not hacker_tmpl_m) or (hacker_cnt_m >= 4)
+            siege_ready = (
+                ground_siege_cnt >= 2
+                or g.get("siege") == g.get("heli")
+                or ("Shared_Artillery" not in self.groups and "Tank" not in str(g.get("siege", "")))
+            )
+            sw_army_ready = (
+                (mobile_cnt >= 12 and (ground_siege_cnt >= 3 or g.get("siege") == g.get("heli")))
+                or cash >= int(g["superweaponCost"] * 0.65)
+            )
+            need_gla_second_def_save = (
+                self.faction == "gla"
+                and is_single_dock_layout
+                and "Shared_BaseDefenses" in self.groups
+                and rax_done
+                and fac_done
+                and mobile_cnt >= 7
+                and (def_sec_cnt < 2 or def_aa_cnt < 2)
+            )
+            if supply_2_eligible and fac_done:
+                save_reserve = g["supplyCost"]
+            elif need_gla_second_def_save:
+                save_reserve = (g["defSecCost"] + 250) if def_sec_cnt < 2 else (g["defAACost"] + 250)
+                ctx["save_for_second_def"] = True
+            elif fac_done and strat_cnt == 0 and strat_req_g in self.groups:
+                save_reserve = g["strategyCost"]
+            elif (
+                strat_done
+                and "Shared_AltMoneyBuildings" in self.groups
+                and alt_cnt < min(2, target_alt)
+                and (single_dock_map or siege_ready)
+            ):
+                save_reserve = g["altMoneyCost"]
+            elif (
+                strat_done
+                and "Shared_Superweapons" in self.groups
+                and sw_cnt < 1
+                and (alt_done or "Shared_AltMoneyBuildings" not in self.groups)
+                and china_hackers_ok
+                and sw_army_ready
+            ):
+                save_reserve = g["superweaponCost"]
+
+        ctx["emergency_reserve"] = emergency_reserve
+        ctx["save_reserve"] = save_reserve
+
+        # 5. War Factory / Arms Dealer (tucked slightly behind CC flank so forward bunkers/tunnels tank incoming waves first)
+        if (
+            can_build_struct
+            and "Shared_WarFactoriesArmsDealers" in self.groups
+            and supply_done
+            and fac_cnt == 0
+            and cash >= g["factoryCost"] + 100
+        ):
+            return emit_struct(g["factory"], _bot_cc_offset(m, -110, 190), g["factoryCost"], "fac_1", tag="fac_1")
+
+        if not core_defenses_up and "Shared_BaseDefenses" in self.groups:
+            return None
+
+        # 6. Second Supply Dock expansion (only once standing army is solid so expansion never feeds an incoming wave!)
+        expand_pad = 0 if home_boxes <= 110 else 150
+        if (
+            can_build_struct
+            and supply_2_eligible
+            and fac_done
+            and (self.faction == "gla" or ctx["harvester_cnt"] >= 2)
+            and (frame >= 1800 or cash >= 2200)
+            and (frame - self.last_expand_attempt_frame) >= 600
+            and (wave_u == 0 or (home_boxes <= 110 and wave_u <= 1))
+            and effective_defenders >= 5
+            and cash >= g["supplyCost"] + expand_pad
+        ):
+            self.last_expand_attempt_frame = frame
+            self.expand_attempts += 1
+            return emit_struct(g["supply"], {"x": sdx, "y": sdy}, g["supplyCost"], "supply_2", tag="supply_2")
+
+        # 7. Tech / Strategy Center / Propaganda Center / Palace
+        strat_req = "Shared_BaseDefenses" if self.faction == "china" else "Shared_StrategyBuildings"
+        if (
+            can_build_struct
+            and strat_req in self.groups
+            and fac_done
+            and strat_cnt == 0
+            and cash >= g["strategyCost"] + 150
+        ):
+            return emit_struct(g["strategy"], _bot_cc_offset(m, -140, -140), g["strategyCost"], "strat_1", tag="strat_1")
+
+        # 8. Second War Factory / Arms Dealer
+        if (
+            can_build_struct
+            and not is_hold_only
+            and "Shared_WarFactoriesArmsDealers" in self.groups
+            and fac_done
+            and fac_cnt == 1
+            and frame >= 5400
+            and wave_u <= 2
+            and (supply_cnt >= 2 or income >= 10000 or cash >= g["factoryCost"] + 1200)
+            and cash >= g["factoryCost"] + 600
+        ):
+            return emit_struct(g["factory"], _bot_cc_offset(m, -120, 310), g["factoryCost"], "fac_2", tag="fac_2")
+
+        # 9. Secondary Income Buildings
+        if can_build_struct and "Shared_AltMoneyBuildings" in self.groups and strat_done and not is_hold_only:
+            target_alt = 1 if self.faction == "china" else 3
+            pad = 150 if alt_cnt < min(2, target_alt) else 400
+            if alt_cnt < target_alt and cash >= g["altMoneyCost"] + pad:
+                return emit_struct(g["altMoney"], self._next_alt_offset(alt_cnt), g["altMoneyCost"], f"alt_{alt_cnt + 1}")
+
+        # 10. Superweapon
+        if can_build_struct and "Shared_Superweapons" in self.groups and strat_done and wave_u == 0:
+            sw_target = 2 if g["key"] == "superweapon" else 1
+            pad = 150 if sw_cnt == 0 else 700
+            if sw_cnt < sw_target and cash >= g["superweaponCost"] + pad:
+                return emit_struct(
+                    g["superweapon"],
+                    _bot_cc_offset(m, -260 - (sw_cnt * 100), -100 - (sw_cnt * 80)),
+                    g["superweaponCost"],
+                    f"sw_{sw_cnt + 1}",
+                    tag=f"sw_{sw_cnt + 1}",
+                )
+
+        # 11. China Hackers
+        hacker_tmpl = g.get("hacker", "")
+        if (
+            self.faction == "china"
+            and hacker_tmpl
+            and "Shared_MiscInfantry" in self.groups
+            and rax_done
+            and strat_done
+            and not is_hold_only
+            and (alt_done or ctx["army_cnt"] >= 10)
+        ):
+            hacker_cnt = int(ctx["army_tmpls"].get(hacker_tmpl, 0))
+            target_hackers = 8 if alt_done else 3
+            h_pad = 150 if alt_done else 750
+            if hacker_cnt < target_hackers and cash >= g["hackerCost"] + h_pad and (frame - self.last_hacker_frame) >= 360:
+                self.last_hacker_frame = frame
+                ctx["cash"] -= g["hackerCost"]
+                ctx["note"](f"train hacker #{hacker_cnt + 1}")
+                return {"type": "build", "template": hacker_tmpl, "softFailOnQueue": True}
+
+        return None
+
+    def maybe_urgent_builder(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        act = super().maybe_urgent_builder(ctx)
+        if act is not None and self.faction == "gla" and int(ctx.get("cc_cnt", 0)) > 0:
+            act = dict(act)
+            act["producerTemplate"] = f"{self.g['prefix']}GLACommandCenter"
+        return act
+
+    def maybe_capture_or_hack(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        g = self.g
+        frame = ctx["frame"]
+        army_tmpls = ctx["army_tmpls"]
+        wave_u = ctx["wave_u"]
+        status_doc = ctx.get("status") or {}
+        has_cap = bool(status_doc.get("hasCaptureUpgrade", False))
+        live_rifle = int(army_tmpls.get(g["rifle"], 0))
+        cap_cooldown = 900 if live_rifle <= 1 else 420
+        if (
+            has_cap
+            and live_rifle > 0
+            and ctx["ungarrisoned_inf"] >= 1
+            and wave_u <= 4
+            and frame >= 1500
+            and (frame - self.last_any_capture_frame) >= cap_cooldown
+        ):
+            anchor = ctx["base_anchor"]
+            wc = ctx.get("wave_centroid")
+            oil_candidates = []
+            other_candidates = []
+            has_any_uncaptured_oil = False
+            max_dist = 2400.0 if ctx.get("pushing") else 1600.0
+            for tb in ctx.get("tech_buildings") or []:
+                if tb.get("owner") not in ("neutral", "other"):
+                    continue
+                tx, ty = float(tb["x"]), float(tb["y"])
+                d = _bot_distance(anchor[0], anchor[1], tx, ty)
+                if d > max_dist:
+                    continue
+                is_oil = "Oil" in str(tb.get("template", ""))
+                if is_oil:
+                    has_any_uncaptured_oil = True
+                tid = int(tb["objectId"])
+                if self.capture_attempt_count.get(tid, 0) >= 2:
+                    continue
+                if (frame - self.last_capture_attempt.get(tid, -9999)) < 1500:
+                    continue
+                if wave_u > 0 and isinstance(wc, dict) and "x" in wc and "y" in wc:
+                    if _bot_distance(float(wc["x"]), float(wc["y"]), tx, ty) < 450.0:
+                        continue
+                if is_oil:
+                    oil_candidates.append((d, tb))
+                else:
+                    other_candidates.append((d, tb))
+            chosen_pool = oil_candidates if oil_candidates else ([] if (has_any_uncaptured_oil and frame < 9000) else other_candidates)
+            if chosen_pool:
+                chosen_pool.sort(key=lambda item: item[0])
+                _, tb = chosen_pool[0]
+                tid = int(tb["objectId"])
+                tx, ty = float(tb["x"]), float(tb["y"])
+                self.last_any_capture_frame = frame
+                self.last_capture_attempt[tid] = frame
+                self.capture_attempt_count[tid] = self.capture_attempt_count.get(tid, 0) + 1
+                ctx["note"](f"capture {tb['template']} id={tid}")
+                return {
+                    "type": "command",
+                    "verb": "capture",
+                    "template": g["rifle"],
+                    "near": {"x": tx, "y": ty},
+                    "idleOnly": True,
+                    "excludeGarrisoned": True,
+                    "canCaptureOnly": True,
+                    "maxCount": 1,
+                    "targetObjectId": tid,
+                    "allowEmptySelector": True,
+                    "allowMissingTarget": True,
+                    "allowUnable": True,
+                }
+        # Only fall back to base Lotus/Hacker logic for China; never fall back to unguarded cross-map rifle captures!
+        if self.faction == "china":
+            return super().maybe_capture_or_hack(ctx)
+        return None
+
+
+def _count_uncaptured_nearby_tech(
+    ctx: dict[str, Any],
+    max_dist: float = 1600.0,
+    attempt_counts: dict[int, int] | None = None,
+) -> int:
+    anchor = ctx.get("base_anchor")
+    if not anchor:
+        return 0
+    cnt = 0
+    for tb in ctx.get("tech_buildings") or []:
+        if tb.get("owner") not in ("neutral", "other"):
+            continue
+        tid = int(tb.get("objectId", -1))
+        if attempt_counts is not None and attempt_counts.get(tid, 0) >= 2:
+            continue
+        tx, ty = float(tb["x"]), float(tb["y"])
+        if _bot_distance(anchor[0], anchor[1], tx, ty) <= max_dist:
+            cnt += 1
+    return cnt
+
+
+class SweepHardenedDefenseManager(_BaseBotDefenseManager):
+    """Enforces emergency_reserve on defenses, prioritizes USA FireBase / GLA TunnelNetwork, preserves capture rifle, and repairs under trickle."""
+
+    def maybe_build_defense(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        if "Shared_BaseDefenses" not in self.groups:
+            return None
+        g = self.g
+        m = self.m
+        frame = ctx["frame"]
+        cash = ctx["cash"]
+        aa_cnt = int(ctx["all_structs"].get(g["defAA"], 0))
+        sec_cnt = int(ctx["all_structs"].get(g["defSec"], 0))
+        gla_borrow_missing_def1 = (
+            self.faction == "gla"
+            and ctx["idle_builders"] <= 0
+            and int(ctx.get("builder_cnt", 0)) >= 5
+            and int(ctx["done_structs"].get(g["supply"], 0)) >= 1
+            and (sec_cnt < 1 or aa_cnt < 1)
+            and (frame - self.last_def_build_frame) >= 600
+        )
+        if ctx["idle_builders"] <= 0 and not gla_borrow_missing_def1:
+            return None
+        if int(ctx["done_structs"].get(g["rax"], 0)) < 1:
+            return None
+        if (frame - self.last_def_build_frame) < 270:
+            return None
+
+        emerg = int(ctx.get("emergency_reserve", 0))
+        avail_emerg = max(0, cash - emerg)
+        spendable = max(0, cash - emerg - int(ctx.get("save_reserve", 0)))
+        avail_def2 = avail_emerg if bool(ctx.get("save_for_second_def")) else spendable
+
+        fac_up = int(ctx["all_structs"].get(g["factory"], 0)) >= 1 or "Shared_WarFactoriesArmsDealers" not in self.groups
+
+        if self.mode in ("def_only", "def_rpg"):
+            aa_goal, sec_goal = 7, 3
+        else:
+            aa_goal = 4 if self.faction == "usa" else (5 if frame < 9000 else 6)
+            sec_goal = 3
+
+        aa_offsets = [
+            (230, -110),
+            (230, 120),
+            (290, 0),
+            (250, -230),
+            (250, 240),
+            (180, -300),
+            (340, -140),
+            (340, 140),
+        ]
+        sec_offsets = [(160, -150), (160, 160), (240, 10)]
+
+        def emit_def(tmpl: str, fwd: float, rgt: float, cost: int, label: str, *, req_idle: bool = True) -> dict[str, Any]:
+            self.last_def_build_frame = frame
+            ctx["cash"] -= cost
+            ctx["idle_builders"] = max(0, ctx["idle_builders"] - 1)
+            ctx["note"](f"build {label} ({tmpl})")
+            return {
+                "type": "build",
+                "template": tmpl,
+                "pos": _bot_cc_offset(m, fwd, rgt, anchor_xy=ctx["base_anchor"], use_absolute=(ctx["cc_cnt"] <= 0)),
+                "instantComplete": False,
+                "autoFindLocation": True,
+                "requireIdleBuilder": req_idle,
+                "softFailOnPlacement": True,
+            }
+
+        if self.faction in ("usa", "gla"):
+            # USA FireBase (0 power + anti-infantry cannon + 4 protected Missile Defenders) and
+            # GLA TunnelNetwork (heals + anti-ground gun + free RPGs) come FIRST to avoid USA
+            # 2-Patriot low-power brown-outs and GLA Stinger infantry snipes!
+            if sec_cnt < 1 and avail_emerg >= g["defSecCost"] + 50:
+                fwd, rgt = sec_offsets[0]
+                return emit_def(g["defSec"], fwd, rgt, g["defSecCost"], "defSec #1", req_idle=(not gla_borrow_missing_def1))
+            if aa_cnt < 1 and avail_emerg >= g["defAACost"] + 50:
+                fwd, rgt = aa_offsets[0]
+                return emit_def(g["defAA"], fwd, rgt, g["defAACost"], "defAA #1", req_idle=(not gla_borrow_missing_def1))
+            if gla_borrow_missing_def1:
+                return None
+            if not fac_up:
+                return None
+            if sec_cnt < 2 and avail_def2 >= g["defSecCost"] + 250:
+                fwd, rgt = sec_offsets[1]
+                return emit_def(g["defSec"], fwd, rgt, g["defSecCost"], "defSec #2")
+            if aa_cnt < min(2, aa_goal) and avail_def2 >= g["defAACost"] + 250:
+                fwd, rgt = aa_offsets[aa_cnt % len(aa_offsets)]
+                return emit_def(g["defAA"], fwd, rgt, g["defAACost"], f"defAA #{aa_cnt + 1}")
+            if sec_cnt < sec_goal and spendable >= g["defSecCost"] + 350:
+                fwd, rgt = sec_offsets[sec_cnt % len(sec_offsets)]
+                return emit_def(g["defSec"], fwd, rgt, g["defSecCost"], f"defSec #{sec_cnt + 1}")
+            if aa_cnt < aa_goal and spendable >= g["defAACost"] + 450:
+                fwd, rgt = aa_offsets[aa_cnt % len(aa_offsets)]
+                return emit_def(g["defAA"], fwd, rgt, g["defAACost"], f"defAA #{aa_cnt + 1}")
+            return None
+
+        # China: Gattling Cannon shreds infantry & air; strictly respect avail_emerg!
+        if aa_cnt < min(2, aa_goal) and avail_emerg >= g["defAACost"] + 100:
+            fwd, rgt = aa_offsets[aa_cnt % len(aa_offsets)]
+            return emit_def(g["defAA"], fwd, rgt, g["defAACost"], f"defAA #{aa_cnt + 1}")
+        if sec_cnt < 1 and avail_emerg >= g["defSecCost"] + 100:
+            fwd, rgt = sec_offsets[0]
+            return emit_def(g["defSec"], fwd, rgt, g["defSecCost"], "defSec #1")
+        if not fac_up:
+            return None
+        if aa_cnt < aa_goal and spendable >= g["defAACost"] + 450:
+            fwd, rgt = aa_offsets[aa_cnt % len(aa_offsets)]
+            return emit_def(g["defAA"], fwd, rgt, g["defAACost"], f"defAA #{aa_cnt + 1}")
+        if sec_cnt < sec_goal and spendable >= g["defSecCost"] + 450:
+            fwd, rgt = sec_offsets[sec_cnt % len(sec_offsets)]
+            return emit_def(g["defSec"], fwd, rgt, g["defSecCost"], f"defSec #{sec_cnt + 1}")
+        return None
+
+    def maybe_garrison(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        status_doc = ctx.get("status") or {}
+        has_cap = bool(status_doc.get("hasCaptureUpgrade", False))
+        need_cap_rifle = has_cap and _count_uncaptured_nearby_tech(ctx) > 0
+        if not need_cap_rifle:
+            return super().maybe_garrison(ctx)
+        live_rifle = int((ctx.get("army_tmpls") or {}).get(self.g["rifle"], 0))
+        if live_rifle <= 0:
+            return super().maybe_garrison(ctx)
+        # Keep 1 rifle outside bunkers while nearby tech/oil buildings remain uncaptured.
+        shadow_ctx = dict(ctx)
+        shadow_tmpls = dict(ctx.get("army_tmpls") or {})
+        shadow_tmpls[self.g["rifle"]] = max(0, live_rifle - 1)
+        shadow_ctx["army_tmpls"] = shadow_tmpls
+        shadow_ctx["ungarrisoned_inf"] = max(0, int(ctx["ungarrisoned_inf"]) - 1)
+        return super().maybe_garrison(shadow_ctx)
+
+    def maybe_repair(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        act = super().maybe_repair(ctx)
+        if act is not None:
+            return act
+        # Allow repairing hurt structures (< 80% HP) even during light wave trickle (wave_u <= 3)
+        # so continuous 1-2 unit pokes never prevent CommandCenter / Tunnel / ArmsDealer repairs.
+        if ctx["idle_builders"] <= 0 or ctx["wave_u"] > 3:
+            return None
+        frame = ctx["frame"]
+        if (frame - self.last_repair_frame) < 360:
+            return None
+        anchor = ctx["base_anchor"]
+        damaged = []
+        for s in ctx.get("damaged_structs") or []:
+            tname = str(s.get("template", ""))
+            if "SneakAttack" in tname or "Hole" in tname:
+                continue
+            if "x" in s and "y" in s and _bot_distance(anchor[0], anchor[1], float(s["x"]), float(s["y"])) > 1250.0:
+                continue
+            if float(s.get("hpPct", 100.0)) < 80.0:
+                damaged.append(s)
+        if not damaged:
+            return None
+        damaged.sort(key=lambda s: (0 if "CommandCenter" in str(s.get("template", "")) else 1, float(s.get("hpPct", 100.0))))
+        tgt = damaged[0]
+        tid = int(tgt["objectId"])
+        if tid == self.last_repair_id and (frame - self.last_repair_frame) < 720:
+            return None
+        self.last_repair_frame = frame
+        self.last_repair_id = tid
+        ctx["idle_builders"] = max(0, ctx["idle_builders"] - 1)
+        ctx["note"](f"repair {tgt['template']} id={tid} ({tgt['hpPct']:.0f}%)")
+        return {
+            "type": "command",
+            "verb": "repair",
+            "kindOf": "DOZER",
+            "idleOnly": True,
+            "maxCount": 1,
+            "targetObjectId": tid,
+            "allowEmptySelector": True,
+            "allowMissingTarget": True,
+            "allowUnable": True,
+        }
+
+
+class SweepHardenedArmyManager(_BaseBotArmyManager):
+    """Prevents opening-bank infantry spam, prevents duplicate RadarVan queueing, and trains bounded capture rifles."""
+
+    def __init__(
+        self,
+        g: dict[str, Any],
+        m: dict[str, Any],
+        groups: set[str],
+        mode: str,
+        upgrade_mode: str = "legacy",
+        economy_ref: SweepHardenedEconomyManager | None = None,
+    ):
+        super().__init__(g, m, groups, mode, upgrade_mode)
+        self.economy_ref = economy_ref
+        self.last_detector_frame = -9999
+
+    def _maybe_train_capture_rifle(self, ctx: dict[str, Any], spendable_cash: int) -> dict[str, Any] | None:
+        g = self.g
+        frame = ctx["frame"]
+        if (frame - self.last_rax_frame) < 120:
+            return None
+        done_s = ctx["done_structs"]
+        all_s = ctx["all_structs"]
+        if int(done_s.get(g["rax"], 0)) < 1:
+            return None
+        fac_needed = "Shared_WarFactoriesArmsDealers" in self.groups
+        if fac_needed and int(all_s.get(g["factory"], 0)) < 1:
+            return None
+        status_doc = ctx.get("status") or {}
+        if not bool(status_doc.get("hasCaptureUpgrade", False)):
+            return None
+        attempt_counts = getattr(self.economy_ref, "capture_attempt_count", None)
+        nearby_tech = _count_uncaptured_nearby_tech(ctx, attempt_counts=attempt_counts)
+        if nearby_tech <= 0:
+            return None
+        want_rifles = 2 if nearby_tech >= 2 and frame >= 4500 else 1
+        live_rifle = int((ctx.get("army_tmpls") or {}).get(g["rifle"], 0))
+        if live_rifle >= want_rifles:
+            return None
+        if spendable_cash < int(g["rifleCost"]) + 50:
+            return None
+        self.last_rax_frame = frame
+        ctx["cash"] -= int(g["rifleCost"])
+        ctx["note"](f"train capture rifle ({live_rifle}/{want_rifles}) {g['rifle']}")
+        return {"type": "build", "template": g["rifle"], "softFailOnQueue": True}
+
+    def maybe_produce_ground(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        g = self.g
+        frame = int(ctx["frame"])
+        done_s = ctx["done_structs"]
+        supply_done = int(done_s.get(g["supply"], 0)) >= 1
+        fac_needed = "Shared_WarFactoriesArmsDealers" in self.groups
+        fac_done = int(done_s.get(g["factory"], 0)) >= 1
+        core_infra_online = supply_done and (fac_done or not fac_needed)
+
+        raw_cash = int(ctx["cash"])
+        emergency_reserve = int(ctx.get("emergency_reserve", 0))
+        save_reserve = int(ctx.get("save_reserve", 0))
+        avail = max(0, raw_cash - emergency_reserve - save_reserve)
+
+        cap_act = self._maybe_train_capture_rifle(ctx, avail)
+        if cap_act is not None:
+            return cap_act
+
+        # USA anti-armor priority: never let empty-Humvee WarFactory saving starve Missile Defenders below 4 + garrisoned!
+        rax_done = int(done_s.get(g["rax"], 0)) >= 1
+        live_rocket = int((ctx.get("army_tmpls") or {}).get(g["rocket"], 0))
+        garr_inf = int(ctx.get("garrisoned_inf_cnt", 0))
+        if (
+            self.faction == "usa"
+            and "Shared_RocketInfantry" in self.groups
+            and rax_done
+            and core_infra_online
+            and (frame - self.last_rax_frame) >= 120
+            and live_rocket < (4 + garr_inf)
+            and avail >= int(g["rocketCost"]) + 100
+        ):
+            self.last_rax_frame = frame
+            ctx["cash"] = max(0, raw_cash - int(g["rocketCost"]))
+            ctx["note"](f"priority usa anti-tank rocket ({live_rocket}/{4 + garr_inf}) {g['rocket']}")
+            return {"type": "build", "template": g["rocket"], "softFailOnQueue": True}
+
+        radar_tmpl = g.get("radar", "") if self.faction == "gla" else g.get("detector", "")
+        mask_pending_detector = bool(radar_tmpl) and (frame - self.last_detector_frame) < 900
+
+        if core_infra_online:
+            work_ctx = ctx
+            if mask_pending_detector:
+                work_ctx = dict(ctx)
+                masked_tmpls = dict(ctx.get("army_tmpls") or {})
+                masked_tmpls[radar_tmpl] = max(1, int(masked_tmpls.get(radar_tmpl, 0)))
+                work_ctx["army_tmpls"] = masked_tmpls
+            act = super().maybe_produce_ground(work_ctx)
+            if work_ctx is not ctx and act is not None:
+                ctx["cash"] = work_ctx["cash"]
+            if act is not None and radar_tmpl and act.get("template") == radar_tmpl:
+                self.last_detector_frame = frame
+            return act
+
+        # Before Supply + Factory complete, enforce opening reserves and suppress the $2,200 surplus-cash boost
+        # by passing spendable cash capped below 2200 to the base standing-army replenisher.
+        capped_avail = min(avail, 2100)
+        shadow_ctx = dict(ctx)
+        shadow_ctx["cash"] = capped_avail
+        shadow_ctx["emergency_reserve"] = 0
+        shadow_ctx["save_reserve"] = 0
+        if mask_pending_detector:
+            masked_tmpls = dict(ctx.get("army_tmpls") or {})
+            masked_tmpls[radar_tmpl] = max(1, int(masked_tmpls.get(radar_tmpl, 0)))
+            shadow_ctx["army_tmpls"] = masked_tmpls
+        act = super().maybe_produce_ground(shadow_ctx)
+        if act is not None:
+            spent = max(0, capped_avail - int(shadow_ctx["cash"]))
+            ctx["cash"] = max(0, raw_cash - spent)
+            if radar_tmpl and act.get("template") == radar_tmpl:
+                self.last_detector_frame = frame
+        return act
+
+
+class SweepHardenedTacticsManager(_BaseBotTacticsManager):
+    """Keeps the standing defensive army guarding home in Hold kits and protects in-flight Oil Derrick captures."""
+
+    def __init__(
+        self,
+        g: dict[str, Any],
+        m: dict[str, Any],
+        map_key: str,
+        groups: set[str],
+        mode: str,
+        economy_ref: SweepHardenedEconomyManager | None = None,
+    ):
+        super().__init__(g, m, map_key, groups, mode)
+        self.economy_ref = economy_ref
+
+    def maybe_defend_base(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        act = super().maybe_defend_base(ctx)
+        if act is None:
+            return None
+        last_cap = getattr(self.economy_ref, "last_any_capture_frame", -9999)
+        if (int(ctx["frame"]) - int(last_cap)) < 1100 and int(ctx.get("wave_u", 0)) <= 6:
+            # Keep active Oil Derrick capture infantry on their capture mission instead of yanking them mid-walk.
+            act = dict(act)
+            act["idleOnly"] = True
+        return act
+
+    def maybe_push_or_ferry(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        # Hold-tier kits (Win == False: no Siege, Strategy/Palace, Air, or SW) hold the home perimeter for 15m
+        # instead of suiciding all 18 base defenders across 7-9 mid-map camps into enemy base defenses.
+        if self.mode not in ("win_no_sw", "win_full", "win_sw"):
+            return None
+        return super().maybe_push_or_ferry(ctx)
+
+    def maybe_mid_map_patrol(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        if self.pushing or ctx["wave_u"] > 0:
+            return None
+        if self.mode in ("baseline", "def_only", "def_rpg"):
+            return None
+        if not ctx.get("has_core_defenses"):
+            return None
+        frame = ctx["frame"]
+        if frame < 9000:
+            return None
+        mob = int(ctx.get("mobile_combat_cnt", 0))
+        # Require a true home-defense surplus (12+ mobile units) so at least 10 mobile defenders remain home.
+        if mob < 12:
+            return None
+        if (frame - self.last_patrol_frame) < 1800:
+            return None
+        pts = _BOT_MAP_LANDMARKS.get(self.map_key, {}).get("midMapPatrols")
+        if not pts:
+            return None
+        raw_px, raw_py = pts[self.patrol_idx % len(pts)]
+        self.patrol_idx += 1
+        self.last_patrol_frame = frame
+        ax, ay = ctx["base_anchor"]
+        dx = float(raw_px) - float(ax)
+        dy = float(raw_py) - float(ay)
+        dist = math.hypot(dx, dy)
+        is_win_mode = self.mode in ("win_no_sw", "win_full", "win_sw")
+        max_perimeter_dist = 550.0 if is_win_mode else 320.0
+        if dist > max_perimeter_dist and dist > 1e-6:
+            scale = max_perimeter_dist / dist
+            px = float(ax) + dx * scale
+            py = float(ay) + dy * scale
+        else:
+            px = float(ax) + dx * 0.45
+            py = float(ay) + dy * 0.45
+        ctx["note"](f"mid_map_patrol ({mob}mob,2scout) -> ({px:.0f},{py:.0f})")
+        return {
+            "type": "command",
+            "verb": "attack_move",
+            "combatOnly": True,
+            "groundOnly": True,
+            "idleOnly": True,
+            "excludeGarrisoned": True,
+            "maxCount": 2,
+            "pos": {"x": round(px, 1), "y": round(py, 1)},
+            "allowEmptySelector": True,
+        }
+
+
+class SweepHardenedMacroBotV2Controller(MacroBotV2Controller):
+    """MacroBotV2Controller wired with pure-Zero-Hour opening & home-defense hardening."""
+
+    def __init__(
+        self,
+        gen_prof: dict[str, Any],
+        map_prof: dict[str, Any],
+        map_key: str,
+        kit: dict[str, Any],
+        upgrade_mode: str = "legacy",
+        promotion_mode: str = "earned",
+    ):
+        super().__init__(
+            gen_prof,
+            map_prof,
+            map_key,
+            kit,
+            upgrade_mode=upgrade_mode,
+            promotion_mode=promotion_mode,
+        )
+        self.economy = SweepHardenedEconomyManager(self.g, self.m, self.groups, self.mode, upgrade_mode)
+        self.defense = SweepHardenedDefenseManager(self.g, self.m, self.groups, self.mode)
+        self.army = SweepHardenedArmyManager(
+            self.g, self.m, self.groups, self.mode, upgrade_mode, economy_ref=self.economy
+        )
+        self.tactics = SweepHardenedTacticsManager(
+            self.g, self.m, map_key, self.groups, self.mode, economy_ref=self.economy
+        )
+
+    def next_command(self, status: dict[str, Any] | None) -> dict[str, Any]:
+        if status is not None and self.g.get("faction") in ("usa", "gla"):
+            all_s = status.get("localStructures") or {}
+            if (
+                int(all_s.get(self.g["defAA"], 0)) >= 1
+                and int(all_s.get(self.g["defSec"], 0)) >= 1
+            ):
+                self.reached_core_defenses = True
+        return super().next_command(status)
+
+
 def _run_macro_kit(
     gen_prof: dict[str, Any],
     map_key: str,
@@ -2843,7 +3919,7 @@ def _run_macro_kit(
     startupinfo.wShowWindow = 0
 
     if bot_mode == "v2":
-        ctrl: Any = MacroBotV2Controller(
+        ctrl: Any = SweepHardenedMacroBotV2Controller(
             gen_prof, map_prof, map_key, eff_kit, upgrade_mode=upgrade_mode, promotion_mode=promo_mode
         )
     else:

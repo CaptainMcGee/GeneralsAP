@@ -1324,38 +1324,83 @@ def test_r3_r5_location_and_item_namespaces_disjoint() -> None:
     slot_data.assert_no_selected_future_locations(payload)
 
 
+CONTRACT_TESTS = [
+    test_world_imports,
+    test_manifest_targets_archipelago_067,
+    test_mission_ids_and_names,
+    test_victory_medal_items_gate_boss,
+    test_boss_mission_victory_owns_locked_final_victory,
+    test_cluster_ids_and_runtime_keys,
+    test_future_location_family_ids_and_runtime_keys,
+    test_location_catalog_validates_and_derives_records,
+    test_location_authoring_schema_validates,
+    test_location_runtime_persistence_contract_validates,
+    test_future_location_enable_criteria_validates,
+    test_location_authoring_fixture_examples_validate,
+    test_logic_contract_schemas_validate,
+    test_capability_sources_reject_false_production_and_economy_coverage,
+    test_production_routes_match_runtime_sources,
+    test_seed_starter_general_contract,
+    test_production_starter_admission,
+    test_invalid_ids_fail,
+    test_slot_data_shell_validates,
+    test_slot_data_validation_catches_drift,
+    test_testing_slot_data_default_and_minimal,
+    test_slot_data_validator_rejects_bad_clusters,
+    test_slot_data_runtime_translation,
+    test_slot_data_selected_catalog_translation,
+    test_production_slot_data_future_families_guarded,
+    test_economy_item_framework,
+    test_r3_r5_location_and_item_namespaces_disjoint,
+]
+
+
+import unittest
+
+
+class WorldContractTests(unittest.TestCase):
+    """Unittest wrapper exposing all 27 world contract checks to `python -m unittest`."""
+
+    _saved_modules: dict[str, object] = {}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        # Isolate stubbed BaseClasses/Options/worlds from sibling test modules in multi-file unittest runs.
+        cls._saved_modules = {
+            k: v
+            for k, v in sys.modules.items()
+            if k in ("BaseClasses", "Options") or k == "worlds" or k.startswith("worlds.")
+        }
+        for k in list(cls._saved_modules.keys()):
+            sys.modules.pop(k, None)
+        install_archipelago_stubs()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        for k in [
+            m for m in list(sys.modules.keys())
+            if m in ("BaseClasses", "Options") or m == "worlds" or m.startswith("worlds.")
+        ]:
+            sys.modules.pop(k, None)
+        sys.modules.update(cls._saved_modules)
+        cls._saved_modules = {}
+
+
+def _bind_contract_test(fn):
+    def _method(self: WorldContractTests) -> None:
+        fn()
+
+    _method.__name__ = fn.__name__
+    return _method
+
+
+for _fn in CONTRACT_TESTS:
+    setattr(WorldContractTests, _fn.__name__, _bind_contract_test(_fn))
+
+
 def main() -> int:
-    tests = [
-        test_world_imports,
-        test_manifest_targets_archipelago_067,
-        test_mission_ids_and_names,
-        test_victory_medal_items_gate_boss,
-        test_boss_mission_victory_owns_locked_final_victory,
-        test_cluster_ids_and_runtime_keys,
-        test_future_location_family_ids_and_runtime_keys,
-        test_location_catalog_validates_and_derives_records,
-        test_location_authoring_schema_validates,
-        test_location_runtime_persistence_contract_validates,
-        test_future_location_enable_criteria_validates,
-        test_location_authoring_fixture_examples_validate,
-        test_logic_contract_schemas_validate,
-        test_capability_sources_reject_false_production_and_economy_coverage,
-        test_production_routes_match_runtime_sources,
-        test_seed_starter_general_contract,
-        test_production_starter_admission,
-        test_invalid_ids_fail,
-        test_slot_data_shell_validates,
-        test_slot_data_validation_catches_drift,
-        test_testing_slot_data_default_and_minimal,
-        test_slot_data_validator_rejects_bad_clusters,
-        test_slot_data_runtime_translation,
-        test_slot_data_selected_catalog_translation,
-        test_production_slot_data_future_families_guarded,
-        test_economy_item_framework,
-        test_r3_r5_location_and_item_namespaces_disjoint,
-    ]
     failed = 0
-    for test in tests:
+    for test in CONTRACT_TESTS:
         try:
             test()
             print(f"PASS: {test.__name__}")
