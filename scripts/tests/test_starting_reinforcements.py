@@ -1,4 +1,8 @@
 """Owned starting forces and mission accounting; no gameplay or authored edits."""
+import pathlib as _pathlib, sys as _sys
+for _p in (str(_pathlib.Path(__file__).resolve().parent), str(_pathlib.Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace

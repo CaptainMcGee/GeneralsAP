@@ -1,4 +1,8 @@
 """Explicit future pool revision: real items, unchanged checks and historical data."""
+import pathlib as _pathlib, sys as _sys
+for _p in (str(_pathlib.Path(__file__).resolve().parent), str(_pathlib.Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
 from copy import deepcopy
 import unittest
 

@@ -374,14 +374,22 @@ def stage_runtime(
     if not exe_src.is_file():
         raise FileNotFoundError(f"Built fixture executable not found: {exe_src}")
 
+    z_dll_candidates = [
+        build_dir / "GeneralsMD" / "Release" / "z.dll",
+        build_dir / "vcpkg_installed" / "x86-windows" / "bin" / "z.dll",
+        DEFAULT_BUILD_DIR / "vcpkg_installed" / "x86-windows" / "bin" / "z.dll",
+    ]
+    z_dll_src = next((p for p in z_dll_candidates if p.is_file()), None)
+
     zlib_candidates = [
         build_dir / "GeneralsMD" / "Release" / "zlib1.dll",
+        build_dir / "vcpkg_installed" / "x86-windows" / "bin" / "zlib1.dll",
         REPO_ROOT / "build" / "win32-vcpkg-playtest" / "vcpkg_installed" / "x86-windows" / "bin" / "zlib1.dll",
         retail_dir / "zlib1.dll",
     ]
-    zlib_src = next((p for p in zlib_candidates if p.is_file()), None)
+    zlib_src = next((p for p in zlib_candidates if p.is_file()), None) or z_dll_src
     if zlib_src is None:
-        raise FileNotFoundError("Unable to locate zlib1.dll in build or retail directory")
+        raise FileNotFoundError("Unable to locate zlib1.dll or z.dll in build or retail directory")
 
     with _runtime_stage_lock(runtime_dir):
         runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -411,6 +419,8 @@ def stage_runtime(
 
         _copy_if_changed(exe_src, runtime_dir / "generalszh.exe")
         _copy_if_changed(zlib_src, runtime_dir / "zlib1.dll")
+        if z_dll_src is not None:
+            _copy_if_changed(z_dll_src, runtime_dir / "z.dll")
 
         linked_subdirs: dict[str, str] = {}
         for subdir in RETAIL_DATA_SUBDIRS:

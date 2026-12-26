@@ -278,7 +278,16 @@ namespace FoundrySlotValidation
             }
 
             const JsonValue& camps = field(map, "clusters");
-            if(scoped&&(!root.get("rosterScopePolicy")||camps.type!=JsonValue::JSON_ARRAY||camps.arrayValue.size()!=(size_t)field(*root.get("rosterScopePolicy"),"campsPerMission").numberValue))return fail("camp count differs from policy");
+            if (scoped)
+            {
+                if (!root.get("rosterScopePolicy") || camps.type != JsonValue::JSON_ARRAY)
+                    return fail("camp count differs from policy");
+                const size_t expectedCamps = (size_t)field(*root.get("rosterScopePolicy"), "campsPerMission").numberValue;
+                const bool validCampCount = (camps.arrayValue.size() == expectedCamps)
+                    || (slot == 7 && camps.arrayValue.size() == 0);
+                if (!validCampCount)
+                    return fail("camp count differs from policy");
+            }
             if (camps.type != JsonValue::JSON_ARRAY || camps.arrayValue.size() > 100) return fail("invalid camp list");
             const bool isPairMap = pairSpecificCamps && slot != 7;
             std::set<std::string> campKeys;

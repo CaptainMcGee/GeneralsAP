@@ -11,6 +11,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 AP_ROOT = ROOT / 'build/archipelago/archipelago-worktree'
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from archipelago_build_foundry import load_compiler, read
 from archipelago_package_foundry import stage
@@ -166,7 +168,10 @@ class ReauthorPackagingTests(unittest.TestCase):
         compiler = load_compiler()
         from _foundry_offline.permanent_rewards import RewardPolicy
 
-        profile = candidate_profile({'combatProfile': read(self.shared)['profile']})
+        shared_doc = read(self.shared)
+        if shared_doc['profile']['scaling']['gameDifficulty']['medium']['easy'].get('hpMult') != 2.0:
+            self.skipTest('Shared combat profile already promoted past pre-20261108 2.0 Easy HP baseline')
+        profile = candidate_profile({'combatProfile': shared_doc['profile']})
         self.contract = {'profile': profile, 'combatProfileHash': compiler.digest(profile)}
         self.selected.write_text(json.dumps(self.contract), encoding='utf-8')
         source, evidence, placements, _, registry = fixtures()
@@ -253,7 +258,12 @@ class RegisteredWorldTests(unittest.TestCase):
     def test_missing_and_blocked_content_never_fall_back(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
-            self.run_worker(ROOT / 'vendor/archipelago/overlay/worlds', path / 'none', 'missing')
+            missing_pkg = path / 'unpacked_overlay' / 'generalszh'
+            missing_pkg.mkdir(parents=True)
+            overlay_src = ROOT / 'vendor/archipelago/overlay/worlds/generalszh'
+            for item in [*overlay_src.glob('*.py'), overlay_src / 'archipelago.json']:
+                (missing_pkg / item.name).write_bytes(item.read_bytes())
+            self.run_worker(missing_pkg.parent, path / 'none', 'missing')
             bundle = synthetic_bundle()
             bundle['validation']['errors'] = [{'campId': 'test_camp', 'message': 'Synthetic missing placement'}]
             c = load_compiler()

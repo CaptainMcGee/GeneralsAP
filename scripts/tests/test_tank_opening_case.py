@@ -1,9 +1,17 @@
 """A reduced-money fixture is explicit, unused, and never live evidence."""
 from copy import deepcopy
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import test_tank_slice_fresh_case as existing
 from archipelago_build_foundry import load_compiler, read, REPO
 load_compiler()
@@ -102,6 +110,7 @@ class TankOpeningCaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):assemble(out,out,out,out)
             run.assert_not_called()
 
+    @unittest.skipUnless((REPO/'build/archipelago/tank-combined-prep-20261025-a/packet/Inspection/content.json').is_file(), 'Archived 20261025 Tank inspection packet not present')
     def test_historical_component_retains_ids_and_authored_rules_not_old_stats(self):
         source=read(REPO/'build/archipelago/tank-combined-prep-20261025-a/packet/Inspection/content.json')
         before=deepcopy(source)

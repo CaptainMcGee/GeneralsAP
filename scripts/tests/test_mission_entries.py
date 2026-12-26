@@ -2,11 +2,17 @@
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 import random
 import unittest
 
-from test_foundry_ap_state import MultiWorld, CollectionState, Location
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from test_foundry_ap_state import MultiWorld, CollectionState, Location, ensure_real_ap_autoworld
 from test_foundry_content import c, fixtures
 from _foundry_offline import mission_entries as e
 from _foundry_offline.production import GENERAL_KEYS
@@ -17,6 +23,8 @@ from _foundry_offline.reward_pool import plan_pool
 
 
 class MissionEntryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        ensure_real_ap_autoworld()
     def policy(self, mode='shared', roster=(0, 3, 6)):
         return e.validate(dict(schemaVersion=1, mode=mode, startingGeneral=3,
                                startingOpponent='air_force', enabledGenerals=list(roster)))

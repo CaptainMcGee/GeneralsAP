@@ -53,6 +53,7 @@
 #include "GameClient/ChallengeGenerals.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/InGameUI.h"
 #include "GameClient/Shell.h"
 #include "GameClient/View.h"
 
@@ -108,6 +109,8 @@ namespace
 {
 	using ArchipelagoJson::JsonParser;
 	using ArchipelagoJson::JsonValue;
+
+	std::map<std::string, ViewLocation> s_cameraBookmarks;
 
 	inline bool hasKey(const JsonValue& v, const char* key)
 	{
@@ -857,6 +860,7 @@ void APTestFixture::onEngineInitialized()
 	if (!m_active)
 		return;
 
+	s_cameraBookmarks.clear();
 	queryMapExtents(AsciiString(m_resolvedMapPath.c_str()), m_mapWidth, m_mapHeight);
 
 	std::ostringstream fields;
@@ -2687,6 +2691,145 @@ bool APTestFixture::executeCommandAction(const ArchipelagoJson::JsonValue& actio
 		return true;
 	}
 
+	if (verb == "camera_zoom" || verb == "user_zoom")
+	{
+		if (TheTacticalView == nullptr)
+		{
+			detail = "TheTacticalView is null for '" + verb + "'";
+			return false;
+		}
+		const Real delta = static_cast<Real>(optDouble(action, "delta", optDouble(action, "height", 250.0)));
+		if (!TheTacticalView->userZoom(delta))
+		{
+			detail = "TheTacticalView->userZoom(" + std::to_string(delta) + ") refused (user control locked)";
+			return false;
+		}
+		targetMeta.verb = verb;
+		detail = "userZoom(" + std::to_string(delta) + ") -> viewHeightAboveGround="
+			+ std::to_string(TheTacticalView->getHeightAboveGround())
+			+ ", viewDefaultHeightAboveGround=" + std::to_string(TheTacticalView->getDefaultHeightAboveGround())
+			+ ", viewMaxHeightAboveGround=" + std::to_string(TheTacticalView->getMaxHeightAboveGround());
+		return true;
+	}
+
+	if (verb == "camera_reset_zoom" || verb == "set_zoom_to_default")
+	{
+		if (TheTacticalView == nullptr)
+		{
+			detail = "TheTacticalView is null for '" + verb + "'";
+			return false;
+		}
+		if (optBool(action, "direct", false))
+		{
+			TheTacticalView->setZoomToDefault();
+		}
+		else if (!TheTacticalView->userSetZoomToDefault())
+		{
+			detail = "TheTacticalView->userSetZoomToDefault() refused (user control locked)";
+			return false;
+		}
+		targetMeta.verb = verb;
+		detail = verb + " -> viewHeightAboveGround=" + std::to_string(TheTacticalView->getHeightAboveGround())
+			+ ", viewDefaultHeightAboveGround=" + std::to_string(TheTacticalView->getDefaultHeightAboveGround());
+		return true;
+	}
+
+	if (verb == "reset_camera")
+	{
+		if (TheTacticalView == nullptr)
+		{
+			detail = "TheTacticalView is null for 'reset_camera'";
+			return false;
+		}
+		if (hasKey(action, "pos") || optBool(action, "scripted", false))
+		{
+			Coord3D dest;
+			if (!resolvePosition(action.get("pos"), dest, true))
+			{
+				dest = TheTacticalView->getPosition();
+			}
+			const Int frames = std::max(1, optInt(action, "frames", 1));
+			TheTacticalView->resetCamera(&dest, frames, 0.0f, 0.0f);
+		}
+		else if (TheInGameUI != nullptr)
+		{
+			TheInGameUI->resetCamera();
+		}
+		else if (!TheTacticalView->userSetZoomToDefault())
+		{
+			detail = "TheTacticalView->userSetZoomToDefault() refused during 'reset_camera'";
+			return false;
+		}
+		targetMeta.verb = "reset_camera";
+		detail = "reset_camera -> viewHeightAboveGround=" + std::to_string(TheTacticalView->getHeightAboveGround())
+			+ ", viewDefaultHeightAboveGround=" + std::to_string(TheTacticalView->getDefaultHeightAboveGround());
+		return true;
+	}
+
+	if (verb == "camera_set_default_view")
+	{
+		if (TheTacticalView == nullptr)
+		{
+			detail = "TheTacticalView is null for 'camera_set_default_view'";
+			return false;
+		}
+		const Real pitchDeg = static_cast<Real>(optDouble(action, "pitchDegrees", TheGlobalData ? TheGlobalData->m_cameraPitch : 37.5));
+		const Real yawDeg = static_cast<Real>(optDouble(action, "yawDegrees", TheGlobalData ? TheGlobalData->m_cameraYaw : 0.0));
+		const Real maxHeightScale = static_cast<Real>(optDouble(action, "maxHeightScale", 1.0));
+		TheTacticalView->setDefaultView(DEG_TO_RADF(pitchDeg), DEG_TO_RADF(yawDeg), maxHeightScale);
+		if (optBool(action, "applyDefaultZoom", false))
+		{
+			TheTacticalView->setZoomToDefault();
+		}
+		targetMeta.verb = "camera_set_default_view";
+		detail = "setDefaultView(scale=" + std::to_string(maxHeightScale) + ") -> defaultH="
+			+ std::to_string(TheTacticalView->getDefaultHeightAboveGround())
+			+ ", maxH=" + std::to_string(TheTacticalView->getMaxHeightAboveGround());
+		return true;
+	}
+
+	if (verb == "camera_bookmark_save")
+	{
+		if (TheTacticalView == nullptr)
+		{
+			detail = "TheTacticalView is null for 'camera_bookmark_save'";
+			return false;
+		}
+		const std::string name = optString(action, "name", "default");
+		ViewLocation loc;
+		TheTacticalView->getLocation(&loc);
+		s_cameraBookmarks[name] = loc;
+		targetMeta.verb = "camera_bookmark_save";
+		detail = "saved camera bookmark '" + name + "' (zoom=" + std::to_string(loc.getZoom())
+			+ ", heightAboveGround=" + std::to_string(TheTacticalView->getHeightAboveGround()) + ")";
+		return true;
+	}
+
+	if (verb == "camera_bookmark_restore")
+	{
+		if (TheTacticalView == nullptr)
+		{
+			detail = "TheTacticalView is null for 'camera_bookmark_restore'";
+			return false;
+		}
+		const std::string name = optString(action, "name", "default");
+		std::map<std::string, ViewLocation>::const_iterator it = s_cameraBookmarks.find(name);
+		if (it == s_cameraBookmarks.end() || !it->second.isValid())
+		{
+			detail = "camera bookmark '" + name + "' not found";
+			return false;
+		}
+		if (!TheTacticalView->userSetLocation(&it->second))
+		{
+			detail = "userSetLocation refused for bookmark '" + name + "'";
+			return false;
+		}
+		targetMeta.verb = "camera_bookmark_restore";
+		detail = "restored camera bookmark '" + name + "' -> viewHeightAboveGround="
+			+ std::to_string(TheTacticalView->getHeightAboveGround());
+		return true;
+	}
+
 	if (!hasExplicitActorSelector && !optBool(action, "all", false))
 	{
 		detail = "command '" + verb + "' requires an explicit actor selector (tag, objectId, template, or all:true)";
@@ -4120,6 +4263,8 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 		"extraBuildersGrantedEquals", "secondaryIncomeBoostPctEquals", "cooldownReductionPctEquals",
 		"specialPowerReloadFramesEquals", "specialPowerModuleState",
 		"productionMultiplierEquals", "templateBuildTimeFramesEquals", "jumpCameraGroundHeight",
+		"defaultMaxCameraHeightEquals", "maxCameraHeightEquals",
+		"viewDefaultHeightAboveGroundEquals", "viewHeightAboveGroundEquals", "viewMaxHeightAboveGroundEquals",
 		"lockRefusalsMin", "lockRefusalsEquals", "checkKillsEquals", "checkKillsMin", "bridgeUnlocksMin", "bridgeUnlocksEquals", "isVictorious"
 	};
 
@@ -5333,6 +5478,41 @@ bool APTestFixture::executeAssertAction(const ArchipelagoJson::JsonValue& action
 				appendEventJsonLine("jump_camera_check", evFields.str());
 			}
 		}
+	}
+	if (hasKey(action, "defaultMaxCameraHeightEquals"))
+	{
+		const double want = optDouble(action, "defaultMaxCameraHeightEquals", 0.0);
+		const double got = TheGlobalData ? static_cast<double>(TheGlobalData->m_defaultMaxCameraHeight) : 0.0;
+		if (!std::isfinite(got) || std::fabs(got - want) > 0.05)
+			failures.push_back("defaultMaxCameraHeightEquals expected " + std::to_string(want) + " got " + std::to_string(got));
+	}
+	if (hasKey(action, "maxCameraHeightEquals"))
+	{
+		const double want = optDouble(action, "maxCameraHeightEquals", 0.0);
+		const double got = TheGlobalData ? static_cast<double>(TheGlobalData->m_maxCameraHeight) : 0.0;
+		if (!std::isfinite(got) || std::fabs(got - want) > 0.05)
+			failures.push_back("maxCameraHeightEquals expected " + std::to_string(want) + " got " + std::to_string(got));
+	}
+	if (hasKey(action, "viewDefaultHeightAboveGroundEquals"))
+	{
+		const double want = optDouble(action, "viewDefaultHeightAboveGroundEquals", 0.0);
+		const double got = TheTacticalView ? static_cast<double>(TheTacticalView->getDefaultHeightAboveGround()) : 0.0;
+		if (TheTacticalView == nullptr || !std::isfinite(got) || std::fabs(got - want) > 0.05)
+			failures.push_back("viewDefaultHeightAboveGroundEquals expected " + std::to_string(want) + " got " + std::to_string(got));
+	}
+	if (hasKey(action, "viewHeightAboveGroundEquals"))
+	{
+		const double want = optDouble(action, "viewHeightAboveGroundEquals", 0.0);
+		const double got = TheTacticalView ? static_cast<double>(TheTacticalView->getHeightAboveGround()) : 0.0;
+		if (TheTacticalView == nullptr || !std::isfinite(got) || std::fabs(got - want) > 0.05)
+			failures.push_back("viewHeightAboveGroundEquals expected " + std::to_string(want) + " got " + std::to_string(got));
+	}
+	if (hasKey(action, "viewMaxHeightAboveGroundEquals"))
+	{
+		const double want = optDouble(action, "viewMaxHeightAboveGroundEquals", 0.0);
+		const double got = TheTacticalView ? static_cast<double>(TheTacticalView->getMaxHeightAboveGround()) : 0.0;
+		if (TheTacticalView == nullptr || !std::isfinite(got) || std::fabs(got - want) > 0.05)
+			failures.push_back("viewMaxHeightAboveGroundEquals expected " + std::to_string(want) + " got " + std::to_string(got));
 	}
 	if (hasKey(action, "isVictorious"))
 	{
@@ -6746,8 +6926,12 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"qol\":{\"borderlessWindow\":" << ((TheGlobalData && TheGlobalData->m_borderlessWindow) ? "true" : "false")
 		<< ",\"disableZoomLimit\":" << ((TheGlobalData && TheGlobalData->m_disableZoomLimit) ? "true" : "false")
 		<< ",\"effectiveZoomLimited\":" << ((TheTacticalView == nullptr || TheTacticalView->isZoomLimited()) ? "true" : "false")
+		<< ",\"defaultMaxCameraHeight\":" << (TheGlobalData ? TheGlobalData->m_defaultMaxCameraHeight : 0.0f)
 		<< ",\"maxCameraHeight\":" << (TheGlobalData ? TheGlobalData->m_maxCameraHeight : 0.0f)
 		<< ",\"minCameraHeight\":" << (TheGlobalData ? TheGlobalData->m_minCameraHeight : 0.0f)
+		<< ",\"viewDefaultHeightAboveGround\":" << (TheTacticalView ? TheTacticalView->getDefaultHeightAboveGround() : 0.0f)
+		<< ",\"viewHeightAboveGround\":" << (TheTacticalView ? TheTacticalView->getHeightAboveGround() : 0.0f)
+		<< ",\"viewMaxHeightAboveGround\":" << (TheTacticalView ? TheTacticalView->getMaxHeightAboveGround() : 0.0f)
 		<< ",\"playAudioInBackground\":" << ((TheAudio && TheAudio->getAudioSettings() && TheAudio->getAudioSettings()->m_playAudioInBackground) ? "true" : "false")
 		<< ",\"playAudioInBackgroundOverride\":" << (TheGlobalData ? TheGlobalData->m_playAudioInBackgroundOverride : -1)
 		<< ",\"winCursors\":" << ((TheGlobalData && TheGlobalData->m_winCursors) ? "true" : "false")

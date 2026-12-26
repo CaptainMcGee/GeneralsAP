@@ -5,7 +5,15 @@ import itertools
 import json
 from pathlib import Path
 import re
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from test_foundry_content import c, fixtures, Route
 from _foundry_offline import individual_units as units, permanent_rewards as rewards
 from _foundry_offline.individual_unit_catalog import UNITS
@@ -56,8 +64,8 @@ class SharedCashTests(unittest.TestCase):
         self.assertNotEqual(signature(body,sets,buttons),signature(body,sets,different))
 
     def test_registry_reserves_old_membership_and_source_reproduces(self):
-        retail=Path('C:/Users/Matt/.codex/worktrees/46e5/GeneralsAP/build/win32-vcpkg-playtest/GeneralsMD/Release')
-        if not retail.is_dir():self.skipTest('Pinned retail input unavailable')
+        retail=REPO.parent.parent/'46e5/GeneralsAP/build/win32-vcpkg-playtest/GeneralsMD/Release'
+        if not (retail/'INIZH.big').is_file():self.skipTest('Pinned retail input unavailable')
         registry=read(REPO/'Data/Archipelago/contracts/shared_units_registry.json')
         sources=inspect(retail)
         kept,body,pin=catalog(UNITS,sources,registry)
@@ -100,7 +108,9 @@ class SharedCashTests(unittest.TestCase):
     def test_all_24_cash_actions_match_actual_maps(self):
         from archipelago_tank_mission import map_reader
         from archipelago_inspect_tank_scripts import sides_and_scripts
-        donor=Path('C:/Users/Matt/.codex/worktrees/46e5/GeneralsAP')
+        donor=REPO.parent.parent/'46e5/GeneralsAP'
+        if not (donor/'scripts/archipelago_generate_combat_lab_map.py').is_file():
+            self.skipTest('Archived 46e5 map reader script unavailable')
         reader=map_reader(donor)
         header=(REPO/'GeneralsMD/Code/GameEngine/Include/GameLogic/APMoneyOpening.h').read_text()
         rows=re.findall(r'\{"(\w+)","([^"]+)","([^"]+)","([^"]+)"\}',header)

@@ -695,6 +695,20 @@ Real W3DView::getDesiredHeight(Real x, Real y) const
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+Real W3DView::getDefaultHeight(Real x, Real y) const
+{
+#if PRESERVE_RETAIL_SCRIPTED_CAMERA
+	if (!m_isUserControlled)
+	{
+		return getHeightAroundPos(x, y) + getRetailDefaultHeightAboveGround();
+	}
+#endif
+
+	return m_pos.z + m_defaultHeightAboveGround;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
 Real W3DView::getMaxHeight(Real x, Real y) const
 {
 #if PRESERVE_RETAIL_SCRIPTED_CAMERA
@@ -712,6 +726,13 @@ Real W3DView::getMaxHeight(Real x, Real y) const
 Real W3DView::getDesiredZoom(Real x, Real y) const
 {
 	return getDesiredHeight(x, y) / getCameraOffsetZ();
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+Real W3DView::getDefaultZoom(Real x, Real y) const
+{
+	return getDefaultHeight(x, y) / getCameraOffsetZ();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -891,6 +912,7 @@ void W3DView::init()
 
 	m_scrollAmountCutoffSqr = sqr(TheGlobalData->m_scrollAmountCutoff);
 
+	setZoomToDefault();
 	m_cameraAreaConstraintsValid = false;
 	m_recalcCameraConstraintsAfterScrolling = false;
 	m_recalcCamera = true;
@@ -933,7 +955,10 @@ void W3DView::reset()
 
 	setZoomLimited(!isEffectiveZoomLimitDisabled());
 	if (TheGlobalData)
+	{
 		m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight;
+		refreshCameraHeightLimits();
+	}
 
 	// Just in case...
 	setTimeMultiplier(1); // Set time rate back to 1.
@@ -2251,10 +2276,11 @@ void W3DView::setDefaultView(Real pitch, Real angle, Real maxHeight)
 {
 	// MDC - we no longer want to rotate maps (design made all of them right to begin with)
 	//	m_defaultAngle = angle * WWMATH_PI/180.0f;
-	setDefaultPitch(pitch);
+	View::setDefaultView(pitch, angle, maxHeight);
 	m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight*maxHeight;
 	if (m_minHeightAboveGround > m_maxHeightAboveGround)
 		m_maxHeightAboveGround = m_minHeightAboveGround;
+	refreshCameraHeightLimits();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2290,9 +2316,11 @@ void W3DView::setZoom(Real z)
 //-------------------------------------------------------------------------------------------------
 void W3DView::setZoomToDefault()
 {
-	// default zoom has to be max, otherwise players will just zoom to max always
-	m_heightAboveGround = m_maxHeightAboveGround;
-	m_zoom = getMaxZoom(m_pos.x, m_pos.y);
+	refreshCameraHeightLimits();
+	// Default match-start / reset zoom uses retail-authored default height rather than QoL zoom-out ceiling.
+	m_heightAboveGround = m_defaultHeightAboveGround;
+	m_currentHeightAboveGround = m_defaultHeightAboveGround;
+	m_zoom = getDefaultZoom(m_pos.x, m_pos.y);
 
 	stopDoingScriptedCamera();
 	m_CameraArrivedAtWaypointOnPathFlag = false;
@@ -2872,13 +2900,13 @@ void W3DView::cameraModFinalZoom( Real finalZoom, Real easeIn, Real easeOut )
 	if (hasScriptedState(Scripted_Rotate))
 	{
 		Real time = (m_rcInfo.numFrames + m_rcInfo.numHoldFrames - m_rcInfo.curFrame)*TheW3DFrameLengthInMsec;
-		zoomCamera( finalZoom*getMaxZoom(m_pos.x, m_pos.y), time, time*easeIn, time*easeOut );
+		zoomCamera( finalZoom*getDefaultZoom(m_pos.x, m_pos.y), time, time*easeIn, time*easeOut );
 	}
 	if (hasScriptedState(Scripted_MoveOnWaypointPath))
 	{
 		Coord3D pos = m_mcwpInfo.waypoints[m_mcwpInfo.numWaypoints];
 		Real time = m_mcwpInfo.totalTimeMilliseconds - m_mcwpInfo.elapsedTimeMilliseconds;
-		zoomCamera( finalZoom*getMaxZoom(pos.x, pos.y), time, time*easeIn, time*easeOut );
+		zoomCamera( finalZoom*getDefaultZoom(pos.x, pos.y), time, time*easeIn, time*easeOut );
 	}
 }
 
@@ -3113,7 +3141,7 @@ void W3DView::resetCamera(const Coord3D *location, Int milliseconds, Real easeIn
 	// m_mcwpInfo.cameraAngle[2] = m_defaultAngle;
 	View::setAngle(m_mcwpInfo.cameraAngle[0]);
 
-	zoomCamera( getMaxZoom(location->x, location->y), milliseconds, easeIn, easeOut );
+	zoomCamera( getDefaultZoom(location->x, location->y), milliseconds, easeIn, easeOut );
 
 	pitchCamera( 1.0f, milliseconds, easeIn, easeOut );
 }

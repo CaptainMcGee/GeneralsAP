@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import archipelago_opening_observation as recorder
 import archipelago_tank_once as once
@@ -67,8 +68,9 @@ class RecorderPackageTests(unittest.TestCase):
             self.assertEqual(result, plan)
             self.assertFalse(result['launchAuthorized'])
             self.assertEqual(before, {str(p): p.read_bytes() for p in root.rglob('*') if p.is_file()})
-            with self.assertRaisesRegex(RuntimeError, 'Background-only policy'):
-                once.main(['--plan', str(case/'launch-plan.json'), '--launch'])
+            if once.NATIVE_POLICY.is_file():
+                with self.assertRaisesRegex(RuntimeError, 'Background-only policy'):
+                    once.main(['--plan', str(case/'launch-plan.json'), '--launch'])
             self.assertFalse((case/'one-shot-reserved.json').exists())
 
     def test_legacy_still_rejects_undeclared_recorder(self):

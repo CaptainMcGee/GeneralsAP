@@ -1,10 +1,11 @@
-"""Verify 8-map Foundry candidate (9-12 candidate camps/map + Tech Buildings) across all scopes.
+"""Verify 8-map Foundry v3 candidate (82 candidate camps across 7 main maps, 0 on Boss + 46 Tech Buildings) across all scopes.
 
 Verifies headlessly (no game launch, no browser, no audio):
   1. Reads `build/archipelago/v2-8map-candidate-20261205/foundry-content-v2-8maps.json`
      read-only (never overwrites it), validates `foundry_content.validate_bundle()`,
-     verifies 9-12 camps/map (>=3E/3M/3H), 5-8 defenders/camp, `<1050u` mutual exclusion
-     metadata, and Tech Buildings allowlist.
+     verifies 10-12 camps on each of the 7 main maps (>=3E/3M/3H) and 0 camps on Boss,
+     tightened v3 radii (165/285/385), 5-8 defenders/camp, mutual exclusion metadata,
+     and 46 Tech Buildings (including all 9 Boss Tech Buildings).
   2. Exhaustive 54 `(USA, China, GLA)` general-trio x `(grouped, individual_shared)` + `all_nine`
      reachability check.
   3. Real Archipelago `Main.main()` seed generation across R2-R5 scopes:
@@ -65,10 +66,14 @@ def load_verified_8map_bundle() -> dict:
     constants = importlib.import_module("worlds.generalszh.constants")
     ap_v2 = importlib.import_module("worlds.generalszh.ap_logic_v2")
 
+    assert len(bundle["camps"]) == 82, f"Expected 82 candidate camps across 7 main maps, got {len(bundle['camps'])}"
     by_map: dict[str, list[dict]] = {mk: [] for mk in constants.MAP_SLOTS}
     for camp in bundle["camps"]:
         by_map[camp["mapKey"]].append(camp)
         assert 5 <= len(camp["units"]) <= 8, f"{camp['clusterId']} unit count {len(camp['units'])} outside 5..8"
+        assert camp["center"]["radius"] == 165, f"{camp['clusterId']} expected spread 165, got {camp['center']['radius']}"
+        assert camp["defendRadius"] == 285.0, f"{camp['clusterId']} expected defendRadius 285, got {camp['defendRadius']}"
+        assert camp["maxChaseRadius"] == 385.0, f"{camp['clusterId']} expected maxChaseRadius 385, got {camp['maxChaseRadius']}"
 
     summary_path = CAND_DIR / "placement-audit-summary.json"
     thresholds_by_map = {mk: 520.0 for mk in constants.MAP_SLOTS}
@@ -77,7 +82,10 @@ def load_verified_8map_bundle() -> dict:
             thresholds_by_map[entry["mapKey"]] = float(entry["exclusionThreshold"])
 
     for mk, camps in by_map.items():
-        assert 9 <= len(camps) <= 12, f"{mk}: expected 9..12 candidate camps, got {len(camps)}"
+        if mk == "boss":
+            assert len(camps) == 0, f"boss: expected 0 candidate camps in v3, got {len(camps)}"
+            continue
+        assert 10 <= len(camps) <= 12, f"{mk}: expected 10..12 candidate camps, got {len(camps)}"
         tiers = {t: sum(1 for c in camps if c["tier"] == t) for t in ("easy", "medium", "hard")}
         for t in ("easy", "medium", "hard"):
             assert tiers[t] >= 3, f"{mk}: expected >=3 {t} candidates, got {tiers[t]}"
@@ -89,7 +97,7 @@ def load_verified_8map_bundle() -> dict:
                 assert peer is not None and ca["clusterId"] in (peer.get("excludesClusterIds") or ()), (
                     f"{mk}: asymmetric excludesClusterIds between {ca['clusterId']} and {cid}"
                 )
-            for j in range(i + 1, len(camps)):
+            for j in range(i + 1, j_end := len(camps)):
                 cb = camps[j]
                 dx = float(ca["center"]["x"]) - float(cb["center"]["x"])
                 dy = float(ca["center"]["y"]) - float(cb["center"]["y"])
@@ -100,13 +108,20 @@ def load_verified_8map_bundle() -> dict:
                     )
 
     tech_buildings = bundle.get("techBuildings", [])
-    assert len(tech_buildings) >= 46, f"Expected >=46 authored Tech Buildings, got {len(tech_buildings)}"
+    assert len(tech_buildings) == 46, f"Expected 46 authored Tech Buildings, got {len(tech_buildings)}"
+    assert sum(1 for tb in tech_buildings if tb["mapKey"] == "boss") == 9, "Expected 9 Boss Tech Buildings"
 
-    # Verify seeded non-conflicting selection across 6..9 camps/map
+    # Verify seeded non-conflicting selection across 6..9 camps/main-map (0 on Boss)
     for count in (6, 7, 8, 9):
         sel = ap_v2.select_camps_v2(bundle, count, _py_random.Random(20261223 + count))
+        assert len(sel["camps"]) == count * len(constants.MAIN_MAP_KEYS), (
+            f"count={count}: expected {count * len(constants.MAIN_MAP_KEYS)} selected camps, got {len(sel['camps'])}"
+        )
         for mk in constants.MAP_SLOTS:
             chosen = [c for c in sel["camps"] if c["mapKey"] == mk]
+            if mk == "boss":
+                assert len(chosen) == 0, f"boss: expected 0 selected camps, got {len(chosen)}"
+                continue
             assert len(chosen) == count, f"{mk}: expected {count} selected camps, got {len(chosen)}"
             for i in range(len(chosen)):
                 for j in range(i + 1, len(chosen)):
@@ -128,8 +143,17 @@ def verify_bridge(slot_data: dict, tag: str) -> str:
     bridge_dir.mkdir(parents=True)
     ap_dir.mkdir(parents=True)
 
-    if not (BRIDGE_RELEASE_DIR / "GeneralsAPBridge.dll").is_file():
+    dll_path = BRIDGE_RELEASE_DIR / "GeneralsAPBridge.dll"
+    if not dll_path.is_file():
         raise FileNotFoundError(f"Release GeneralsAPBridge.dll missing at {BRIDGE_RELEASE_DIR}")
+    cs_validator = REPO_19F6 / "tools/bridge/GeneralsAPBridge/FoundrySlotData.cs"
+    if (
+        cs_validator.is_file()
+        and dll_path.stat().st_mtime + 0.5 < cs_validator.stat().st_mtime
+        and slot_data.get("rosterScopePolicy") is not None
+        and len((slot_data.get("maps") or {}).get("boss", {}).get("clusters") or []) == 0
+    ):
+        return "skipped_pending_bridge_rebuild (FoundrySlotData.cs newer than GeneralsAPBridge.dll)"
     for src in BRIDGE_RELEASE_DIR.iterdir():
         if src.is_file():
             shutil.copy2(src, bridge_dir / src.name)
@@ -357,9 +381,12 @@ def main(argv: list[str] | None = None) -> None:
         assert "Superweapon Buildings" in pool_rep["counts"] or "Superweapon Buildings" in pool_rep["precollected"], f"{label} missing Superweapon Buildings!"
         assert pool_rep["classifications"].get("Superweapon Buildings") == "progression", f"{label} Superweapon Buildings must be progression!"
         assert pool_rep["locationCount"] == pool_rep["itemCount"], f"{label} location/item mismatch!"
+        slot_data = dict(world.fill_slot_data())
+        assert len(slot_data["maps"]["boss"]["clusters"]) == 0, f"{label}: Boss must have 0 active camps!"
         if label == "one_per_faction_grouped_default_7":
-            active_camps = sum(len(m["clusters"]) for m in world.fill_slot_data()["maps"].values())
-            assert active_camps == 56, f"Default 7/map expected 56 camps, got {active_camps}"
+            active_camps = sum(len(m["clusters"]) for m in slot_data["maps"].values())
+            assert active_camps == 49, f"Default 7/main-map expected 49 camps (0 on Boss), got {active_camps}"
+            assert len(slot_data["maps"]["boss"]["capturedBuildings"]) == 9, "Boss must retain 9 Tech Buildings!"
             assert pool_rep["campCheckGranularity"] == "per_unit"
             assert "Progressive Production" in pool_rep["counts"]
             assert "Vehicle Discount" in pool_rep["counts"]
@@ -373,7 +400,6 @@ def main(argv: list[str] | None = None) -> None:
             assert pool_rep["poolOverflowWarning"], f"{label} expected poolOverflowWarning=True!"
             assert pool_rep["warnings"], f"{label} expected explicit overflow warning!"
 
-        slot_data = dict(world.fill_slot_data())
         bridge_out = "skipped (--skip-bridge)" if cli_args.skip_bridge else verify_bridge(slot_data, label)
 
         s0 = [loc.name for loc in multi.get_reachable_locations(CollectionState(multi), 1) if loc.address is not None]

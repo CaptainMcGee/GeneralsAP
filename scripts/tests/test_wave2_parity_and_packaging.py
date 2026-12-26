@@ -609,13 +609,18 @@ class Wave2TrackBParityAndPackagingTests(unittest.TestCase):
         self.assertRegex(lmap_cpp, r"if\s*\(\s*md\.camps\.empty\(\)\s*\)\s*\{\s*g_view\.selectedCampKey\.clear\(\);")
         self.assertIn("target.kind == INSPECT_CAMP && pMd && inspectCampPtr", lmap_cpp)
 
-        # Design boundary: Boss retains 12 candidate camps in 94-camp bundle and selects 6..9 active camps
+        # Wave 3 v3 contract: 82 candidate camps across 7 main maps (0 on Boss) + 9 Boss Tech Buildings;
+        # selecting 6..9 camps/mission yields 6..9 on all 7 main maps and 0 on Boss!
         bundle = json.loads(FOUNDRY_94CAMP_BUNDLE.read_text(encoding="utf-8"))
+        self.assertEqual(len(bundle["camps"]), 82)
         boss_candidates = [c for c in bundle["camps"] if c.get("mapKey") == "boss"]
-        self.assertEqual(len(boss_candidates), 12)
+        self.assertEqual(len(boss_candidates), 0)
         for n_camps in (6, 7, 8, 9):
             sd = _build_slot_data(camps_per_mission=n_camps)
-            self.assertEqual(len(sd["maps"]["boss"]["clusters"]), n_camps)
+            self.assertEqual(len(sd["maps"]["boss"]["clusters"]), 0)
+            self.assertEqual(len(sd["maps"]["boss"]["capturedBuildings"]), 9)
+            for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin"):
+                self.assertEqual(len(sd["maps"][mk]["clusters"]), n_camps)
 
         # Fixture-OFF binary strip verification
         if FIXTURE_OFF_EXE.is_file():

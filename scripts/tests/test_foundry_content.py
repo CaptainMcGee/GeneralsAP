@@ -282,10 +282,13 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(sum(len(m['capturedBuildings']) for m in slot['maps'].values()), len(b8['techBuildings']))
         self.assertEqual(sum(len(m['perGeneralVictories']) for m in slot['maps'].values()), 56)
         self.assertEqual(slot['maps']['boss']['perGeneralVictories'], [])
-        # Boss camps stay shared (clearRuntimeKey, no pairChecks); non-boss camps have pairChecks
-        boss_camp = slot['maps']['boss']['clusters'][0]
-        self.assertNotIn('pairChecks', boss_camp)
-        self.assertEqual(boss_camp['clearApLocationId'], cluster_clear_location_id('boss', int(boss_camp['clusterKey'][1:])))
+        # Boss has 0 camps in v3 82-camp pool (any synthetic boss camp stays shared without pairChecks); non-boss camps have pairChecks
+        if slot['maps']['boss']['clusters']:
+            boss_camp = slot['maps']['boss']['clusters'][0]
+            self.assertNotIn('pairChecks', boss_camp)
+            self.assertEqual(boss_camp['clearApLocationId'], cluster_clear_location_id('boss', int(boss_camp['clusterKey'][1:])))
+        else:
+            self.assertEqual(slot['maps']['boss']['clusters'], [])
         tank_camp = slot['maps']['tank']['clusters'][0]
         self.assertIn('pairChecks', tank_camp)
         self.assertNotIn('tank', tank_camp['pairChecks'])  # No mirror match

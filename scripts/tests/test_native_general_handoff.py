@@ -2,15 +2,24 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 from test_native_boss_admission import function
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / 'GeneralsMD/Code/GameEngine/Source'
+CORE_BASE = ROOT / 'Core/GameEngine/Source'
 STATE = BASE / 'GameLogic/ArchipelagoState.cpp'
 SHELL = BASE / 'GameClient/GUI/GUICallbacks/Menus/ArchipelagoShell.cpp'
-PICKER = BASE / 'GameClient/GUI/GUICallbacks/Menus/ChallengeMenu.cpp'
+_PICKER_CORE = CORE_BASE / 'GameClient/GUI/GUICallbacks/Menus/ChallengeMenu.cpp'
+PICKER = _PICKER_CORE if _PICKER_CORE.is_file() else (BASE / 'GameClient/GUI/GUICallbacks/Menus/ChallengeMenu.cpp')
+_SHELL_CPP_CORE = CORE_BASE / 'GameClient/GUI/Shell/Shell.cpp'
+SHELL_CPP = _SHELL_CPP_CORE if _SHELL_CPP_CORE.is_file() else (BASE / 'GameClient/GUI/Shell/Shell.cpp')
 CAMPAIGN = BASE / 'GameClient/System/CampaignManager.cpp'
 
 
@@ -28,7 +37,7 @@ class NativeGeneralHandoffTests(unittest.TestCase):
         self.assertIn('return;', immediate)
         self.assertNotIn('delete TheChallengeGameInfo', immediate)
         self.assertLess(shutdown.index(immediate), shutdown.index('delete TheChallengeGameInfo'))
-        shell = (BASE / 'GameClient/GUI/Shell/Shell.cpp').read_text()
+        shell = SHELL_CPP.read_text()
         self.assertIn('popImmediate();', function(shell, 'void Shell::reset('))
         self.assertNotIn('cancelChallengeMissionSelection()', function(STATE.read_text(), 'void ArchipelagoState::reset('))
 

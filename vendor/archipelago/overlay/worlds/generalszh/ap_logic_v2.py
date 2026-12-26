@@ -983,15 +983,28 @@ def _camp_sort_key(bundle: dict, camp: dict) -> tuple[int, str]:
     return (idx, camp["clusterId"])
 
 
+def _is_single_map_authoring_fixture(bundle: dict) -> bool:
+    """True only for 1-map authoring/calibration slices (e.g. 3-camp Tank fixture without multi-map tables)."""
+    camp_maps = {c["mapKey"] for c in bundle.get("camps", ())}
+    return (
+        len(camp_maps) == 1
+        and not bundle.get("techBuildings")
+        and "maps" not in bundle
+    )
+
+
 def select_camps_v2(bundle: dict, target_camp_count: int, rng=None) -> dict:
-    """Select `target_camp_count` (6..9) non-conflicting camps per map using seeded `rng`."""
+    """Select `target_camp_count` (6..9) non-conflicting camps per main map (and 0 on Boss when disabled) using seeded `rng`."""
     from copy import deepcopy
     from .foundry_content import digest, validate_bundle
 
     if type(target_camp_count) is not int or target_camp_count not in TIER_QUOTAS_BY_COUNT:
         raise ValueError(f"target_camp_count must be 6..9, got {target_camp_count!r}")
-    if len({c["mapKey"] for c in bundle["camps"]}) < len(MAP_SLOTS):
+    if _is_single_map_authoring_fixture(bundle):
         return bundle
+    missing_main = [mk for mk in MAIN_MAP_KEYS if not any(c["mapKey"] == mk for c in bundle.get("camps", ()))]
+    if missing_main:
+        raise ValueError(f"Campaign bundle missing candidate camps on main map(s): {', '.join(missing_main)}")
 
     rng = rng if rng is not None else _py_random.Random(0)
     quotas = TIER_QUOTAS_BY_COUNT[target_camp_count]
@@ -999,6 +1012,11 @@ def select_camps_v2(bundle: dict, target_camp_count: int, rng=None) -> dict:
 
     for map_key in MAP_SLOTS:
         map_camps = sorted((c for c in bundle["camps"] if c["mapKey"] == map_key), key=lambda c: _camp_sort_key(bundle, c))
+        if map_key == "boss":
+            if len(map_camps) == 0:
+                continue
+            if len(map_camps) < target_camp_count:
+                raise ValueError(f"boss: partial candidate camp pool ({len(map_camps)}) < {target_camp_count}")
         by_tier: dict[str, list[dict]] = {"hard": [], "medium": [], "easy": []}
         for c in map_camps:
             t = c.get("tier")
@@ -1386,10 +1404,18 @@ def choose_dynamic_camp_count_v2(
     per_general_victories_enabled: bool = False,
     rng=None,
 ) -> int | None:
-    """Resolve dynamic 6-9 camps per map (default 7, auto-scaling 7->8->9 by item budget)."""
-    if len({c["mapKey"] for c in bundle["camps"]}) < len(MAP_SLOTS):
+    """Resolve dynamic 6-9 camps per main map (default 7, auto-scaling 7->8->9 by item budget; 0 on Boss when disabled)."""
+    if _is_single_map_authoring_fixture(bundle):
         return None
-    min_avail = min(sum(1 for c in bundle["camps"] if c["mapKey"] == mk) for mk in MAP_SLOTS)
+    missing_main = [mk for mk in MAIN_MAP_KEYS if not any(c["mapKey"] == mk for c in bundle.get("camps", ()))]
+    if missing_main:
+        raise ValueError(f"Campaign bundle missing candidate camps on main map(s): {', '.join(missing_main)}")
+    boss_avail = sum(1 for c in bundle["camps"] if c["mapKey"] == "boss")
+    if 0 < boss_avail < 6:
+        raise ValueError(f"boss: partial candidate camp pool ({boss_avail}) unsupported; expected 0 or >=6")
+    min_avail = min(sum(1 for c in bundle["camps"] if c["mapKey"] == mk) for mk in MAIN_MAP_KEYS)
+    if boss_avail > 0:
+        min_avail = min(min_avail, boss_avail)
     if camps_per_mission:
         if camps_per_mission not in TIER_QUOTAS_BY_COUNT:
             raise ValueError(f"camps_per_mission must be 6..9, got {camps_per_mission!r}")

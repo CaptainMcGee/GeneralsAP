@@ -2,6 +2,7 @@
 param(
     [string]$RuntimeDir = "",
     [string]$OutputDir = "",
+    [switch]$PlayerRelease,
     [switch]$UseFixtureRuntime,
     [switch]$NoSeededBridgeLoop
 )
@@ -47,8 +48,16 @@ $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("GeneralsAP-AlphaPackag
 New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
 
 try {
-    if ($UseFixtureRuntime -or -not $RuntimeDir) {
+    if ($UseFixtureRuntime) {
         $RuntimeDir = New-FixtureRuntime -Root $tempRoot
+    }
+    elseif (-not $RuntimeDir) {
+        if ($PlayerRelease) {
+            $RuntimeDir = Join-Path $repoRoot "build\headless-fixture-off\GeneralsMD\Release"
+        }
+        else {
+            $RuntimeDir = New-FixtureRuntime -Root $tempRoot
+        }
     }
     else {
         $RuntimeDir = [System.IO.Path]::GetFullPath($RuntimeDir)
@@ -61,15 +70,23 @@ try {
         $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
     }
 
-    $bridgePath = Join-Path $tempRoot "GeneralsAPBridge.exe"
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot "scripts\build_generalsap_bridge.ps1") -OutputPath $bridgePath
-    if ($LASTEXITCODE -ne 0) {
-        throw "build_generalsap_bridge.ps1 failed with exit code $LASTEXITCODE"
+    if ($PlayerRelease) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot "scripts\package_generalsap_alpha.ps1") -PlayerRelease -RuntimeDir $RuntimeDir -OutputDir $OutputDir
+        if ($LASTEXITCODE -ne 0) {
+            throw "package_generalsap_alpha.ps1 -PlayerRelease failed with exit code $LASTEXITCODE"
+        }
     }
+    else {
+        $bridgePath = Join-Path $tempRoot "GeneralsAPBridge.exe"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot "scripts\build_generalsap_bridge.ps1") -OutputPath $bridgePath
+        if ($LASTEXITCODE -ne 0) {
+            throw "build_generalsap_bridge.ps1 failed with exit code $LASTEXITCODE"
+        }
 
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot "scripts\package_generalsap_alpha.ps1") -RuntimeDir $RuntimeDir -OutputDir $OutputDir -BridgePath $bridgePath -BridgeKind file_bridge
-    if ($LASTEXITCODE -ne 0) {
-        throw "package_generalsap_alpha.ps1 failed with exit code $LASTEXITCODE"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot "scripts\package_generalsap_alpha.ps1") -RuntimeDir $RuntimeDir -OutputDir $OutputDir -BridgePath $bridgePath -BridgeKind file_bridge
+        if ($LASTEXITCODE -ne 0) {
+            throw "package_generalsap_alpha.ps1 failed with exit code $LASTEXITCODE"
+        }
     }
 
     $packageRoot = Join-Path $OutputDir "GeneralsAP-0.1.0-alpha"
@@ -84,9 +101,18 @@ try {
     if ($manifest.requiresExternalBasePatcher -ne $false) { throw "release manifest requires external base patcher" }
     if ($manifest.retailAssetsIncluded -ne $false) { throw "release manifest allows retail assets" }
     if ($manifest.bridgeBundled -ne $true) { throw "bridge was not bundled in package smoke" }
-    if ($manifest.bridgeKind -ne "file_bridge") { throw "bridgeKind did not record file_bridge" }
-    if ($manifest.slotDataVersion -ne 2) { throw "slotDataVersion drift" }
-    if ($manifest.logicModel -ne "generalszh-alpha-grouped-v1") { throw "logicModel drift" }
+    if ($PlayerRelease) {
+        if ($manifest.bridgeKind -ne "real") { throw "bridgeKind did not record real for -PlayerRelease" }
+        if ($manifest.slotDataVersion -ne 3) { throw "slotDataVersion drift for -PlayerRelease" }
+        if ($manifest.logicModel -notin @("generalszh-foundry-v1", "generalszh-foundry-v2-expanded-v1")) { throw "logicModel drift for -PlayerRelease" }
+        if ($manifest.playerSetup -ne $true) { throw "playerSetup was not enabled for -PlayerRelease" }
+        if ($manifest.contentBoundInspection -ne $true) { throw "contentBoundInspection was not enabled for -PlayerRelease" }
+    }
+    else {
+        if ($manifest.bridgeKind -ne "file_bridge") { throw "bridgeKind did not record file_bridge" }
+        if ($manifest.slotDataVersion -ne 2) { throw "slotDataVersion drift" }
+        if ($manifest.logicModel -ne "generalszh-alpha-grouped-v1") { throw "logicModel drift" }
+    }
 
     $expectedBridgeRelativePath = "payload/Bridge/GeneralsAPBridge.exe"
     $packagedBridgePath = Join-Path $packageRoot "payload\Bridge\GeneralsAPBridge.exe"
@@ -98,15 +124,30 @@ try {
         throw "release manifest bridgePath does not point at packaged bridge: $($manifest.payload.bridgePath)"
     }
 
-    foreach ($relativePath in @(
+    $expectedSmokePaths = @(
         "payload\Game\generalszh.exe",
         "payload\Game\Run-GeneralsAP.cmd",
         "payload\Game\Data\INI\Archipelago.ini",
         "payload\Game\Data\INI\MappedImages\HandCreated\zz_ArchipelagoLock.ini",
         "payload\Bridge\GeneralsAPBridge.exe",
-        "payload\APWorld\generalszh\archipelago.json",
         "README-PACKAGE.txt"
-    )) {
+    )
+    if ($PlayerRelease) {
+        $expectedSmokePaths += @(
+            "payload\APWorld\generalszh.apworld",
+            "payload\Bridge\GeneralsAPBridge.dll",
+            "payload\Bridge\GeneralsAPBridge.deps.json",
+            "payload\Bridge\GeneralsAPBridge.runtimeconfig.json",
+            "payload\Game\Data\APCampMarauder.ini",
+            "payload\Game\Window\Menus\ArchipelagoHub.wnd",
+            "payload\Docs\Foundry-Input-Binding.json",
+            "payload\Docs\Native-Build-Receipt.json"
+        )
+    }
+    else {
+        $expectedSmokePaths += "payload\APWorld\generalszh\archipelago.json"
+    }
+    foreach ($relativePath in $expectedSmokePaths) {
         if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $relativePath) -PathType Leaf)) {
             throw "Package smoke missing $relativePath"
         }

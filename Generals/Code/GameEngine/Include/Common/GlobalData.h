@@ -198,6 +198,7 @@ public:
 #if PRESERVE_RETAIL_SCRIPTED_CAMERA
 	Real m_cameraHeight;
 #endif
+	Real m_defaultMaxCameraHeight;
 	Real m_maxCameraHeight;
 	Real m_minCameraHeight;
 	Real m_terrainHeightAtEdgeOfMap;

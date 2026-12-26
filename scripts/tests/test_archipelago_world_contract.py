@@ -1369,9 +1369,16 @@ class WorldContractTests(unittest.TestCase):
         cls._saved_modules = {
             k: v
             for k, v in sys.modules.items()
-            if k in ("BaseClasses", "Options") or k == "worlds" or k.startswith("worlds.")
+            if k in ("BaseClasses", "Options")
+            or k == "worlds"
+            or k.startswith("worlds.")
+            or k == "_foundry_offline"
+            or k.startswith("_foundry_offline.")
         }
-        for k in list(cls._saved_modules.keys()):
+        for k in [
+            m for m in list(cls._saved_modules.keys())
+            if m in ("BaseClasses", "Options") or m == "worlds" or m.startswith("worlds.")
+        ]:
             sys.modules.pop(k, None)
         install_archipelago_stubs()
 
@@ -1379,7 +1386,11 @@ class WorldContractTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         for k in [
             m for m in list(sys.modules.keys())
-            if m in ("BaseClasses", "Options") or m == "worlds" or m.startswith("worlds.")
+            if m in ("BaseClasses", "Options")
+            or m == "worlds"
+            or m.startswith("worlds.")
+            or m == "_foundry_offline"
+            or m.startswith("_foundry_offline.")
         ]:
             sys.modules.pop(k, None)
         sys.modules.update(cls._saved_modules)

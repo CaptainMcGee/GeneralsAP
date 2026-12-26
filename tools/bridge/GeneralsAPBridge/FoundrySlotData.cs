@@ -245,7 +245,11 @@ internal static partial class Program
             }
 
             var camps = Array(map["clusters"]);
-            if(RosterScope(slot) is JsonObject scope)Require(camps.Count==GetInt(scope,"campsPerMission",-1),"camp count differs from policy");
+            if (RosterScope(slot) is JsonObject scope)
+            {
+                int expectedCamps = GetInt(scope, "campsPerMission", -1);
+                Require(camps.Count == expectedCamps || (mapIndex == 7 && camps.Count == 0), "camp count differs from policy");
+            }
             Require(camps.Count <= 100, "too many camps");
             bool isPairMap = pairSpecificCamps && mapIndex != 7;
             HashSet<string> campKeys = new(StringComparer.Ordinal);

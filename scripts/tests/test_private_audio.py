@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import archipelago_private_audio as audio
 import archipelago_tank_once as once
@@ -27,7 +28,8 @@ class PrivateAudioTests(unittest.TestCase):
         self.assertTrue(all(line.endswith(' = No') for line in lines[1:-1]))
 
     def test_volume_keys_and_boolean_switches_exist_in_actual_source(self):
-        options = (REPO / 'GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp').read_text()
+        opt_prefs = REPO / 'Core/GameEngine/Source/Common/OptionPreferences.cpp'
+        options = (opt_prefs if opt_prefs.is_file() else (REPO / 'GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp')).read_text()
         global_data = (REPO / 'GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp').read_text()
         for name in audio.VOLUMES:
             self.assertIn('find("' + name + '")', options)
@@ -37,7 +39,8 @@ class PrivateAudioTests(unittest.TestCase):
 
     def test_master_disables_device_before_startup_and_bink_disables_tracks(self):
         miles = (REPO / 'Core/GameEngineDevice/Source/MilesAudioDevice/MilesAudioManager.cpp').read_text()
-        method = miles.split('void MilesAudioManager::openDevice( void )', 1)[1]
+        open_sig = 'void MilesAudioManager::openDevice()' if 'void MilesAudioManager::openDevice()' in miles else 'void MilesAudioManager::openDevice( void )'
+        method = miles.split(open_sig, 1)[1]
         self.assertLess(method.index('if (!TheGlobalData->m_audioOn)'), method.index('AIL_startup();'))
         self.assertIn('return;', method[:method.index('AIL_startup();')])
         bink = (REPO / 'Core/GameEngineDevice/Source/VideoDevice/Bink/BinkVideoPlayer.cpp').read_text()

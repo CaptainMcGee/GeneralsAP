@@ -2,8 +2,14 @@
 import copy
 import importlib
 import json
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 from test_foundry_ap_state import CollectionState, Location, MultiWorld, install_foundry_camp_rules
 from test_foundry_content import c, fixtures, Route
@@ -16,6 +22,7 @@ def bundle_for(tier='easy'):
     source, evidence, _, profile, _ = args
     tags = ['anti_rifle_infantry'] + (['anti_tank'] if tier == 'hard' else [])
     source['clusterWeaknessTags'] = [{'id': tag} for tag in tags]
+    source['playerUnitGroups'][0]['coveredWeaknessTagIds'] = list(tags)
     source['enemySpawnableUnits'][0].update(spawnPools=[tier], clusterWeaknessTagIds=tags)
     for rule in (source['clusters'][0], source['clusterAccessRules'][0]):
         rule.update(tier=tier, gate={'easy': 'none', 'medium': 'mission_hold', 'hard': 'mission_win'}[tier])

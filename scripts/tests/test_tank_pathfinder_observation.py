@@ -147,7 +147,8 @@ class PathfinderObservationTests(unittest.TestCase):
         root = SCRIPTS.parent / 'GeneralsMD/Code/GameEngine'
         header = (root / 'Include/GameLogic/TankPathfinderObservation.h').read_text()
         state = (root / 'Source/GameLogic/ArchipelagoState.cpp').read_text()
-        dispatch = (root / 'Source/GameLogic/System/GameLogicDispatch.cpp').read_text()
+        core_dispatch = SCRIPTS.parent / 'Core/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp'
+        dispatch = (core_dispatch if core_dispatch.is_file() else (root / 'Source/GameLogic/System/GameLogicDispatch.cpp')).read_text()
         self.assertIn('_O_CREAT | _O_EXCL', header)
         self.assertIn('m_sequence >= 512', header)
         self.assertIn('m_lineBytes = slotHash.empty() ? 2048 : 8192', header)
@@ -163,9 +164,10 @@ class PathfinderObservationTests(unittest.TestCase):
         self.assertIn('FactionAmericaAirForceGeneral', observer)
         self.assertIn('SCIENCE_Pathfinder', observer)
         self.assertIn('AirF_AmericaInfantryPathfinder', observer)
-        before = dispatch.index('observeTankPathfinder(thisPlayer, 1, science, -1)')
-        purchase = dispatch.index('thisPlayer->attemptToPurchaseScience(science)', before)
-        after = dispatch.index('observeTankPathfinder(thisPlayer, 2, science,', purchase)
+        player_var = 'msgPlayer' if 'observeTankPathfinder(msgPlayer, 1, science, -1)' in dispatch else 'thisPlayer'
+        before = dispatch.index(f'observeTankPathfinder({player_var}, 1, science, -1)')
+        purchase = dispatch.index(f'{player_var}->attemptToPurchaseScience(science)', before)
+        after = dispatch.index(f'observeTankPathfinder({player_var}, 2, science,', purchase)
         self.assertLess(before, purchase)
         self.assertLess(purchase, after)
         obj = (root / 'Source/GameLogic/Object/Object.cpp').read_text()

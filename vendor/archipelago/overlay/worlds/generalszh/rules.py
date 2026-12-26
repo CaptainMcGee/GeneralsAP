@@ -233,7 +233,10 @@ def install_foundry_camp_rules(world, bundle, *, mission_gate=None, native_scien
             from .roster_scope import validate as validate_scope
             validate_scope(scope, world.starter_generals)
             for mk in MAP_SLOTS:
-                if sum(r['mapKey'] == mk for r in bundle['camps']) != scope['campsPerMission']:
+                mk_count = sum(r['mapKey'] == mk for r in bundle['camps'])
+                if mk == 'boss' and mk_count == 0:
+                    continue
+                if mk_count != scope['campsPerMission']:
                     raise ValueError(f"{mk}: active camp count differs from requested {scope['campsPerMission']}")
         else:
             validate_active_camps(bundle, scope)

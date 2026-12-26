@@ -11,6 +11,7 @@ from archipelago_tank_once import load_module, NATIVE_POLICY
 
 
 class ForegroundPermissionTests(unittest.TestCase):
+    @unittest.skipUnless(NATIVE_POLICY.is_file(), 'Archived 46e5 native_case_permit.py not present')
     def test_exception_requires_fresh_exact_muted_case(self):
         policy = load_module(NATIVE_POLICY, '_tank_foreground_permission_tests')
         with tempfile.TemporaryDirectory() as folder, patch.object(policy, 'AUTHORITY', Path(folder)):

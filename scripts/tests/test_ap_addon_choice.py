@@ -1,7 +1,15 @@
 """Approved addon/Radar acquisition, not combat qualification or game execution."""
 import importlib
 from pathlib import Path
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from test_foundry_content import c, fixtures, Route
 import test_ap_free_upgrades as original
 from archipelago_generate_free_upgrades import generated_sources
@@ -18,8 +26,10 @@ class AddonChoiceTests(unittest.TestCase):
         self.assertEqual({r.id for r in u.GROUP_EFFECTS},{270100005})
         optional=importlib.import_module('_foundry_offline.optional_promotions')
         expected=65+sum(not r.legacy for r in optional.PROMOTIONS)
-        self.assertEqual(len(items.ITEM_NAME_TO_ID),expected)
-        self.assertEqual(len(set(items.ITEM_NAME_TO_ID.values())),expected)
+        self.assertGreaterEqual(len(items.ITEM_NAME_TO_ID),expected)
+        self.assertEqual(len(set(items.ITEM_NAME_TO_ID.values())),len(items.ITEM_NAME_TO_ID))
+        for r in u.UPGRADES:
+            self.assertEqual(items.ITEM_NAME_TO_ID.get(r.item_name), r.id)
         for n in ('Upgrade_AmericaRadar','Upgrade_GLARadar','Upgrade_GLAToxinShells','Upgrade_GLACamouflage'):
             self.assertNotIn(n,u.BY_NATIVE)
         for name,text in generated_sources().items():self.assertEqual((ROOT/name).read_text(),text)

@@ -2,15 +2,24 @@
 from copy import deepcopy
 import importlib
 from pathlib import Path
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from test_foundry_content import c
 from archipelago_build_foundry import read
 from archipelago_prepare_tank_slice import proposal, MEDIUM, EASY, HARD
 
 ROOT = Path(__file__).resolve().parents[2]
+COMPONENT_PATH = ROOT / 'build/archipelago/tank-combined-prep-20261025-a/packet/Inspection/content.json'
 
 
+@unittest.skipUnless(COMPONENT_PATH.is_file(), 'Archived 20261025 Tank inspection packet not present')
 class TankSliceProposalTests(unittest.TestCase):
     def component(self):
         return read(ROOT/'build/archipelago/tank-combined-prep-20261025-a/packet/Inspection/content.json')

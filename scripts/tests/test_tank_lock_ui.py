@@ -1,14 +1,23 @@
 """Executable fixture extraction for the real promotion loops and lock drawing."""
 from pathlib import Path
 import re
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
 from test_native_boss_admission import function
 
 ROOT=Path(__file__).resolve().parents[2]
-BAR=ROOT/'GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp'
+_CORE_GUI=ROOT/'Core/GameEngine/Source/GameClient/GUI'
+_MD_GUI=ROOT/'GeneralsMD/Code/GameEngine/Source/GameClient/GUI'
+BAR=(_CORE_GUI/'ControlBar/ControlBar.cpp') if (_CORE_GUI/'ControlBar/ControlBar.cpp').is_file() else (_MD_GUI/'ControlBar/ControlBar.cpp')
 COMMAND=BAR.with_name('ControlBarCommand.cpp')
-GADGET=ROOT/'GeneralsMD/Code/GameEngine/Source/GameClient/GUI/Gadget/GadgetPushButton.cpp'
-RENDER=ROOT/'GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/Gadget/W3DPushButton.cpp'
+GADGET=(_CORE_GUI/'Gadget/GadgetPushButton.cpp') if (_CORE_GUI/'Gadget/GadgetPushButton.cpp').is_file() else (_MD_GUI/'Gadget/GadgetPushButton.cpp')
+_CORE_RENDER=ROOT/'Core/GameEngineDevice/Source/W3DDevice/GameClient/GUI/Gadget/W3DPushButton.cpp'
+RENDER=_CORE_RENDER if _CORE_RENDER.is_file() else (ROOT/'GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/Gadget/W3DPushButton.cpp')
 
 
 def native_fixture():

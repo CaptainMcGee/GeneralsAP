@@ -1,5 +1,14 @@
 from dataclasses import replace
+from pathlib import Path
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from test_foundry_content import c
 from _foundry_offline import sequential_traps as t
 from _foundry_offline.permanent_rewards import RewardPolicy, require_runtime
@@ -40,7 +49,9 @@ class SequentialTrapTests(unittest.TestCase):
         self.assertIn('m_radarDisabled',radar);self.assertIn('m_disableProofRadarCount',radar)
         production=(root/'GameLogic/Object/Update/ProductionUpdate.cpp').read_text()
         self.assertIn('shouldAdvanceProduction(player)',production)
-        self.assertNotIn('trap',function((root/'Common/Thing/ThingTemplate.cpp').read_text(),'Int ThingTemplate::calcTimeToBuild(').lower())
+        thing_core = REPO/'Core/GameEngine/Source/Common/Thing/ThingTemplate.cpp'
+        thing_path = thing_core if thing_core.is_file() else (root/'Common/Thing/ThingTemplate.cpp')
+        self.assertNotIn('trap',function(thing_path.read_text(),'Int ThingTemplate::calcTimeToBuild(').lower())
 
 
 if __name__=='__main__':unittest.main()

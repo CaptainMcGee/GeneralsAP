@@ -1,4 +1,8 @@
 """Fake ordinary state tests only. Nothing calls a game or opens a device."""
+import pathlib as _pathlib, sys as _sys
+for _p in (str(_pathlib.Path(__file__).resolve().parent), str(_pathlib.Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
 from copy import deepcopy
 import unittest
 from archipelago_mission_player import Goal, MissionPlayer, toxin_tank_opening

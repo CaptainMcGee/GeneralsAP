@@ -536,7 +536,10 @@ def build_seed_data(bundle, seed_id, slot_name, nonce, *, starter_generals=None,
         validate(scope_policy,selected)
         if skip_camp_context_review:
             for mk in MAP_SLOTS:
-                if sum(r['mapKey']==mk for r in bundle['camps'])!=scope_policy['campsPerMission']:
+                mk_count = sum(r['mapKey'] == mk for r in bundle['camps'])
+                if mk == 'boss' and mk_count == 0:
+                    continue
+                if mk_count != scope_policy['campsPerMission']:
                     raise ValueError(f"{mk}: active camp count differs from requested {scope_policy['campsPerMission']}")
         else:
             validate_active_camps(bundle,scope_policy)

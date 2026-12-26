@@ -953,7 +953,7 @@ def _map_clusters_foundry_pool(
     camps_per_mission: int,
     foundry_seed: int = 0,
 ) -> list[dict[str, Any]]:
-    """Select real non-conflicting camps from the 94-camp Foundry v2 bundle via select_camps_v2."""
+    """Select real non-conflicting camps from the 82-camp Foundry v3 bundle (0 on Boss) via select_camps_v2."""
     bundle = _load_logic_v2_bundle()
     selected_bundle = ap_logic_v2.select_camps_v2(
         bundle,
@@ -4740,7 +4740,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--extra-groups", default="", help="Comma-separated extra AP groupIds to inject alongside kit groups")
     parser.add_argument("--force-free-v3-upgrades", action="store_true", default=False, help="Enable free-v3 upgrade receipts for unlocked upgrade groups")
     parser.add_argument("--initial-cash-override", type=int, default=None, help="Explicit starting cash override (takes precedence over --cash-mode)")
-    parser.add_argument("--foundry-camps-per-mission", type=int, choices=(0, 6, 7, 8, 9), default=0, help="Use real 94-camp Foundry v2 pool at N camps/map (0 = legacy testing_catalog)")
+    parser.add_argument("--foundry-camps-per-mission", type=int, choices=(0, 6, 7, 8, 9), default=0, help="Use real 82-camp Foundry v3 pool at N camps/main-map, 0 on Boss (0 = legacy testing_catalog)")
     parser.add_argument("--foundry-seed", type=int, default=0, help="RNG seed for select_camps_v2 when --foundry-camps-per-mission > 0")
     parser.add_argument("--skip-stage", action="store_true")
     args = parser.parse_args(argv)

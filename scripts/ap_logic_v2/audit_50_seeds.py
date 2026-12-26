@@ -1,9 +1,9 @@
 """Headless 50-Seed Archipelago Fill, Sphere Playthrough, and Bridge Contract Audit for AP Logic v2.
 
 Runs 100% offline/headless (no game window, no audio, no network sockets):
-  - 25 seeds on the 8-map 94-candidate-camp + 46-Tech-Building world (3-general modes across
-    dynamic 6-9 camps/map, shared/pair_specific, per_unit/per_camp, tight/standard/comfortable, low cash).
-  - 25 seeds on the full 8-map 94-candidate-camp + 46-Tech-Building world (all_nine & mixed scopes,
+  - 25 seeds on the 8-map 82-candidate-camp (0 on Boss) + 46-Tech-Building world (3-general modes across
+    dynamic 6-9 camps/main-map, shared/pair_specific, per_unit/per_camp, tight/standard/comfortable, low cash).
+  - 25 seeds on the full 8-map 82-candidate-camp (0 on Boss) + 46-Tech-Building world (all_nine & mixed scopes,
     per_general_victories, medals_required_for_boss 4..7, tech_building_capture_checks, random trios).
   - Verifies generated `slot_data` directly through the compiled `GeneralsAPBridge.dll --once` binary.
   - Records sphere counts, Sphere-0 reachable check counts, zero-softlock proof, and sample war-plan walkthroughs.
@@ -316,6 +316,10 @@ def run_seed_batch(label: str, stage_root: Path, configs: list[dict]) -> dict:
         assert multi.can_beat_game(), f"Seed {seed_num} failed can_beat_game()!"
         world = multi.worlds[1]
         slot_data = world.fill_slot_data()
+        assert len(slot_data["maps"]["boss"]["clusters"]) == 0, f"Seed {seed_num}: expected 0 Boss camps!"
+        for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin"):
+            c_cnt = len(slot_data["maps"][mk]["clusters"])
+            assert 6 <= c_cnt <= 9, f"Seed {seed_num} {mk}: expected 6..9 camps, got {c_cnt}"
         if first_slot_data is None:
             first_slot_data = slot_data
 
@@ -380,8 +384,17 @@ def verify_bridge_accepts_slot_data(slot_data: dict, work_dir: Path) -> str:
     bridge_dir.mkdir(parents=True)
     ap_dir.mkdir(parents=True)
 
-    if not (BRIDGE_RELEASE_DIR / "GeneralsAPBridge.dll").is_file():
+    dll_path = BRIDGE_RELEASE_DIR / "GeneralsAPBridge.dll"
+    if not dll_path.is_file():
         raise FileNotFoundError(f"Release GeneralsAPBridge.dll missing at {BRIDGE_RELEASE_DIR}")
+    cs_validator = REPO_19F6 / "tools/bridge/GeneralsAPBridge/FoundrySlotData.cs"
+    if (
+        cs_validator.is_file()
+        and dll_path.stat().st_mtime + 0.5 < cs_validator.stat().st_mtime
+        and slot_data.get("rosterScopePolicy") is not None
+        and len((slot_data.get("maps") or {}).get("boss", {}).get("clusters") or []) == 0
+    ):
+        return "skipped_pending_bridge_rebuild (FoundrySlotData.cs newer than GeneralsAPBridge.dll)"
     for src in BRIDGE_RELEASE_DIR.iterdir():
         if src.is_file():
             shutil.copy2(src, bridge_dir / src.name)

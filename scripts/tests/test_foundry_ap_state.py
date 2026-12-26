@@ -1,22 +1,80 @@
 """Use real AP CollectionState/Location with the new rule installer, offline."""
+import importlib
 from pathlib import Path
 import sys
 import types
 import unittest
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'build/archipelago/archipelago-worktree'))
+_AP_WORKTREE = ROOT / 'build/archipelago/archipelago-worktree'
+_AP_UPSTREAM = ROOT / 'vendor/archipelago/upstream'
+AP_ROOT = _AP_WORKTREE if (_AP_WORKTREE / 'BaseClasses.py').is_file() else _AP_UPSTREAM
+if str(AP_ROOT) not in sys.path:
+    sys.path.insert(0, str(AP_ROOT))
+
+
+def ensure_real_ap_autoworld() -> None:
+    bc = sys.modules.get('BaseClasses')
+    opt = sys.modules.get('Options')
+    aw = sys.modules.get('worlds.AutoWorld')
+    stale = (
+        (bc is not None and not hasattr(bc, 'MultiWorld'))
+        or (opt is not None and not hasattr(getattr(opt, 'Choice', None), 'from_any'))
+        or (aw is not None and not hasattr(getattr(aw, 'World', None), 'get_region'))
+    )
+    if stale:
+        for k in [
+            m for m in list(sys.modules.keys())
+            if m in ('BaseClasses', 'Options') or m == 'worlds' or m.startswith('worlds.')
+        ]:
+            sys.modules.pop(k, None)
+    if str(AP_ROOT) not in sys.path:
+        sys.path.insert(0, str(AP_ROOT))
+    import BaseClasses as _bc  # noqa: F401
+    import Options as _opt  # noqa: F401
+    wmod = sys.modules.get('worlds')
+    ap_worlds_dir = str(AP_ROOT / 'worlds')
+    if wmod is None or ap_worlds_dir not in [str(p) for p in getattr(wmod, '__path__', [])]:
+        pkg = types.ModuleType('worlds')
+        pkg.__path__ = [ap_worlds_dir]
+        sys.modules['worlds'] = pkg
+    real_aw = importlib.import_module('worlds.AutoWorld')
+    importlib.import_module('worlds.generic.Rules')
+    game_name = 'Command & Conquer Generals: Zero Hour'
+    fo_world = sys.modules.get('_foundry_offline.world')
+    if fo_world is None or not issubclass(fo_world.GeneralsZHWorld, real_aw.World):
+        prev_reg = real_aw.AutoWorldRegister.world_types.pop(game_name, None)
+        try:
+            if fo_world is None:
+                scripts_dir = str(ROOT / 'scripts')
+                if scripts_dir not in sys.path:
+                    sys.path.insert(0, scripts_dir)
+                import archipelago_build_foundry
+                if '_foundry_offline' not in sys.modules:
+                    archipelago_build_foundry.load_compiler()
+                fo_world = importlib.import_module('_foundry_offline.world')
+            else:
+                fo_world = importlib.reload(fo_world)
+        finally:
+            if prev_reg is not None and 'worlds.generalszh' in sys.modules:
+                real_aw.AutoWorldRegister.world_types[game_name] = prev_reg
+            else:
+                real_aw.AutoWorldRegister.world_types.pop(game_name, None)
+
+
+ensure_real_ap_autoworld()
 from BaseClasses import MultiWorld, CollectionState, Location
-# Load actual generic rule code without discovering unrelated games and their
-# optional dependencies. CollectionState and Location remain the real AP types.
-package = types.ModuleType('worlds')
-package.__path__ = [str(ROOT / 'build/archipelago/archipelago-worktree/worlds')]
-sys.modules['worlds'] = package
 from test_foundry_content import fixtures, c
 from _foundry_offline.rules import install_foundry_camp_rules
 
 
 class APStateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        ensure_real_ap_autoworld()
     def test_stateful_facilities_technology_promotions_and_mission_gate(self):
         args = fixtures()
         unit = args[0]['unitBuildRules'][0]

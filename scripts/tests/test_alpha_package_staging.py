@@ -266,6 +266,105 @@ class AlphaPackageStagingTests(unittest.TestCase):
                 self.assertIn(rel, overlay_files)
                 self.assertEqual(zipped.read('payload/Game/' + rel), expected)
 
+    def test_player_release_switch_auto_builds_apworld_receipt_binding_and_rejects_fixture_needles(self):
+        bridge_dir = self.root / 'framework-bridge'
+        bridge_dir.mkdir(parents=True, exist_ok=True)
+        bridge_names = (
+            'GeneralsAPBridge.exe',
+            'GeneralsAPBridge.dll',
+            'GeneralsAPBridge.deps.json',
+            'GeneralsAPBridge.runtimeconfig.json',
+        )
+        for name in bridge_names:
+            content = (
+                '{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}'
+                if name.endswith('.runtimeconfig.json')
+                else f'placeholder framework bridge {name}'
+            )
+            (bridge_dir / name).write_text(content, encoding='ascii')
+
+        synthetic_bundle = self.root / 'synthetic-foundry-content.json'
+        combat_contract = json.loads(
+            (REPO / 'Data/Archipelago/contracts/foundry_combat_profile.json').read_text(encoding='utf-8')
+        )
+        bundle_payload = {
+            'kind': 'generalsap_foundry_content',
+            'schemaVersion': 1,
+            'logicModel': 'generalszh-foundry-v1',
+            'bundleHash': 'a' * 64,
+            'sourceHash': 'b' * 64,
+            'combatProfileHash': combat_contract['combatProfileHash'],
+        }
+        synthetic_bundle.write_text(json.dumps(bundle_payload), encoding='utf-8')
+
+        args = [
+            '-PlayerRelease',
+            '-BridgePath', str(bridge_dir / 'GeneralsAPBridge.exe'),
+            '-FoundryBundlePath', str(synthetic_bundle),
+        ]
+        res1 = self.package('0.1.0-player-rel', *args)
+        self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+        self.assertIn('PACKAGE_VALIDATION_OK', res1.stdout)
+        self.assertIn('PACKAGE_ZIP_VALIDATION_OK', res1.stdout)
+
+        pkg_root = self.output / 'GeneralsAP-0.1.0-player-rel'
+        pkg_zip = self.output / 'GeneralsAP-0.1.0-player-rel.zip'
+        self.assertTrue(pkg_root.is_dir())
+        self.assertTrue(pkg_zip.is_file())
+
+        with ZipFile(pkg_zip) as zipped:
+            manifest = json.loads(zipped.read('GeneralsAP-Release-Manifest.json').decode('utf-8-sig'))
+            self.assertIs(manifest['playerSetup'], True)
+            self.assertIs(manifest['contentBoundInspection'], True)
+            self.assertEqual(manifest['bridgeKind'], 'real')
+            self.assertEqual(manifest['slotDataVersion'], 3)
+            self.assertEqual(manifest['payload']['apworldPayload'], 'apworld')
+
+            binding = json.loads(zipped.read('payload/Docs/Foundry-Input-Binding.json').decode('utf-8-sig'))
+            receipt = json.loads(zipped.read('payload/Docs/Native-Build-Receipt.json').decode('utf-8-sig'))
+            self.assertIs(receipt['debugCheats'], False)
+            self.assertIs(receipt['syntheticConnectionAcceptance'], False)
+            self.assertEqual(receipt['nativeExeSha256'], sha256((self.runtime / 'generalszh.exe').read_bytes()).hexdigest())
+            self.assertEqual(receipt['sourceCommit'], binding['generalsApCommit'])
+            self.assertRegex(receipt['sourceCommit'], r'^[0-9a-f]{40}$')
+
+            expected_marauder_sha = combat_contract['profile']['nativeObjectCorrections']['sha256']
+            actual_marauder_sha = sha256(zipped.read('payload/Game/Data/APCampMarauder.ini')).hexdigest()
+            self.assertEqual(actual_marauder_sha, expected_marauder_sha)
+            self.assertEqual(binding['gameFiles']['Data/APCampMarauder.ini'], expected_marauder_sha)
+            self.assertIn('Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini', binding['gameFiles'])
+            self.assertIn('Window/Menus/APLogicMapOverlay.wnd', binding['gameFiles'])
+            self.assertIn('Data/Archipelago/UI/Maps/map_geometry.json', binding['gameFiles'])
+
+            apworld_bytes = zipped.read('payload/APWorld/generalszh.apworld')
+            self.assertEqual(sha256(apworld_bytes).hexdigest(), binding['apworldSha256'])
+
+        with ZipFile(pkg_root / 'payload/APWorld/generalszh.apworld') as apw:
+            apw_names = apw.namelist()
+            self.assertIn('generalszh/__init__.py', apw_names)
+            self.assertIn('generalszh/world.py', apw_names)
+            self.assertIn('generalszh/data/foundry-content.json', apw_names)
+            self.assertFalse(any('__pycache__' in n or n.endswith('.pyc') or '\\' in n for n in apw_names))
+
+        # Re-running -PlayerRelease replaces prior output cleanly and deterministically
+        (self.runtime / 'generalszh.exe').write_text('updated stripped placeholder generalszh.exe', encoding='ascii')
+        res2 = self.package('0.1.0-player-rel', *args)
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        with ZipFile(pkg_zip) as zipped2:
+            receipt2 = json.loads(zipped2.read('payload/Docs/Native-Build-Receipt.json').decode('utf-8-sig'))
+            self.assertEqual(
+                receipt2['nativeExeSha256'],
+                sha256(b'updated stripped placeholder generalszh.exe').hexdigest(),
+            )
+
+        # Fixture-ON needle in generalszh.exe must be rejected before overwriting the good package
+        good_zip_bytes = pkg_zip.read_bytes()
+        (self.runtime / 'generalszh.exe').write_bytes(b'MZ... -apTestFixture ... APTestFixture ...')
+        rejected = self.package('0.1.0-player-rel', *args)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('test-fixture symbol', rejected.stderr)
+        self.assertEqual(pkg_zip.read_bytes(), good_zip_bytes)
+
 
 if __name__ == '__main__':
     unittest.main()

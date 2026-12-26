@@ -38,7 +38,7 @@ def from_options(options):
 
 
 def camps_for_count(bundle, count):
-    """Project the first placed camps in registry order for each mission."""
+    """Project the first placed camps in registry order for each mission (0 on Boss when Boss camps are disabled)."""
     from .constants import MAP_SLOTS
     if type(count) is not int or count not in CAMP_COUNTS:
         raise ValueError('Choose 6-9 camps per mission')
@@ -46,6 +46,8 @@ def camps_for_count(bundle, count):
     for map_key in MAP_SLOTS:
         available = sorted((camp for camp in bundle['camps'] if camp['mapKey'] == map_key),
                            key=lambda camp: bundle['identityRegistry']['camps'][camp['clusterId']]['index'])
+        if map_key == 'boss' and len(available) == 0:
+            continue
         if len(available) < count:
             raise ValueError(f'{map_key}: {count} placed camps required; only {len(available)} available')
         selected.extend(available[:count])
@@ -63,7 +65,7 @@ def select_camps(bundle,policy):
     return result
 
 
-def validate_active_camps(bundle,policy):
+def validate_active_camps(bundle,policy,*,skip_camp_context_review=False):
     from .constants import MAP_SLOTS
     from .mission_readiness import camp_context_review_issue
     validate(policy)
@@ -71,11 +73,14 @@ def validate_active_camps(bundle,policy):
     issues = []
     for key in MAP_SLOTS:
         count=sum(r['mapKey']==key for r in bundle['camps'])
+        if key == 'boss' and count == 0:
+            continue
         if count != requested:
             raise ValueError(f'{key}: active camp count {count} differs from requested {requested}')
-        issue = camp_context_review_issue(bundle, key, camp_count=requested)
-        if issue is not None:
-            issues.append(f'{key}: {issue}')
+        if not skip_camp_context_review:
+            issue = camp_context_review_issue(bundle, key, camp_count=requested)
+            if issue is not None:
+                issues.append(f'{key}: {issue}')
     if issues:
         raise ValueError(f'Camp review failed for {requested} camps per mission. ' + ' | '.join(issues))
 

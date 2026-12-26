@@ -29,10 +29,14 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/GameEngine.h"
+#include "Common/GlobalData.h"
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/View.h"
+
+#include <algorithm>
+#include <cmath>
 
 UnsignedInt View::m_idNext = 1;
 
@@ -47,10 +51,12 @@ View::View()
 	m_currentHeightAboveGround = 0.0f;
 	m_defaultAngle = 0.0f;
 	m_defaultPitch = 0.0f;
+	m_defaultHeightAboveGround = 0.0f;
 	m_heightAboveGround = 0.0f;
 	m_lockDist = 0.0f;
 	m_maxHeightAboveGround = 0.0f;
 	m_minHeightAboveGround = 0.0f;
+	m_maxHeightScale = 1.0f;
 	m_next = nullptr;
 	m_okToAdjustHeight = TRUE;
 	m_originX = 0;
@@ -83,6 +89,36 @@ View::~View()
 {
 }
 
+Real View::getRetailDefaultHeightAboveGround() const
+{
+	const Real baseDefaultHeight = TheGlobalData ? TheGlobalData->m_defaultMaxCameraHeight : ViewDefaultMaxHeightAboveTerrain;
+	return std::max(m_minHeightAboveGround, baseDefaultHeight * m_maxHeightScale);
+}
+
+void View::refreshCameraHeightLimits()
+{
+	if (TheGlobalData != nullptr)
+	{
+		m_minHeightAboveGround = TheGlobalData->m_minCameraHeight;
+		m_maxHeightAboveGround = std::max(m_minHeightAboveGround, TheGlobalData->m_maxCameraHeight * m_maxHeightScale);
+	}
+	const Real retailHeight = getRetailDefaultHeightAboveGround();
+	if (m_zoomLimited && m_maxHeightAboveGround < retailHeight)
+	{
+		m_defaultHeightAboveGround = m_maxHeightAboveGround;
+	}
+	else
+	{
+		m_defaultHeightAboveGround = retailHeight;
+	}
+}
+
+void View::setZoomLimited( Bool limit )
+{
+	m_zoomLimited = limit;
+	refreshCameraHeightLimits();
+}
+
 void View::init()
 {
 	m_width = DEFAULT_VIEW_WIDTH;
@@ -93,15 +129,18 @@ void View::init()
 	m_angle = 0.0f;
 	m_cameraLock = INVALID_ID;
 	m_cameraLockDrawable = nullptr;
-	m_zoomLimited = TRUE;
+	m_zoomLimited = !(TheGlobalData && TheGlobalData->m_disableZoomLimit);
+	m_maxHeightScale = 1.0f;
 
 	m_zoom = 1.0f;
-	m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight;
-	m_minHeightAboveGround = TheGlobalData->m_minCameraHeight;
+	m_maxHeightAboveGround = TheGlobalData ? TheGlobalData->m_maxCameraHeight : ViewDefaultMaxHeightAboveTerrain;
+	m_minHeightAboveGround = TheGlobalData ? TheGlobalData->m_minCameraHeight : 0.0f;
+	refreshCameraHeightLimits();
+	setZoomToDefault();
 	m_okToAdjustHeight = FALSE;
 
-	m_defaultAngle = DEG_TO_RADF(TheGlobalData->m_cameraYaw);
-	m_defaultPitch = DEG_TO_RADF(TheGlobalData->m_cameraPitch);
+	m_defaultAngle = TheGlobalData ? DEG_TO_RADF(TheGlobalData->m_cameraYaw) : 0.0f;
+	m_defaultPitch = TheGlobalData ? DEG_TO_RADF(TheGlobalData->m_cameraPitch) : 0.0f;
 	m_angle = m_defaultAngle;
 	m_pitch = m_defaultPitch;
 }
@@ -109,10 +148,53 @@ void View::init()
 void View::reset()
 {
 	// Only fixing the reported bug.  Who knows what side effects resetting the rest could have.
-	m_zoomLimited = TRUE;
+	m_zoomLimited = !(TheGlobalData && TheGlobalData->m_disableZoomLimit);
+	m_maxHeightScale = 1.0f;
+	refreshCameraHeightLimits();
 
 	m_userControlLockedUntilFrame = 0u;
 	m_isUserControlled = true;
+	setZoomToDefault();
+}
+
+void View::setDefaultView(Real pitch, Real angle, Real maxHeight)
+{
+	(void)angle;
+	setDefaultPitch(pitch);
+	m_maxHeightScale = std::isfinite(maxHeight) ? std::max(0.0f, maxHeight) : 1.0f;
+	refreshCameraHeightLimits();
+}
+
+void View::setZoom(Real z)
+{
+	m_zoom = z;
+	if (m_maxHeightAboveGround > 0.0f)
+	{
+		m_heightAboveGround = m_maxHeightAboveGround * z;
+		m_currentHeightAboveGround = m_heightAboveGround;
+	}
+}
+
+void View::setZoomToDefault()
+{
+	refreshCameraHeightLimits();
+	m_heightAboveGround = m_defaultHeightAboveGround;
+	m_currentHeightAboveGround = m_defaultHeightAboveGround;
+	m_zoom = (m_maxHeightAboveGround > 0.0f) ? (m_defaultHeightAboveGround / m_maxHeightAboveGround) : 1.0f;
+}
+
+void View::resetCamera(const Coord3D *location, Int frames, Real easeIn, Real easeOut)
+{
+	(void)frames;
+	(void)easeIn;
+	(void)easeOut;
+	if (location != nullptr)
+	{
+		lookAt(location);
+	}
+	setAngleToDefault();
+	setPitchToDefault();
+	setZoomToDefault();
 }
 
 /**

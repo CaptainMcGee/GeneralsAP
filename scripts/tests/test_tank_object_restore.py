@@ -1,4 +1,8 @@
 """Game-free extraction and saved-team identity/cleanup regression tests."""
+import pathlib as _pathlib, sys as _sys
+for _p in (str(_pathlib.Path(__file__).resolve().parent), str(_pathlib.Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
 from pathlib import Path
 import unittest
 from test_native_boss_admission import function

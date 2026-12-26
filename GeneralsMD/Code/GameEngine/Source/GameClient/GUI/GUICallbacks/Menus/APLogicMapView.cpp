@@ -5256,7 +5256,7 @@ static void drawUniversalInspectorDossier(
 		Bool vConf = FALSE;
 		Bool vDone = isVictoryLocallyDone(*pMd, &vConf);
 		RGBA vCol = victoryRgba(*pMd, rt);
-		if (!vDone && !pMd->victoryHint.present && pMd->victoryLocationId > 0)
+		if (pMd->mapKey != "boss" && !vDone && !pMd->victoryHint.present && pMd->victoryLocationId > 0)
 		{
 			outNextHintLocId = pMd->victoryLocationId;
 			outHintBtnLabel = "HINT VICTORY";
@@ -5611,27 +5611,47 @@ static void drawUniversalInspectorDossier(
 		RGBA fCol = factionRgbaForKey(pMd->mapKey);
 		drawText(g_view.fontHeading, sx, sy, pMd->label, fCol.toColor(), sw);
 		sy += measureTextH(g_view.fontHeading) + sc(4);
-		char sub[80];
-		std::snprintf(sub, sizeof(sub), "+%d In Logic   •   %d/%d Done", cIn, cClr, cTot);
-		drawText(g_view.fontSmallBold, sx, sy, sub, cIn > 0 ? th.stateGreenStrong.toColor() : th.textSecondary.toColor(), sw);
+		char sub[96];
+		if (pMd->mapKey == "boss" && cTot == 0)
+		{
+			const Bool bDone = isVictoryLocallyDone(*pMd);
+			const Bool bWinReady = !bDone && rt && rt->entryAllowed && rt->win;
+			std::snprintf(sub, sizeof(sub), "Final Campaign Goal   •   %s",
+				bDone ? "Completed" : (bWinReady ? "Victory Ready" : "0 Camp Checks"));
+			drawText(g_view.fontSmallBold, sx, sy, sub,
+				bWinReady ? th.stateGreenStrong.toColor() : th.textSecondary.toColor(), sw);
+		}
+		else
+		{
+			std::snprintf(sub, sizeof(sub), "+%d In Logic   •   %d/%d Done", cIn, cClr, cTot);
+			drawText(g_view.fontSmallBold, sx, sy, sub, cIn > 0 ? th.stateGreenStrong.toColor() : th.textSecondary.toColor(), sw);
+		}
 		sy += measureTextH(g_view.fontSmallBold) + sc(14);
 
 		// Clickable objective plates (quiet hairline cards)
 		Int rh = sc(42, 32);
-		if (pMd->mapKey != "boss")
 		{
+			const Bool isBossMap = (pMd->mapKey == "boss");
 			RGBA vc = victoryRgba(*pMd, rt);
 			Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
 			drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
 				hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
 			drawHQMarker(sx + sc(22), sy + rh / 2, sc(11, 8), vc.toColor());
 			drawText(g_view.fontBodyBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontBodyBold)) / 2,
-				"Enemy HQ", hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(54));
-			if (hov) setHoverDetail("Enemy HQ", "Mission Victory check + Challenge Medal.", vc.toColor());
+				isBossMap ? "Enemy HQ  (Final Goal)" : "Enemy HQ",
+				hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(54));
+			if (hov)
+			{
+				setHoverDetail("Enemy HQ",
+					isBossMap ? "Final Campaign Goal — click to inspect Victory Readiness." : "Mission Victory check + Challenge Medal.",
+					vc.toColor());
+			}
 			if (!isHoverPreview && sy + rh > contentBox.y && sy < contentBox.y + contentBox.h)
 				pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_ENEMY_HQ), pMd->mapKey);
 			sy += rh + sc(6);
-
+		}
+		if (pMd->mapKey != "boss")
+		{
 			for (size_t vi = 0; vi < pMd->perGeneralVictories.size(); ++vi)
 			{
 				const PerGeneralVictoryData& pv = pMd->perGeneralVictories[vi];
@@ -6205,10 +6225,31 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 		}
 		else if (entryOpen)
 		{
-			char db[32];
-			std::snprintf(db, sizeof(db), "%d/%d done", cClr, cTot);
-			drawText(g_view.fontSmallBold, xStat, topLineY, "0 READY", th.stateYellow.toColor(), statW, TRUE);
-			drawText(g_view.fontMicro, xStat, botLineY, db, th.textSecondary.toColor(), statW, TRUE);
+			if (mk == "boss" && isVictoryLocallyDone(md) && (cTot == 0 || cClr >= cTot))
+			{
+				drawText(g_view.fontSmallBold, xStat, topLineY, "COMPLETE", th.stateClearedConfirmed.toColor(), statW, TRUE);
+				drawText(g_view.fontMicro, xStat, botLineY, "FINAL HQ", th.textSecondary.toColor(), statW, TRUE);
+			}
+			else if (mk == "boss" && rt && rt->win)
+			{
+				char db[32];
+				if (cTot > 0) std::snprintf(db, sizeof(db), "%d/%d done", cClr, cTot);
+				else std::snprintf(db, sizeof(db), "FINAL HQ");
+				drawText(g_view.fontSmallBold, xStat, topLineY, "GOAL READY", th.stateGreenStrong.toColor(), statW, TRUE);
+				drawText(g_view.fontMicro, xStat, botLineY, db, th.textSecondary.toColor(), statW, TRUE);
+			}
+			else if (mk == "boss" && cTot == 0)
+			{
+				drawText(g_view.fontSmallBold, xStat, topLineY, "BOSS OPEN", th.stateYellow.toColor(), statW, TRUE);
+				drawText(g_view.fontMicro, xStat, botLineY, "FINAL HQ", th.textSecondary.toColor(), statW, TRUE);
+			}
+			else
+			{
+				char db[32];
+				std::snprintf(db, sizeof(db), "%d/%d done", cClr, cTot);
+				drawText(g_view.fontSmallBold, xStat, topLineY, "0 READY", th.stateYellow.toColor(), statW, TRUE);
+				drawText(g_view.fontMicro, xStat, botLineY, db, th.textSecondary.toColor(), statW, TRUE);
+			}
 		}
 		else if (isMirror)
 		{
@@ -6268,7 +6309,17 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			drawToken(dotX, dotY, sc(7, 5), md.camps[ci].tier, cst, stateRgba(cst), FALSE);
 			dotX += sc(24, 17);
 		}
-		if (md.mapKey != "boss" && dotX + sc(16) <= xGates - sc(6))
+		if (md.camps.empty())
+		{
+			for (size_t bi = 0; bi < md.techBuildings.size(); ++bi)
+			{
+				if (dotX + sc(16) > xGates - sc(8)) break;
+				std::string tst = effectiveTechBuildingState(md.techBuildings[bi], md, rt);
+				drawTechBuildingMarker(dotX, dotY, sc(6, 4), tst, stateRgba(tst), FALSE);
+				dotX += sc(20, 14);
+			}
+		}
+		if ((md.mapKey != "boss" || md.camps.empty()) && dotX + sc(16) <= xGates - sc(6))
 			drawHQMarker(dotX + sc(3), dotY, sc(7, 5), victoryRgba(md, rt).toColor());
 
 		sy += rowH + rowGap;
@@ -6399,8 +6450,10 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 		{
 			Int tot, clr, inl, yel, hnt;
 			computeMapLiveStats(it->second, swRt, tot, clr, inl, yel, hnt);
-			if (tot > 0 && clr >= tot) dotCol = th.stateClearedConfirmed.toColor();
-			else if (inl > 0) dotCol = th.stateGreenStrong.toColor();
+			const Bool bossDone = (mk == "boss") && isVictoryLocallyDone(it->second) && (tot == 0 || clr >= tot);
+			const Bool bossWinReady = (mk == "boss") && open && swRt && swRt->win;
+			if (bossDone || (tot > 0 && clr >= tot && mk != "boss")) dotCol = th.stateClearedConfirmed.toColor();
+			else if (inl > 0 || bossWinReady) dotCol = th.stateGreenStrong.toColor();
 			else if (open) dotCol = th.stateYellow.toColor();
 		}
 		Int dotR = sc(5, 4);

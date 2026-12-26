@@ -2,13 +2,20 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from test_foundry_ap_state import CollectionState, MultiWorld
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from test_foundry_ap_state import CollectionState, MultiWorld, ensure_real_ap_autoworld
 from test_foundry_content import c, Route
 from test_mission_readiness import seal
 from test_mission_readiness_v3 import fixture
@@ -43,6 +50,7 @@ def identity(camp_row):
 
 class SelectedCampReviewTests(unittest.TestCase):
     def setUp(self):
+        ensure_real_ap_autoworld()
         self.authored = bundle()
         rules, _ = fixture()
         rules.update(schemaVersion=4, sourceHash=self.authored['sourceHash'],

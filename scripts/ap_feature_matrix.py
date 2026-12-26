@@ -235,6 +235,313 @@ def _supply_ratio_check(
     }
 
 
+def run_08l_camera_zoom_qol_decouple(
+    *,
+    work_dir: Path,
+    runtime_dir: Path = fixture.DEFAULT_RUNTIME_DIR,
+    timeout_sec: float = 90.0,
+) -> tuple[bool, str, dict[str, Any]]:
+    """08l: Headless camera zoom QoL decoupling (-maxCameraHeight 600 vs retail 310.0 default)."""
+    artifacts = b.build_foundry_v3_artifacts(
+        seed_id="hv2-08l-cam-zoom-decouple",
+        nonce="hv2-08l-cam",
+        starter_generals=[2, 3, 6],
+        money_policy=b.default_money_policy(initial_cash=5000, rewards_enabled=False),
+        received_items=[],
+    )
+    actions: list[dict[str, Any]] = [
+        {"type": "fast_forward", "frames": 15},
+        # 1a) Opening General's Challenge letterbox cutscene (f=15) stays at crisp retail 310.0 despite -maxCameraHeight 600
+        {
+            "type": "assert",
+            "label": "opening_cutscene_retail_default_310",
+            "defaultMaxCameraHeightEquals": 310.0,
+            "maxCameraHeightEquals": 600.0,
+            "viewDefaultHeightAboveGroundEquals": 310.0,
+            "viewHeightAboveGroundEquals": 310.0,
+            "viewMaxHeightAboveGroundEquals": 600.0,
+        },
+        # 1b) Advance past GC_TankGeneral's 12s opening taunt letterbox (enableLetterBox(FALSE) restores zoomLimited=TRUE by f=375)
+        {"type": "fast_forward", "frames": 365},
+        {
+            "type": "assert",
+            "label": "match_start_retail_default_310",
+            "defaultMaxCameraHeightEquals": 310.0,
+            "maxCameraHeightEquals": 600.0,
+            "viewDefaultHeightAboveGroundEquals": 310.0,
+            "viewHeightAboveGroundEquals": 310.0,
+            "viewMaxHeightAboveGroundEquals": 600.0,
+        },
+        # 2) Manual userZoom(+240.0) reaches 550.0; save bookmark for round-trip check
+        {"type": "command", "verb": "camera_zoom", "delta": 240.0},
+        {
+            "type": "assert",
+            "label": "manual_zoom_550_before_bookmark",
+            "viewHeightAboveGroundEquals": 550.0,
+            "viewDefaultHeightAboveGroundEquals": 310.0,
+            "viewMaxHeightAboveGroundEquals": 600.0,
+        },
+        {"type": "command", "verb": "camera_bookmark_save", "name": "zoomed_550"},
+        # 3) Manual userZoom(+250.0) reaches and clamps at 600.0 ceiling
+        {"type": "command", "verb": "camera_zoom", "delta": 250.0},
+        {
+            "type": "assert",
+            "label": "manual_zoom_clamped_at_ceiling_600",
+            "viewHeightAboveGroundEquals": 600.0,
+            "viewDefaultHeightAboveGroundEquals": 310.0,
+            "viewMaxHeightAboveGroundEquals": 600.0,
+        },
+        # 4) setZoomToDefault returns to 310.0
+        {"type": "command", "verb": "camera_reset_zoom"},
+        {
+            "type": "assert",
+            "label": "set_zoom_to_default_returns_310",
+            "viewHeightAboveGroundEquals": 310.0,
+            "viewDefaultHeightAboveGroundEquals": 310.0,
+            "viewMaxHeightAboveGroundEquals": 600.0,
+        },
+        # 5) Bookmark restore round-trips 550.0 without snapping back to 310.0
+        {"type": "command", "verb": "camera_bookmark_restore", "name": "zoomed_550"},
+        {
+            "type": "assert",
+            "label": "bookmark_roundtrip_preserves_550",
+            "viewHeightAboveGroundEquals": 550.0,
+        },
+        # 6) Zoom back to 600.0 ceiling, then resetCamera returns to 310.0
+        {"type": "command", "verb": "camera_zoom", "delta": 250.0},
+        {
+            "type": "assert",
+            "label": "manual_zoom_ceiling_600_again",
+            "viewHeightAboveGroundEquals": 600.0,
+        },
+        {"type": "command", "verb": "reset_camera"},
+        {
+            "type": "assert",
+            "label": "reset_camera_returns_310",
+            "viewHeightAboveGroundEquals": 310.0,
+            "viewDefaultHeightAboveGroundEquals": 310.0,
+            "viewMaxHeightAboveGroundEquals": 600.0,
+        },
+        {"type": "fast_forward", "frames": 5},
+    ]
+    r08l = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08l_camera_zoom_qol_decouple",
+        description="Camera zoom QoL decoupling: -maxCameraHeight 600 keeps opening cutscene & match-start/reset at retail 310.0 while allowing manual zoom to 600.0 & bookmark round-trip at 550.0",
+        map_name="GC_TankGeneral",
+        player_general="superweapon",
+        artifacts=artifacts,
+        actions=actions,
+        max_frames=540,
+        telemetry_interval_frames=15,
+        extra_args=["-maxCameraHeight", "600"],
+    )
+    qol = r08l.get("qolTelemetry") or {}
+    qol_checks = {
+        "defaultMaxCameraHeight310": abs(float(qol.get("defaultMaxCameraHeight", 0.0)) - 310.0) < 0.05,
+        "maxCameraHeight600": abs(float(qol.get("maxCameraHeight", 0.0)) - 600.0) < 0.05,
+        "viewDefaultHeightAboveGround310": abs(float(qol.get("viewDefaultHeightAboveGround", 0.0)) - 310.0) < 0.05,
+        "finalViewHeightAboveGround310": abs(float(qol.get("viewHeightAboveGround", 0.0)) - 310.0) < 0.05,
+        "viewMaxHeightAboveGround600": abs(float(qol.get("viewMaxHeightAboveGround", 0.0)) - 600.0) < 0.05,
+        "zeroWindows": int(r08l.get("observedTopLevelWindows", 0)) == 0,
+    }
+    passed = bool(r08l["passed"]) and all(qol_checks.values())
+    detail = (
+        f"-maxCameraHeight 600 decoupled cleanly: initial/default={qol.get('viewDefaultHeightAboveGround')} "
+        f"(retail {qol.get('defaultMaxCameraHeight')}), manual userZoom ceiling={qol.get('viewMaxHeightAboveGround')}, "
+        f"bookmark 550.0 round-tripped, resetCamera/setZoomToDefault->{qol.get('viewHeightAboveGround')}"
+    )
+    return (
+        passed,
+        detail,
+        {
+            "run": r08l,
+            "qolChecks": qol_checks,
+            "observedTopLevelWindows": int(r08l.get("observedTopLevelWindows", 0)),
+        },
+    )
+
+
+def run_08m_boss_zero_camps_and_tech_checks(
+    *,
+    work_dir: Path,
+    runtime_dir: Path = fixture.DEFAULT_RUNTIME_DIR,
+    timeout_sec: float = 150.0,
+) -> tuple[bool, str, dict[str, Any]]:
+    """08m: GC_ChinaBoss with 0 clusters on boss, 9 capturable neutral Boss Tech Buildings, and natural Boss HQ Victory."""
+    tb_map = b.load_candidate_tech_buildings_by_map()
+    boss_tbs = list(tb_map.get("boss") or [])
+    _, prof_obj = fixture._load_compiled_foundry_combat_profile()
+    easy_sc = prof_obj["scaling"]["gameDifficulty"]["medium"]["easy"]
+    w_imp = b._import_worlds()
+    clusters_by_map = {
+        mk: ([] if mk == "boss" else b._make_six_easy_camps(w_imp, mk, easy_sc))
+        for mk in b.MAP_SLOTS
+    }
+    artifacts = b.build_foundry_v3_artifacts(
+        seed_id="hv2-08m-boss-zero-camps",
+        nonce="hv2-08m-boss",
+        starter_generals=[0, 3, 6],
+        upgrade_version=3,
+        tech_building_checks_enabled=True,
+        captured_buildings_by_map=tb_map,
+        custom_clusters_by_map=clusters_by_map,
+        received_medals=list(b.ALL_NON_BOSS_MEDALS),
+        support_policy=b.default_support_policy(capture=True),
+        received_items=[
+            {"sequence": 1, "kind": "grant_upgrade", "groupId": "capture_building", "apItemId": 270100321},
+            {"sequence": 2, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+            {"sequence": 3, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+            {"sequence": 4, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+            {"sequence": 5, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
+        ],
+    )
+    all_keys = [tb["runtimeKey"] for tb in boss_tbs]
+    actions: list[dict[str, Any]] = [
+        {"type": "fast_forward", "frames": 30},
+        {
+            "type": "assert",
+            "label": "boss_zero_camps_at_start",
+            "spawnedChecksAliveEquals": 0,
+            "checkNotComplete": ["mission.boss.victory", *all_keys],
+        },
+        {"type": "command", "verb": "despawn", "owner": "enemy", "combatOnly": True, "all": True, "allowEmptySelector": True},
+    ]
+    for idx, tb in enumerate(boss_tbs):
+        tx, ty = float(tb["position"]["x"]), float(tb["position"]["y"])
+        actions.append(
+            {
+                "type": "command",
+                "verb": "despawn",
+                "owner": "enemy",
+                "near": {"x": tx, "y": ty},
+                "radius": 650.0,
+                "all": True,
+                "allowEmptySelector": True,
+            }
+        )
+        actions.append(
+            {
+                "type": "spawn_unit",
+                "template": "AirF_AmericaInfantryRanger",
+                "owner": "local",
+                "tag": f"boss_cap_{idx}",
+                "pos": {"x": tx - 35.0, "y": ty},
+            }
+        )
+    for _ in range(9):
+        actions.append({"type": "fast_forward", "frames": 60})
+        actions.append(
+            {"type": "command", "verb": "despawn", "owner": "enemy", "combatOnly": True, "all": True, "allowEmptySelector": True}
+        )
+    for idx, tb in enumerate(boss_tbs):
+        tx, ty = float(tb["position"]["x"]), float(tb["position"]["y"])
+        actions.append(
+            {
+                "type": "command",
+                "verb": "capture",
+                "owner": "local",
+                "tag": f"boss_cap_{idx}",
+                "targetNearestTechBuilding": True,
+                "near": {"x": tx, "y": ty},
+            }
+        )
+    for tb in boss_tbs:
+        actions.append({"type": "fast_forward", "untilCheckComplete": tb["runtimeKey"], "maxFrames": 1500})
+    actions.extend(
+        [
+            {
+                "type": "assert",
+                "label": "all_9_boss_tech_buildings_captured",
+                "spawnedChecksAliveEquals": 0,
+                "capturedBuildingCountEquals": 9,
+                "capturedBuildingComplete": all_keys,
+                "outboundHasCheck": all_keys,
+                "checkNotComplete": "mission.boss.victory",
+            },
+            # Destroy Boss HQ & GLA rebuild holes naturally to prove genuine Boss HQ Victory
+            {"type": "command", "verb": "kill_tag", "owner": "enemy", "all": True, "allowEmptySelector": True},
+            {"type": "fast_forward", "frames": 30},
+            {"type": "command", "verb": "kill_tag", "owner": "enemy", "all": True, "allowEmptySelector": True},
+            {"type": "fast_forward", "untilVictory": True, "maxFrames": 900},
+            {
+                "type": "assert",
+                "label": "boss_hq_victory_emitted",
+                "isVictorious": True,
+                "checkComplete": ["mission.boss.victory", *all_keys],
+                "outboundHasCheck": ["mission.boss.victory", *all_keys],
+            },
+        ]
+    )
+    r08m = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08m_boss_zero_camps_and_tech_checks",
+        description="GC_ChinaBoss with 0 clusters on boss, all 9 neutral Boss Tech Buildings captured for AP checks, and natural Boss HQ Victory",
+        map_name="GC_ChinaBoss",
+        player_general="air_force",
+        artifacts=artifacts,
+        actions=actions,
+        max_frames=3200,
+        telemetry_interval_frames=30,
+        allow_trigger_victory=False,
+    )
+    out_dir = Path(r08m["outputDir"])
+    tel_by_frame = _load_telemetry_by_frame(out_dir)
+    first_frame = min((f for f in tel_by_frame if f >= 30), default=min(tel_by_frame, default=-1))
+    first_tel = tel_by_frame.get(first_frame, {})
+    first_spawned = first_tel.get("spawnedChecks") or {}
+    neutral_tbs = [
+        row for row in (first_tel.get("neutralTechBuildings") or []) if row.get("owner") in ("neutral", "other")
+    ]
+    matched_neutral_keys: list[str] = []
+    for tb in boss_tbs:
+        tx, ty = float(tb["position"]["x"]), float(tb["position"]["y"])
+        want_tmpl = str(tb["template"]).lower()
+        found = any(
+            str(row.get("template", "")).lower() == want_tmpl
+            and ((float(row.get("x", 0.0)) - tx) ** 2 + (float(row.get("y", 0.0)) - ty) ** 2) <= (32.0 * 32.0)
+            for row in neutral_tbs
+        )
+        if found:
+            matched_neutral_keys.append(tb["runtimeKey"])
+
+    sum_path = out_dir / "summary.json"
+    sum_doc = json.loads(sum_path.read_text(encoding="utf-8")) if sum_path.is_file() else {}
+    final_spawned = ((sum_doc.get("telemetry") or {}).get("spawnedChecks")) or {}
+    slot_doc = json.loads(artifacts["slotBytes"].decode("utf-8"))
+    boss_slot = (slot_doc.get("maps") or {}).get("boss") or {}
+
+    boss_checks = {
+        "slotBossZeroClusters": len(boss_slot.get("clusters") or []) == 0,
+        "slotBossNineCapturedBuildings": len(boss_slot.get("capturedBuildings") or []) == 9,
+        "initialSpawnedTotalZero": int(first_spawned.get("total", -1)) == 0 and int(first_spawned.get("alive", -1)) == 0,
+        "finalSpawnedTotalZero": int(final_spawned.get("total", -1)) == 0 and int(final_spawned.get("alive", -1)) == 0,
+        "allNineNeutralTechBuildingsPresentAtStart": len(matched_neutral_keys) == 9,
+        "allNineCapturedBuildingsRecorded": int((r08m.get("archTelemetry") or {}).get("capturedBuildingCount") or 0) == 9,
+        "zeroWindows": int(r08m.get("observedTopLevelWindows", 0)) == 0,
+    }
+    passed = bool(r08m["passed"]) and all(boss_checks.values())
+    detail = (
+        f"GC_ChinaBoss verified 0 camps spawned (total={final_spawned.get('total')}, alive={final_spawned.get('alive')}), "
+        f"{len(matched_neutral_keys)}/9 neutral Boss Tech Buildings present & captured (capture.boss.b001..b009), "
+        f"and natural Boss HQ Victory emitted mission.boss.victory"
+    )
+    return (
+        passed,
+        detail,
+        {
+            "run": r08m,
+            "checks": boss_checks,
+            "matchedNeutralTechBuildings": matched_neutral_keys,
+            "observedTopLevelWindows": int(r08m.get("observedTopLevelWindows", 0)),
+        },
+    )
+
+
 def run_feature_matrix(
     *,
     out_root: Path = DEFAULT_OUT_ROOT,
@@ -3117,6 +3424,34 @@ def run_feature_matrix(
             "toxinBridgeLocations": tox_locs_after_bridge,
             "observedTopLevelWindows": max(r08k_af["observedTopLevelWindows"], r08k_tox["observedTopLevelWindows"]),
         },
+    )
+
+    # 08l: Camera Zoom QoL Decoupling (-maxCameraHeight 600 vs retail 310.0 default)
+    r08l_ok, r08l_detail, r08l_ev = run_08l_camera_zoom_qol_decouple(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+    )
+    record(
+        "08l_camera_zoom_qol_decouple",
+        "D7: SuperHackers 8ff13aa92 M2 & Native QoL",
+        r08l_ok,
+        r08l_detail,
+        r08l_ev,
+    )
+
+    # 08m: Boss General 0 camps + all 9 capturable Boss Tech Buildings + natural Boss HQ Victory
+    r08m_ok, r08m_detail, r08m_ev = run_08m_boss_zero_camps_and_tech_checks(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+    )
+    record(
+        "08m_boss_zero_camps_and_tech_checks",
+        "D8: R3-R5 Expanded Items, Filler, Tech & Camps",
+        r08m_ok,
+        r08m_detail,
+        r08m_ev,
     )
 
     all_passed = all(f["passed"] for f in features) and max_windows == 0

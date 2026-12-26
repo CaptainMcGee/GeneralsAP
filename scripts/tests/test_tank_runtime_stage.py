@@ -48,6 +48,7 @@ class TankRuntimeTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 runtime.validate_launch_refusal(source)
 
+    @unittest.skipUnless((runtime.REPO.parent.parent / '46e5/GeneralsAP/scripts/native_case_permit.py').is_file(), 'Archived 46e5 native_case_permit.py not present')
     def test_launch_policy_matches_actual_current_source_without_importing_it(self):
         policy = runtime.REPO.parent.parent / '46e5/GeneralsAP/scripts/native_case_permit.py'
         runtime.validate_launch_refusal(policy.read_text(encoding='utf-8'))

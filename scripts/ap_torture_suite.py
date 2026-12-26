@@ -12,8 +12,8 @@
 
 Pillars:
 1. 300 Deterministic Randomized AP 0.6.7 YAML Configurations + 24 Invalid-YAML Negative Controls:
-   - Covers `camps_per_mission` (`auto`, `6`, `7`, `8`, `9` — preserving Boss 12 candidate camps and
-     6..9 active camps across all 8 maps per Guardrail #4), `pair_specific_camps` (`True`/`False`),
+   - Covers `camps_per_mission` (`auto`, `6`, `7`, `8`, `9` — v3 82-camp pool: 6..9 active camps across
+     the 7 main Challenge maps and 0 camps on Boss + 46 Tech Buildings), `pair_specific_camps` (`True`/`False`),
      `camp_check_granularity` (`auto`/`per_unit`/`per_camp`), `tech_building_capture_checks` (`True`/`False`),
      `per_general_victories` (`True`/`False`), `medals_required_for_boss` (`4..7`),
      all 27 `one_per_faction` starter trios + `all_nine`, all 4 `unit_unlock_mode`s,
@@ -922,10 +922,13 @@ def run_single_ap_seed(cfg: dict[str, Any], players_dir: Path, gen_dir: Path) ->
     loc_ids = [int(loc.address) for loc in fillable_locs]
     assert len(loc_ids) == len(set(loc_ids)), f"{cfg['label']} duplicate AP location IDs!"
 
-    # Guardrail #4: Boss keeps 12 candidate camps and 6..9 active camps across all 8 maps
+    # Wave 3 v3 contract: 6..9 active camps on all 7 main Challenge maps, 0 active camps on Boss
     for mk in ALL_MAP_ORDER:
         c_cnt = len(slot_data["maps"][mk]["clusters"])
-        assert 6 <= c_cnt <= 9, f"{cfg['label']} map {mk} active camp count {c_cnt} outside 6..9!"
+        if mk == "boss":
+            assert c_cnt == 0, f"{cfg['label']} map boss expected 0 active camps, got {c_cnt}!"
+        else:
+            assert 6 <= c_cnt <= 9, f"{cfg['label']} map {mk} active camp count {c_cnt} outside 6..9!"
 
     # Verify slot_data location IDs match fillable_locs 1-to-1
     slot_ids: set[int] = set()

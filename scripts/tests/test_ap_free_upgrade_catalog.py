@@ -1,4 +1,8 @@
 """Expanded catalog contracts; no game or invented upgraded combat trials."""
+import pathlib as _pathlib, sys as _sys
+for _p in (str(_pathlib.Path(__file__).resolve().parent), str(_pathlib.Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
 import importlib
 import unittest
 from pathlib import Path

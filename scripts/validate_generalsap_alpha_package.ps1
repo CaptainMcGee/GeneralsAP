@@ -74,17 +74,23 @@ function Get-JsonPropertyNames {
     return @($Object.PSObject.Properties | ForEach-Object { $_.Name })
 }
 
-function Read-JsonFile {
-    param([Parameter(Mandatory = $true)][string]$Path)
+function ConvertFrom-JsonText {
+    param([Parameter(Mandatory = $true)][string]$Text)
 
-    $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
     if ($PSVersionTable.PSEdition -eq "Core") {
-        return ConvertFrom-Json -InputObject $text -AsHashtable -NoEnumerate
+        return ConvertFrom-Json -InputObject $Text -AsHashtable -NoEnumerate
     }
     Add-Type -AssemblyName System.Web.Extensions
     $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
-    return $serializer.DeserializeObject($text)
+    return $serializer.DeserializeObject($Text)
+}
+
+function Read-JsonFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    return ConvertFrom-JsonText -Text $text
 }
 
 function ConvertTo-ComparableJson {
@@ -491,7 +497,7 @@ function Assert-ExpectedAlphaPackage {
 
     $packagedExePath = Join-PackagePath -Root $PackageRoot -RelativePath "payload/Game/generalszh.exe"
     $packagedExeLatin1 = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($packagedExePath))
-    if ($packagedExeLatin1.Contains("-apTestFixture") -or $packagedExeLatin1.Contains("[APTestFixture")) {
+    if ($packagedExeLatin1.Contains("-apTestFixture") -or $packagedExeLatin1.Contains("APTestFixture") -or $packagedExeLatin1.Contains("[APTestFixture")) {
         throw "Packaged payload/Game/generalszh.exe contains test-fixture code (ARCHIPELAGO_ENABLE_TEST_FIXTURE must be OFF for release/alpha packages)."
     }
 
@@ -618,7 +624,7 @@ function Read-ApWorldJson {
         throw "Selected APWorld is missing supported metadata: $Name"
     }
     $reader = [IO.StreamReader]::new($entry.Open())
-    try { return $reader.ReadToEnd() | ConvertFrom-Json }
+    try { return ConvertFrom-JsonText -Text $reader.ReadToEnd() }
     finally { $reader.Dispose() }
 }
 
@@ -717,9 +723,14 @@ function Assert-FoundryBinding {
         }
         $world = Read-ApWorldJson -Archive $archive -Name "generalszh/archipelago.json"
         $content = Read-ApWorldJson -Archive $archive -Name "generalszh/data/foundry-content.json"
-        if ($world.game -cne "Command & Conquer Generals: Zero Hour" -or $world.world_version -cne $binding["apworldVersion"] -or
-            $content.kind -cne "generalsap_foundry_content" -or $content.schemaVersion -ne 1 -or
-            $content.logicModel -cne "generalszh-foundry-v1") {
+        $worldGame = Get-JsonPropertyValue -Object $world -Name "game"
+        $worldVersion = Get-JsonPropertyValue -Object $world -Name "world_version"
+        $contentKind = Get-JsonPropertyValue -Object $content -Name "kind"
+        $contentSchemaVersion = Get-JsonPropertyValue -Object $content -Name "schemaVersion"
+        $contentLogicModel = Get-JsonPropertyValue -Object $content -Name "logicModel"
+        if ($worldGame -cne "Command & Conquer Generals: Zero Hour" -or $worldVersion -cne $binding["apworldVersion"] -or
+            $contentKind -cne "generalsap_foundry_content" -or $contentSchemaVersion -ne 1 -or
+            $contentLogicModel -notin @("generalszh-foundry-v1", "generalszh-foundry-v2-expanded-v1")) {
             throw "Selected APWorld does not match the Foundry runtime metadata."
         }
         foreach ($name in @("bundleHash", "sourceHash", "combatProfileHash")) {

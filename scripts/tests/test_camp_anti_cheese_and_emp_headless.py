@@ -38,16 +38,32 @@ import ap_headless_fixture as fixture  # noqa: E402
 
 
 def _import_world_helpers():
-    """Import worlds.generalszh helpers lazily without polluting sys.modules at pytest collection time."""
-    fixture._install_archipelago_import_stubs()
-    from worlds.generalszh.constants import (
-        build_slot_data_shell,
-        cluster_runtime_key,
-        cluster_unit_location_id,
-    )
-    from worlds.generalszh.slot_data import canonical_slot_data_json
+    """Import worlds.generalszh helpers lazily without polluting sys.modules across unittest discover."""
+    saved = {
+        k: v
+        for k, v in sys.modules.items()
+        if k in ("BaseClasses", "Options") or k == "worlds" or k.startswith("worlds.")
+    }
+    had_real_bc = hasattr(sys.modules.get("BaseClasses"), "MultiWorld")
+    had_real_aw = hasattr(getattr(sys.modules.get("worlds.AutoWorld"), "World", None), "get_region")
+    try:
+        fixture._install_archipelago_import_stubs()
+        from worlds.generalszh.constants import (
+            build_slot_data_shell,
+            cluster_runtime_key,
+            cluster_unit_location_id,
+        )
+        from worlds.generalszh.slot_data import canonical_slot_data_json
 
-    return build_slot_data_shell, cluster_runtime_key, cluster_unit_location_id, canonical_slot_data_json
+        return build_slot_data_shell, cluster_runtime_key, cluster_unit_location_id, canonical_slot_data_json
+    finally:
+        if not (had_real_bc and had_real_aw):
+            for k in [
+                m for m in list(sys.modules.keys())
+                if m in ("BaseClasses", "Options") or m == "worlds" or m.startswith("worlds.")
+            ]:
+                sys.modules.pop(k, None)
+            sys.modules.update(saved)
 
 
 def _make_foundry_v3_slot_and_inbound(

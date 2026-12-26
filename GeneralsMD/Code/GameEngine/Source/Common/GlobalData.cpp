@@ -127,6 +127,21 @@ GlobalData* TheWritableGlobalData = nullptr;				///< The global data singleton
 //-------------------------------------------------------------------------------------------------
 GlobalData* GlobalData::m_theOriginal = nullptr;
 
+static void parseMaxCameraHeightFromINI( INI *ini, void *instance, void * /*store*/, const void *userData )
+{
+	Real parsedHeight = 0.0f;
+	INI::parseReal( ini, instance, &parsedHeight, userData );
+	GlobalData *globalData = static_cast<GlobalData *>( instance );
+	if ( globalData != nullptr )
+	{
+		globalData->m_defaultMaxCameraHeight = parsedHeight;
+		if ( !globalData->m_maxCameraHeightCliOverride )
+		{
+			globalData->m_maxCameraHeight = parsedHeight;
+		}
+	}
+}
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -247,7 +262,7 @@ GlobalData* GlobalData::m_theOriginal = nullptr;
 #if PRESERVE_RETAIL_SCRIPTED_CAMERA
 	{ "CameraHeight",								INI::parseReal,				nullptr,			offsetof( GlobalData, m_cameraHeight ) },
 #endif
-	{ "MaxCameraHeight",						INI::parseReal,				nullptr,			offsetof( GlobalData, m_maxCameraHeight ) },
+	{ "MaxCameraHeight",						parseMaxCameraHeightFromINI,	nullptr,			offsetof( GlobalData, m_defaultMaxCameraHeight ) },
 	{ "MinCameraHeight",						INI::parseReal,				nullptr,			offsetof( GlobalData, m_minCameraHeight ) },
 	{ "TerrainHeightAtEdgeOfMap",					INI::parseReal,				nullptr,			offsetof( GlobalData, m_terrainHeightAtEdgeOfMap ) },
 	{ "UnitDamagedThreshold",				INI::parseReal,				nullptr,			offsetof( GlobalData, m_unitDamagedThresh ) },
@@ -922,6 +937,7 @@ GlobalData::GlobalData()
 	m_cameraHeight = 0.0f;
 #endif
 	m_minCameraHeight = 100.0f;
+	m_defaultMaxCameraHeight = 300.0f;
 	m_maxCameraHeight = 300.0f;
 	m_terrainHeightAtEdgeOfMap = 0.0f;
 

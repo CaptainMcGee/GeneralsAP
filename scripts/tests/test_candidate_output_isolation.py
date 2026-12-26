@@ -7,9 +7,15 @@ ROOT = Path(__file__).resolve().parents[2]
 class CandidateIsolationTests(unittest.TestCase):
     def test_generated_metadata_has_explicit_isolated_directory(self):
         source = (ROOT / 'GeneralsMD/Code/Main/CMakeLists.txt').read_text()
-        for filename in ('ingame_names.json', 'template_ingame_names.json', 'generated_challenge_unit_protection_report.txt'):
+        for filename in ('ingame_names.json', 'template_ingame_names.json'):
             self.assertIn('${ARCHIPELAGO_GENERATED_METADATA_DIR}/' + filename, source)
             self.assertNotIn('${CMAKE_SOURCE_DIR}/Data/Archipelago/' + filename + '")', source)
+        report = 'generated_challenge_unit_protection_report.txt'
+        self.assertTrue(
+            ('${ARCHIPELAGO_GENERATED_METADATA_DIR}/' + report in source)
+            or ('${CMAKE_BINARY_DIR}/Data/Archipelago/' + report in source)
+        )
+        self.assertNotIn('${CMAKE_SOURCE_DIR}/Data/Archipelago/' + report + '")', source)
         self.assertIn('CACHE PATH', source)
 
     def test_candidate_helper_never_installs_or_runs_game_and_reuses_frozen_dependencies(self):

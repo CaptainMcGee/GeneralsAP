@@ -7,12 +7,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import archipelago_inspect_tank_scripts as audit
+DONOR = ROOT.parent.parent / '46e5/GeneralsAP'
+MAP_READER_SCRIPT = DONOR / 'scripts/archipelago_generate_combat_lab_map.py'
 
 
+@unittest.skipUnless(MAP_READER_SCRIPT.is_file(), 'Archived 46e5 map reader script not present')
 class TankScriptInspectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.m = audit.map_reader(audit.DONOR)
+        cls.m = audit.map_reader(DONOR)
 
     def action(self, chunk_id, name_id, text):
         param = struct.pack('<iif', 2, 0, 0) + self.m.write_ascii(text)
@@ -44,6 +47,7 @@ class TankScriptInspectionTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in result['scripts']], ['begin'])
         self.assertEqual(result['unresolvedOrAmbiguous'], ['missing'])
 
+    @unittest.skipUnless(audit.SOURCE_REVIEW.is_file(), 'Archived 20261024 mission-source.json receipt not present')
     def test_saved_tank_script_hash_and_victory_trigger(self):
         result = audit.inspect()
         self.assertEqual(result['unnamedLegacyExpressions'], 0)
@@ -55,6 +59,7 @@ class TankScriptInspectionTests(unittest.TestCase):
         self.assertEqual(condition['parameters'][0]['text'], 'AIOpponent')
         self.assertIn('VICTORY', [a['name'] for a in rows['END_Final_USA']['actions']])
 
+    @unittest.skipUnless(audit.SOURCE_REVIEW.is_file(), 'Archived 20261024 mission-source.json receipt not present')
     def test_air_force_victory_chain_is_resolved_but_not_a_playthrough(self):
         result = audit.inspect()
         chain = result['usaVictoryAndDefeatChain']

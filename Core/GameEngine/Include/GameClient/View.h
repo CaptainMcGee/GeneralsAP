@@ -111,7 +111,7 @@ public:
 	virtual void reset();
 	virtual UnsignedInt getID() { return m_id; }
 
-	virtual void setZoomLimited( Bool limit ) { m_zoomLimited = limit; }			///< limit the zoom height
+	virtual void setZoomLimited( Bool limit );															///< limit the zoom height
 	virtual Bool isZoomLimited() const { return m_zoomLimited; }							///< get status of zoom limit
 
 	/// pick drawable given the screen pixel coords.  If force attack, picks bridges as well.
@@ -171,14 +171,14 @@ public:
 	virtual void setFadeParameters(Int fadeFrames, Int direction) { };
 	virtual void set3DWireFrameMode(Bool enable) { };
 
- 	virtual void resetCamera(const Coord3D *location, Int frames, Real easeIn=0.0f, Real easeOut=0.0f) {}; ///< Move camera to location, and reset to default angle & zoom.
+ 	virtual void resetCamera(const Coord3D *location, Int frames, Real easeIn=0.0f, Real easeOut=0.0f); ///< Move camera to location, and reset to default angle & zoom.
  	virtual void rotateCamera(Real rotations, Int frames, Real easeIn=0.0f, Real easeOut=0.0f) {}; ///< Rotate camera about current viewpoint.
 	virtual void rotateCameraTowardObject(ObjectID id, Int milliseconds, Int holdMilliseconds, Real easeIn=0.0f, Real easeOut=0.0f) {};	///< Rotate camera to face an object, and hold on it
 	virtual void rotateCameraTowardPosition(const Coord3D *pLoc, Int milliseconds, Real easeIn=0.0f, Real easeOut=0.0f, Bool reverseRotation=FALSE) {};	///< Rotate camera to face a location.
 	virtual Bool isTimeFrozen(){ return false;}					///< Freezes time during the next camera movement.
 	virtual Int	 getTimeMultiplier() {return 1;};				///< Get the time multiplier.
 	virtual void setTimeMultiplier(Int multiple) {}; ///< Set the time multiplier.
-	virtual void setDefaultView(Real pitch, Real angle, Real maxHeight) {}; // TheSuperHackers @todo Replace with setDefaultPitch(), setMaxHeightScale()
+	virtual void setDefaultView(Real pitch, Real angle, Real maxHeight); // TheSuperHackers @todo Replace with setDefaultPitch(), setMaxHeightScale()
 	virtual void zoomCamera( Real finalZoom, Int milliseconds, Real easeIn=0.0f, Real easeOut=0.0f ) {};
 	virtual void pitchCamera( Real finalPitch, Int milliseconds, Real easeIn=0.0f, Real easeOut=0.0f ) {};
 
@@ -204,11 +204,14 @@ public:
 	virtual void set3DCameraLookAt(const Coord3D &pos, const Coord3D &dir, Real roll) {} ///< Set the actual camera position and view direction
 
 	virtual Real getZoom() { return m_zoom; }
-	virtual void setZoom(Real z) { m_zoom = z; }
+	virtual void setZoom(Real z);
 	virtual Real getHeightAboveGround() { return m_heightAboveGround; }
+	virtual Real getDefaultHeightAboveGround() const { return m_defaultHeightAboveGround; }
+	virtual Real getMaxHeightAboveGround() const { return m_maxHeightAboveGround; }
+	virtual Real getMaxHeightScale() const { return m_maxHeightScale; }
 	virtual void setHeightAboveGround(Real z);
 	virtual void zoom( Real height ); ///< Zoom in/out, closer to the ground, limit to min, or farther away from the ground, limit to max
-	virtual void setZoomToDefault() { m_zoom  = 1.0f; } ///< Set zoom to default value
+	virtual void setZoomToDefault(); ///< Set zoom to default value
 	virtual void setOkToAdjustHeight( Bool val ) { m_okToAdjustHeight = val; }	///< Set this to adjust camera height
 
 	// TheSuperHackers @info Functions to call for user camera controls, not by the scripted camera.
@@ -288,6 +291,9 @@ protected:
 	virtual View *prependViewToList( View *list );							///< Prepend this view to the given list, return the new list
 	virtual View *getNextView() { return m_next; }				///< Return next view in the set
 
+	Real getRetailDefaultHeightAboveGround() const;
+	void refreshCameraHeightLimits();
+
 private:
 
 	template<typename Function>
@@ -329,8 +335,10 @@ protected:
 	Real m_angle;																								///< Angle at which view has been rotated about the Z axis. Expected normalized
 	Real m_pitch;																								///< Rotation of view direction around horizontal (X) axis. Expected normalized
 
+	Real m_defaultHeightAboveGround;														///< Default match-start / reset camera height above ground
 	Real m_maxHeightAboveGround;																///< Highest camera above ground value
 	Real m_minHeightAboveGround;																///< Lowest camera above ground value
+	Real m_maxHeightScale;																			///< Map-authored max camera height multiplier from setDefaultView
 	Real m_zoom;																								///< Current zoom value
 	Real m_heightAboveGround;																		///< User's desired camera height above ground
 	Bool m_zoomLimited;																					///< Camera restricted in zoom height
@@ -420,6 +428,16 @@ public:
 	virtual void setGuardBandBias( const Coord2D *gb ) override {}
 	virtual Bool isDoingScriptedCamera() override { return false; }
 	virtual void stopDoingScriptedCamera() override {}
+
+	virtual void setHeightAboveGround(Real z) override
+	{
+		View::setHeightAboveGround(z);
+		m_currentHeightAboveGround = m_heightAboveGround;
+		if (m_maxHeightAboveGround > 0.0f)
+		{
+			m_zoom = m_heightAboveGround / m_maxHeightAboveGround;
+		}
+	}
 
 	// Do not override View::xfer(). The base implementation must run to serialize valid view state for save file compatibility.
 };

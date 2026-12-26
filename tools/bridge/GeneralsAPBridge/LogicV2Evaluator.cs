@@ -1474,7 +1474,8 @@ internal sealed class LogicV2Evaluator
                 var camp = cNode!.AsObject();
                 string cKey = camp["clusterKey"]!.GetValue<string>();
                 string cId = camp["clusterId"]?.GetValue<string>() ?? camp["label"]?.GetValue<string>() ?? cKey;
-                string displayName = _cat.FriendlyCampNames.GetValueOrDefault(cId, cId);
+                string fallbackLabel = camp["label"]?.GetValue<string>() is { Length: > 0 } clbl ? clbl : cId;
+                string displayName = _cat.FriendlyCampNames.GetValueOrDefault(cId, fallbackLabel);
                 string tier = camp["tier"]!.GetValue<string>();
                 int tIdx = TierIndex(tier);
                 bool strict = tier == "hard";

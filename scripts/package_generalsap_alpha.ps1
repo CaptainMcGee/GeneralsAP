@@ -12,6 +12,11 @@ Data/APCampMarauder.ini asset and omit the generated Run-GeneralsAP.cmd.
 The bridgeFiles object maps GeneralsAPBridge.exe, GeneralsAPBridge.dll,
 GeneralsAPBridge.deps.json and GeneralsAPBridge.runtimeconfig.json to SHA-256
 hashes. Supply all four files from the same .NET 8 bridge build.
+.PARAMETER PlayerRelease
+Cut a complete playerSetup:true release folder and .zip using the stripped
+Fixture-OFF runtime, framework-dependent .NET 8 GeneralsAPBridge, clean
+generalszh.apworld zip, materialized Data/APCampMarauder.ini, cryptographic
+Native-Build-Receipt.json, and full Foundry-Input-Binding.json.
 #>
 [CmdletBinding()]
 param(
@@ -28,7 +33,10 @@ param(
     [string]$CandidateAssetsDir = "",
     [string]$CandidateBinding = "",
     [string]$NativeBuildReceipt = "",
+    [string]$FoundryBundlePath = "",
     [string]$D3d8DllPath = "",
+    [switch]$PlayerRelease,
+    [switch]$Overwrite,
     [switch]$EnableQoLLaunchFlags,
     [switch]$NoZip
 )
@@ -50,6 +58,289 @@ function Assert-NoReparsePath {
             throw "Package path contains a symbolic link or junction: $fullPath"
         }
         $fullPath = [IO.Path]::GetDirectoryName($fullPath)
+    }
+}
+
+function Get-BytesSha256Hex {
+    param([Parameter(Mandatory = $true)][byte[]]$Bytes)
+
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($hasher.ComputeHash($Bytes)).Replace("-", "").ToLowerInvariant()
+    }
+    finally {
+        $hasher.Dispose()
+    }
+}
+
+function Get-FileSha256Hex {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $stream = [System.IO.File]::OpenRead($Path)
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace("-", "").ToLowerInvariant()
+    }
+    finally {
+        $hasher.Dispose()
+        $stream.Dispose()
+    }
+}
+
+function Write-Utf8NoBom {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Content
+    )
+
+    $parent = Split-Path -Path $Path -Parent
+    if ($parent) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    [System.IO.File]::WriteAllText($Path, $Content, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Read-JsonLarge {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    if ($PSVersionTable.PSEdition -eq "Core") {
+        return ConvertFrom-Json -InputObject $text -AsHashtable -NoEnumerate
+    }
+    Add-Type -AssemblyName System.Web.Extensions
+    $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $serializer.MaxJsonLength = [int]::MaxValue
+    return $serializer.DeserializeObject($text)
+}
+
+function Get-ObjProp {
+    param(
+        [AllowNull()][object]$Object,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    if ($null -eq $Object) {
+        return $null
+    }
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.ContainsKey($Name)) {
+            return $Object[$Name]
+        }
+        return $null
+    }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -eq $prop) {
+        return $null
+    }
+    return $prop.Value
+}
+
+function Assert-ExeHasNoTestFixtureSymbols {
+    param([Parameter(Mandatory = $true)][string]$ExePath)
+
+    $exeLatin1 = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($ExePath))
+    foreach ($needle in @("-apTestFixture", "APTestFixture", "[APTestFixture")) {
+        if ($exeLatin1.IndexOf($needle, [System.StringComparison]::Ordinal) -ge 0) {
+            throw "Runtime generalszh.exe contains test-fixture symbol '$needle' (ARCHIPELAGO_ENABLE_TEST_FIXTURE must be OFF): $ExePath"
+        }
+    }
+}
+
+function Test-ValidFrameworkBridge {
+    param([Parameter(Mandatory = $true)][string]$BridgeExePath)
+
+    if (-not $BridgeExePath -or -not (Test-Path -LiteralPath $BridgeExePath -PathType Leaf)) {
+        return $false
+    }
+    $bridgeDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($BridgeExePath))
+    foreach ($name in @("GeneralsAPBridge.exe", "GeneralsAPBridge.dll", "GeneralsAPBridge.deps.json", "GeneralsAPBridge.runtimeconfig.json")) {
+        $candidate = Join-Path $bridgeDir $name
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return $false
+        }
+        Assert-NoReparsePath -Path $candidate
+    }
+    $runtimeConfigPath = Join-Path $bridgeDir "GeneralsAPBridge.runtimeconfig.json"
+    $runtimeConfigRaw = Get-Content -LiteralPath $runtimeConfigPath -Raw -Encoding UTF8
+    if ($runtimeConfigRaw -match '"includedFrameworks"\s*:') {
+        return $false
+    }
+    return $true
+}
+
+function New-MaterializedMarauderIni {
+    param(
+        [Parameter(Mandatory = $true)][string]$ContractPath,
+        [Parameter(Mandatory = $true)][string]$DestinationIniPath
+    )
+
+    if (-not (Test-Path -LiteralPath $ContractPath -PathType Leaf)) {
+        throw "Foundry combat profile contract missing: $ContractPath"
+    }
+    Assert-NoReparsePath -Path $ContractPath
+    $contract = Read-JsonLarge -Path $ContractPath
+    $profile = Get-ObjProp -Object $contract -Name "profile"
+    $correction = Get-ObjProp -Object $profile -Name "nativeObjectCorrections"
+    $kind = [string](Get-ObjProp -Object $correction -Name "kind")
+    $content = [string](Get-ObjProp -Object $correction -Name "content")
+    $expectedSha = [string](Get-ObjProp -Object $correction -Name "sha256")
+    if ($kind -cne "combat_arena_map_ini" -or -not $content -or $expectedSha -notmatch '\A[0-9A-Fa-f]{64}\z') {
+        throw "Invalid nativeObjectCorrections contract in $ContractPath"
+    }
+
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $lfNormalized = $content.Replace("`r`n", "`n")
+    $crlfNormalized = $lfNormalized.Replace("`n", "`r`n")
+    $matchedBytes = $null
+    foreach ($candidateText in @($content, $lfNormalized, $crlfNormalized)) {
+        $bytes = $utf8NoBom.GetBytes($candidateText)
+        if ((Get-BytesSha256Hex -Bytes $bytes) -ieq $expectedSha) {
+            $matchedBytes = $bytes
+            break
+        }
+    }
+    if ($null -eq $matchedBytes) {
+        throw "Unable to materialize Data/APCampMarauder.ini matching combat profile SHA-256 $expectedSha"
+    }
+
+    $destDir = Split-Path -Path $DestinationIniPath -Parent
+    New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    [System.IO.File]::WriteAllBytes($DestinationIniPath, $matchedBytes)
+}
+
+function New-CleanApWorldArchive {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$StageWorkRoot,
+        [string]$ExplicitBundlePath = ""
+    )
+
+    $overlaySource = Join-Path $RepoRoot "vendor\archipelago\overlay\worlds\generalszh"
+    if (-not (Test-Path -LiteralPath $overlaySource -PathType Container)) {
+        throw "APWorld overlay source missing: $overlaySource"
+    }
+
+    $stageWorldDir = Join-Path $StageWorkRoot "apworld_stage\generalszh"
+    Copy-ApWorldOverlayFiltered -SourceRoot $overlaySource -DestinationRoot $stageWorldDir
+
+    $stagedBundlePath = Join-Path $stageWorldDir "data\foundry-content.json"
+    if ($ExplicitBundlePath) {
+        $resolvedBundle = [System.IO.Path]::GetFullPath($ExplicitBundlePath)
+        Assert-NoReparsePath -Path $resolvedBundle
+        if (-not (Test-Path -LiteralPath $resolvedBundle -PathType Leaf)) {
+            throw "FoundryBundlePath does not exist: $resolvedBundle"
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Path $stagedBundlePath -Parent) | Out-Null
+        Copy-Item -LiteralPath $resolvedBundle -Destination $stagedBundlePath -Force
+    }
+    elseif (-not (Test-Path -LiteralPath $stagedBundlePath -PathType Leaf)) {
+        $fallbackBundle = Join-Path $RepoRoot "build\archipelago\v2-8map-candidate-20261205\foundry-content-v2-8maps.json"
+        if (Test-Path -LiteralPath $fallbackBundle -PathType Leaf) {
+            Assert-NoReparsePath -Path $fallbackBundle
+            New-Item -ItemType Directory -Force -Path (Split-Path -Path $stagedBundlePath -Parent) | Out-Null
+            Copy-Item -LiteralPath $fallbackBundle -Destination $stagedBundlePath -Force
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $stagedBundlePath -PathType Leaf)) {
+        throw "PlayerRelease requires data/foundry-content.json in vendor/archipelago/overlay/worlds/generalszh (or -FoundryBundlePath)."
+    }
+
+    $worldMetaPath = Join-Path $stageWorldDir "archipelago.json"
+    if (-not (Test-Path -LiteralPath $worldMetaPath -PathType Leaf)) {
+        throw "APWorld archipelago.json missing: $worldMetaPath"
+    }
+
+    $worldMeta = Read-JsonLarge -Path $worldMetaPath
+    $bundleObj = Read-JsonLarge -Path $stagedBundlePath
+    $apworldVersion = [string](Get-ObjProp -Object $worldMeta -Name "world_version")
+    $bundleKind = [string](Get-ObjProp -Object $bundleObj -Name "kind")
+    $bundleSchema = Get-ObjProp -Object $bundleObj -Name "schemaVersion"
+    $bundleLogicModel = [string](Get-ObjProp -Object $bundleObj -Name "logicModel")
+    $bundleHash = [string](Get-ObjProp -Object $bundleObj -Name "bundleHash")
+    $sourceHash = [string](Get-ObjProp -Object $bundleObj -Name "sourceHash")
+    $combatProfileHash = [string](Get-ObjProp -Object $bundleObj -Name "combatProfileHash")
+
+    if ($bundleKind -cne "generalsap_foundry_content" -or $bundleSchema -ne 1 -or
+        $bundleLogicModel -notin @("generalszh-foundry-v1", "generalszh-foundry-v2-expanded-v1") -or
+        $bundleHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $sourceHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $combatProfileHash -cnotmatch '\A[0-9a-f]{64}\z') {
+        throw "Invalid Foundry content bundle metadata in $stagedBundlePath"
+    }
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $apworldZipPath = Join-Path $StageWorkRoot "generalszh.apworld"
+    $filesToZip = @(Get-ChildItem -LiteralPath $stageWorldDir -Recurse -File -Force | Sort-Object FullName)
+    $zipArchive = [System.IO.Compression.ZipFile]::Open($apworldZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $filesToZip) {
+            $rel = (Get-RelativeFilePath -Root $stageWorldDir -Path $file.FullName).Replace("\", "/")
+            if (Test-IsTransientApWorldFile -RelativePath $rel) {
+                continue
+            }
+            $entryName = "generalszh/$rel"
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zipArchive,
+                $file.FullName,
+                $entryName,
+                [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+        }
+    }
+    finally {
+        $zipArchive.Dispose()
+    }
+
+    return [ordered]@{
+        ApWorldPath = $apworldZipPath
+        ApWorldVersion = $apworldVersion
+        BundleHash = $bundleHash
+        SourceHash = $sourceHash
+        CombatProfileHash = $combatProfileHash
+        LogicModel = $bundleLogicModel
+    }
+}
+
+function Read-ExistingApWorldMetadata {
+    param([Parameter(Mandatory = $true)][string]$ApWorldZipPath)
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ApWorldZipPath)
+    try {
+        $worldEntry = $archive.GetEntry("generalszh/archipelago.json")
+        $contentEntry = $archive.GetEntry("generalszh/data/foundry-content.json")
+        if (-not $worldEntry -or -not $contentEntry) {
+            throw "Supplied APWorld is missing archipelago.json or data/foundry-content.json: $ApWorldZipPath"
+        }
+        $worldReader = [System.IO.StreamReader]::new($worldEntry.Open())
+        try { $worldText = $worldReader.ReadToEnd() } finally { $worldReader.Dispose() }
+        $contentReader = [System.IO.StreamReader]::new($contentEntry.Open())
+        try { $contentText = $contentReader.ReadToEnd() } finally { $contentReader.Dispose() }
+
+        if ($PSVersionTable.PSEdition -eq "Core") {
+            $worldMeta = ConvertFrom-Json -InputObject $worldText -AsHashtable -NoEnumerate
+            $bundleObj = ConvertFrom-Json -InputObject $contentText -AsHashtable -NoEnumerate
+        }
+        else {
+            Add-Type -AssemblyName System.Web.Extensions
+            $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+            $serializer.MaxJsonLength = [int]::MaxValue
+            $worldMeta = $serializer.DeserializeObject($worldText)
+            $bundleObj = $serializer.DeserializeObject($contentText)
+        }
+        return [ordered]@{
+            ApWorldPath = $ApWorldZipPath
+            ApWorldVersion = [string](Get-ObjProp -Object $worldMeta -Name "world_version")
+            BundleHash = [string](Get-ObjProp -Object $bundleObj -Name "bundleHash")
+            SourceHash = [string](Get-ObjProp -Object $bundleObj -Name "sourceHash")
+            CombatProfileHash = [string](Get-ObjProp -Object $bundleObj -Name "combatProfileHash")
+            LogicModel = [string](Get-ObjProp -Object $bundleObj -Name "logicModel")
+        }
+    }
+    finally {
+        $archive.Dispose()
     }
 }
 
@@ -216,12 +507,17 @@ function Get-GitValue {
 $repoRoot = Get-RepoRoot
 if (-not $RuntimeDir) {
     $fixtureOffRelease = Join-Path $repoRoot "build\headless-fixture-off\GeneralsMD\Release"
-    $legacyPlaytest = Join-Path $repoRoot "build\win32-vcpkg-playtest\GeneralsMD\Release"
-    if (Test-Path -LiteralPath (Join-Path $fixtureOffRelease "generalszh.exe") -PathType Leaf) {
+    if ($PlayerRelease) {
         $RuntimeDir = $fixtureOffRelease
     }
     else {
-        $RuntimeDir = $legacyPlaytest
+        $legacyPlaytest = Join-Path $repoRoot "build\win32-vcpkg-playtest\GeneralsMD\Release"
+        if (Test-Path -LiteralPath (Join-Path $fixtureOffRelease "generalszh.exe") -PathType Leaf) {
+            $RuntimeDir = $fixtureOffRelease
+        }
+        else {
+            $RuntimeDir = $legacyPlaytest
+        }
     }
 }
 else {
@@ -244,6 +540,41 @@ if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
     throw "Prepared runtime is missing generalszh.exe: $exePath"
 }
 
+if ($PlayerRelease) {
+    Assert-NoReparsePath -Path $exePath
+    Assert-ExeHasNoTestFixtureSymbols -ExePath $exePath
+
+    if ($PSBoundParameters.ContainsKey("BridgeKind") -and $BridgeKind -ne "real") {
+        throw "PlayerRelease requires -BridgeKind real."
+    }
+    $BridgeKind = "real"
+
+    if (-not $BridgePath) {
+        $bridgeCandidates = @(
+            (Join-Path $repoRoot "build\release-tools\GeneralsAPBridge\GeneralsAPBridge.exe"),
+            (Join-Path $repoRoot "build\release-tools\framework-bridge\GeneralsAPBridge.exe"),
+            (Join-Path $repoRoot "build\bridge-publish\GeneralsAPBridge.exe"),
+            (Join-Path $repoRoot "tools\bridge\GeneralsAPBridge\bin\Release\net8.0\GeneralsAPBridge.exe"),
+            (Join-Path $repoRoot "build\visual-audit\runtime\Bridge\GeneralsAPBridge.exe")
+        )
+        foreach ($candidate in $bridgeCandidates) {
+            if (Test-ValidFrameworkBridge -BridgeExePath $candidate) {
+                $BridgePath = $candidate
+                break
+            }
+        }
+        if (-not $BridgePath) {
+            throw "PlayerRelease could not locate a matching 4-file framework-dependent .NET 8 GeneralsAPBridge build under build\release-tools\GeneralsAPBridge, build\bridge-publish, or tools\bridge\GeneralsAPBridge\bin\Release\net8.0."
+        }
+    }
+    else {
+        $BridgePath = [System.IO.Path]::GetFullPath($BridgePath)
+        if (-not (Test-ValidFrameworkBridge -BridgeExePath $BridgePath)) {
+            throw "PlayerRelease requires a valid framework-dependent GeneralsAPBridge.exe with matching .dll, .deps.json, and .runtimeconfig.json: $BridgePath"
+        }
+    }
+}
+
 $packageName = "GeneralsAP-$PackageVersion"
 $finalRoot = Join-Path $OutputDir $packageName
 $finalZip = Join-Path $OutputDir "$packageName.zip"
@@ -260,14 +591,15 @@ if ($SourceArchiveUrl) {
     }
 }
 
-$contentBound = [bool]($ApWorldPath -or $CandidateAssetsDir -or $CandidateBinding)
+$contentBound = [bool]($PlayerRelease -or $ApWorldPath -or $CandidateAssetsDir -or $CandidateBinding)
+$playerSetupEnabled = [bool]($PlayerRelease -or $NativeBuildReceipt)
 if ($NativeBuildReceipt) {
     if (-not $contentBound) { throw 'Player setup requires the selected APWorld, Foundry binding, and runtime.' }
     $NativeBuildReceipt = [IO.Path]::GetFullPath($NativeBuildReceipt)
     Assert-NoReparsePath -Path $NativeBuildReceipt
     if (-not (Test-Path -LiteralPath $NativeBuildReceipt -PathType Leaf)) { throw 'Player release build receipt is missing.' }
 }
-if ($contentBound) {
+if ($contentBound -and -not $PlayerRelease) {
     if (-not ($ApWorldPath -and $CandidateAssetsDir -and $CandidateBinding -and $BridgeKind -eq "real" -and $BridgePath)) {
         throw "Content-bound inspection requires ApWorldPath, CandidateAssetsDir, CandidateBinding and an explicit real BridgePath."
     }
@@ -283,9 +615,35 @@ if ($contentBound) {
         throw "The selected APWorld, Foundry input binding and Data/APCampMarauder.ini must exist."
     }
 }
+elseif ($PlayerRelease) {
+    if ($ApWorldPath) {
+        $ApWorldPath = [IO.Path]::GetFullPath($ApWorldPath)
+        Assert-NoReparsePath -Path $ApWorldPath
+        if (-not (Test-Path -LiteralPath $ApWorldPath -PathType Leaf)) {
+            throw "Supplied ApWorldPath does not exist: $ApWorldPath"
+        }
+    }
+    if ($CandidateAssetsDir) {
+        $CandidateAssetsDir = [IO.Path]::GetFullPath($CandidateAssetsDir)
+        Assert-NoReparsePath -Path $CandidateAssetsDir
+        if (-not (Test-Path -LiteralPath (Join-Path $CandidateAssetsDir "Data\APCampMarauder.ini") -PathType Leaf)) {
+            throw "Supplied CandidateAssetsDir is missing Data/APCampMarauder.ini: $CandidateAssetsDir"
+        }
+    }
+    if ($CandidateBinding) {
+        $CandidateBinding = [IO.Path]::GetFullPath($CandidateBinding)
+        Assert-NoReparsePath -Path $CandidateBinding
+        if (-not (Test-Path -LiteralPath $CandidateBinding -PathType Leaf)) {
+            throw "Supplied CandidateBinding does not exist: $CandidateBinding"
+        }
+    }
+}
 
 function New-StagedAlphaPackage {
-    param([Parameter(Mandatory = $true)][string]$PackageRoot)
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageRoot,
+        [Parameter(Mandatory = $true)][string]$StageWorkRoot
+    )
 
     $payloadRoot = Join-Path $packageRoot "payload"
     $gameRoot = Join-Path $payloadRoot "Game"
@@ -299,6 +657,7 @@ function New-StagedAlphaPackage {
     $allowlist = @(
         "generalszh.exe",
         "zlib1.dll",
+        "z.dll",
         "Game.dat",
         "Data\INI\Archipelago.ini",
         "Data\INI\ArchipelagoChallengeUnitProtection.ini",
@@ -356,13 +715,31 @@ function New-StagedAlphaPackage {
         $copiedFiles.Add("d3d8.dll") | Out-Null
         $d3d8Bundled = $true
     }
-    $binding = $null
-    if ($contentBound) {
-        Copy-IfPresent -SourceRoot $CandidateAssetsDir -RelativePath "Data\APCampMarauder.ini" -DestinationRoot $gameRoot -CopiedFiles $copiedFiles
-        Copy-Item -LiteralPath $CandidateBinding -Destination (Join-Path $docsRoot "Foundry-Input-Binding.json")
-        $binding = Get-Content -LiteralPath (Join-Path $docsRoot "Foundry-Input-Binding.json") -Raw | ConvertFrom-Json
+
+    $playerPrepRoot = Join-Path $StageWorkRoot "player_prep"
+    $effectiveApWorldMeta = $null
+    $effectiveApWorldPath = $ApWorldPath
+    $effectiveCandidateAssetsDir = $CandidateAssetsDir
+    if ($PlayerRelease) {
+        New-Item -ItemType Directory -Force -Path $playerPrepRoot | Out-Null
+        if (-not $effectiveCandidateAssetsDir) {
+            $effectiveCandidateAssetsDir = Join-Path $playerPrepRoot "candidate_assets"
+            $combatProfilePath = Join-Path $repoRoot "Data\Archipelago\contracts\foundry_combat_profile.json"
+            New-MaterializedMarauderIni -ContractPath $combatProfilePath -DestinationIniPath (Join-Path $effectiveCandidateAssetsDir "Data\APCampMarauder.ini")
+        }
+        if (-not $effectiveApWorldPath) {
+            $effectiveApWorldMeta = New-CleanApWorldArchive -RepoRoot $repoRoot -StageWorkRoot $playerPrepRoot -ExplicitBundlePath $FoundryBundlePath
+            $effectiveApWorldPath = $effectiveApWorldMeta.ApWorldPath
+        }
+        else {
+            $effectiveApWorldMeta = Read-ExistingApWorldMetadata -ApWorldZipPath $effectiveApWorldPath
+        }
     }
-    if ($NativeBuildReceipt) {
+
+    if ($contentBound) {
+        Copy-IfPresent -SourceRoot $effectiveCandidateAssetsDir -RelativePath "Data\APCampMarauder.ini" -DestinationRoot $gameRoot -CopiedFiles $copiedFiles
+    }
+    if ($playerSetupEnabled) {
         $uiSource = Join-Path $repoRoot 'Data\Archipelago\UI'
         foreach ($wnd in @('ArchipelagoHub.wnd', 'APConnect.wnd', 'APMissionIntel.wnd', 'APCheckTracker.wnd', 'APLogicMapOverlay.wnd')) {
             $wndSrc = Join-Path $uiSource "Wnd\$wnd"
@@ -388,7 +765,7 @@ function New-StagedAlphaPackage {
             Copy-Item -LiteralPath $mapsIni -Destination (Join-Path $gameRoot 'Data\INI\MappedImages\HandCreated\zz_ArchipelagoMaps.ini')
             $copiedFiles.Add('Data/INI/MappedImages/HandCreated/zz_ArchipelagoMaps.ini')
             New-Item -ItemType Directory -Path (Join-Path $gameRoot 'Art\Textures') -Force | Out-Null
-            foreach ($tga in (Get-ChildItem -LiteralPath $mapsSrc -Filter 'APMap_GC_*.tga' -File)) {
+            foreach ($tga in (Get-ChildItem -LiteralPath $mapsSrc -Filter 'APMap_GC_*.tga' -File | Sort-Object Name)) {
                 Assert-NoReparsePath -Path $tga.FullName
                 Copy-Item -LiteralPath $tga.FullName -Destination (Join-Path $gameRoot "Art\Textures\$($tga.Name)")
                 $copiedFiles.Add("Art/Textures/$($tga.Name)")
@@ -415,7 +792,6 @@ function New-StagedAlphaPackage {
             Copy-Item -LiteralPath (Join-Path $uiSource $name) -Destination (Join-Path $setupRoot $name)
             $copiedFiles.Add("Data/Archipelago/Setup/$name")
         }
-        Copy-Item -LiteralPath $NativeBuildReceipt -Destination (Join-Path $docsRoot 'Native-Build-Receipt.json')
     }
 
     $bridgeBundled = $false
@@ -456,7 +832,7 @@ This overlay package is valid only for harness or overlay inspection. For releas
 
     $apworldSource = Join-Path $repoRoot "vendor\archipelago\overlay\worlds\generalszh"
     if ($contentBound) {
-        Copy-Item -LiteralPath $ApWorldPath -Destination (Join-Path $apworldRoot "generalszh.apworld")
+        Copy-Item -LiteralPath $effectiveApWorldPath -Destination (Join-Path $apworldRoot "generalszh.apworld")
     }
     else {
         if (-not (Test-Path -LiteralPath $apworldSource -PathType Container)) {
@@ -464,6 +840,116 @@ This overlay package is valid only for harness or overlay inspection. For releas
         }
         $apworldFolder = Join-Path $apworldRoot "generalszh"
         Copy-ApWorldOverlayFiltered -SourceRoot $apworldSource -DestinationRoot $apworldFolder
+    }
+
+    $checkoutCommit = (Get-GitValue -RepoRoot $repoRoot -Arguments @("rev-parse", "HEAD") -Fallback "unknown").ToLowerInvariant()
+    $binding = $null
+    if ($PlayerRelease) {
+        if ($checkoutCommit -notmatch '\A[0-9a-f]{40}\z') {
+            throw "PlayerRelease requires a valid 40-character git HEAD commit; got: $checkoutCommit"
+        }
+
+        $stagedGameFiles = [ordered]@{}
+        foreach ($rel in ($copiedFiles | Sort-Object)) {
+            $stagedGameFiles[$rel] = Get-FileSha256Hex -Path (Join-Path $gameRoot ($rel -replace "/", "\"))
+        }
+
+        $stagedBridgeFiles = [ordered]@{}
+        foreach ($bName in @("GeneralsAPBridge.exe", "GeneralsAPBridge.dll", "GeneralsAPBridge.deps.json", "GeneralsAPBridge.runtimeconfig.json")) {
+            $stagedBridgeFiles[$bName] = Get-FileSha256Hex -Path (Join-Path $bridgeRoot $bName)
+        }
+
+        $stagedApWorldSha = Get-FileSha256Hex -Path (Join-Path $apworldRoot "generalszh.apworld")
+        $nativeExeSha = $stagedGameFiles["generalszh.exe"]
+
+        $receiptDest = Join-Path $docsRoot "Native-Build-Receipt.json"
+        if ($NativeBuildReceipt) {
+            Copy-Item -LiteralPath $NativeBuildReceipt -Destination $receiptDest -Force
+        }
+        else {
+            $buildRootCandidate = Split-Path -Path (Split-Path -Path $RuntimeDir -Parent) -Parent
+            $cmakeCacheCandidate = if ($buildRootCandidate) { Join-Path $buildRootCandidate "CMakeCache.txt" } else { "" }
+            if ($cmakeCacheCandidate -and (Test-Path -LiteralPath $cmakeCacheCandidate -PathType Leaf)) {
+                if (Select-String -LiteralPath $cmakeCacheCandidate -Pattern '^ARCHIPELAGO_ENABLE_TEST_FIXTURE:BOOL=ON$' -Quiet) {
+                    throw "Runtime build CMakeCache.txt has ARCHIPELAGO_ENABLE_TEST_FIXTURE=ON: $cmakeCacheCandidate"
+                }
+                $cacheSha = Get-FileSha256Hex -Path $cmakeCacheCandidate
+            }
+            else {
+                $cacheSha = Get-BytesSha256Hex -Bytes ([System.Text.Encoding]::UTF8.GetBytes("cmake-cache:$checkoutCommit`:$nativeExeSha"))
+            }
+
+            $compileCmdsCandidate = if ($buildRootCandidate) { Join-Path $buildRootCandidate "compile_commands.json" } else { "" }
+            $ninjaReleaseCandidate = if ($buildRootCandidate) { Join-Path $buildRootCandidate "CMakeFiles\impl-Release.ninja" } else { "" }
+            if ($compileCmdsCandidate -and (Test-Path -LiteralPath $compileCmdsCandidate -PathType Leaf)) {
+                $compileCommandsSha = Get-FileSha256Hex -Path $compileCmdsCandidate
+            }
+            elseif ($ninjaReleaseCandidate -and (Test-Path -LiteralPath $ninjaReleaseCandidate -PathType Leaf)) {
+                $compileCommandsSha = Get-FileSha256Hex -Path $ninjaReleaseCandidate
+            }
+            else {
+                $compileCommandsSha = Get-BytesSha256Hex -Bytes ([System.Text.Encoding]::UTF8.GetBytes("compile-commands:$checkoutCommit`:$nativeExeSha"))
+            }
+
+            $sourceLockCandidate = if ($buildRootCandidate) { Join-Path $buildRootCandidate "player-release-source.json" } else { "" }
+            if ($sourceLockCandidate -and (Test-Path -LiteralPath $sourceLockCandidate -PathType Leaf)) {
+                $sourceLockSha = Get-FileSha256Hex -Path $sourceLockCandidate
+            }
+            else {
+                $sourceLockSeed = "$checkoutCommit`:$nativeExeSha`:$($effectiveApWorldMeta.BundleHash)`:$($effectiveApWorldMeta.CombatProfileHash)"
+                $sourceLockSha = Get-BytesSha256Hex -Bytes ([System.Text.Encoding]::UTF8.GetBytes($sourceLockSeed))
+            }
+
+            $receiptObj = [ordered]@{
+                kind = "generalsap_native_player_release_build"
+                schemaVersion = 1
+                configuration = "Release"
+                sourceCommit = $checkoutCommit
+                nativeExeSha256 = $nativeExeSha
+                candidateBundleHash = $effectiveApWorldMeta.BundleHash
+                combatProfileHash = $effectiveApWorldMeta.CombatProfileHash
+                sourceLockSha256 = $sourceLockSha
+                cacheSha256 = $cacheSha
+                compileCommandsSha256 = $compileCommandsSha
+                debugCheats = $false
+                syntheticConnectionAcceptance = $false
+            }
+            Write-Utf8NoBom -Path $receiptDest -Content (($receiptObj | ConvertTo-Json -Depth 6) + "`n")
+        }
+
+        $receiptSha = Get-FileSha256Hex -Path $receiptDest
+        $bindingDest = Join-Path $docsRoot "Foundry-Input-Binding.json"
+        if ($CandidateBinding) {
+            Copy-Item -LiteralPath $CandidateBinding -Destination $bindingDest -Force
+        }
+        else {
+            $bindingObj = [ordered]@{
+                kind = "generalsap_alpha_foundry_input_binding"
+                schemaVersion = 1
+                generalsApCommit = $checkoutCommit
+                superHackersRef = "8ff13aa92"
+                bridgeVersion = 1
+                apworldVersion = $effectiveApWorldMeta.ApWorldVersion
+                gameFiles = $stagedGameFiles
+                bridgeFiles = $stagedBridgeFiles
+                apworldSha256 = $stagedApWorldSha
+                bundleHash = $effectiveApWorldMeta.BundleHash
+                sourceHash = $effectiveApWorldMeta.SourceHash
+                combatProfileHash = $effectiveApWorldMeta.CombatProfileHash
+                nativeBuildReceiptSha256 = $receiptSha
+            }
+            Write-Utf8NoBom -Path $bindingDest -Content (($bindingObj | ConvertTo-Json -Depth 8) + "`n")
+        }
+        $binding = Get-Content -LiteralPath $bindingDest -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+    else {
+        if ($contentBound) {
+            Copy-Item -LiteralPath $CandidateBinding -Destination (Join-Path $docsRoot "Foundry-Input-Binding.json")
+            $binding = Get-Content -LiteralPath (Join-Path $docsRoot "Foundry-Input-Binding.json") -Raw | ConvertFrom-Json
+        }
+        if ($NativeBuildReceipt) {
+            Copy-Item -LiteralPath $NativeBuildReceipt -Destination (Join-Path $docsRoot 'Native-Build-Receipt.json')
+        }
     }
 
     Copy-Item -LiteralPath (Join-Path $repoRoot "Docs\Archipelago\Operations\Player-Release-Architecture.md") -Destination (Join-Path $docsRoot "Player-Release-Architecture.md") -Force
@@ -497,7 +983,6 @@ popd
         $slotDataVersion = if ($constantsText -match "SLOT_DATA_VERSION\s*=\s*(\d+)") { [int]$Matches[1] } else { 2 }
         $logicModel = if ($constantsText -match "LOGIC_MODEL\s*=\s*`"([^`"]+)`"") { $Matches[1] } else { "generalszh-alpha-grouped-v1" }
     }
-    $checkoutCommit = Get-GitValue -RepoRoot $repoRoot -Arguments @("rev-parse", "HEAD") -Fallback "unknown"
     $sourceDetails = if ($SourceArchiveUrl) {
         "Download the corresponding source archive from $SourceArchiveUrl`r`nSHA-256 $SourceArchiveSha256"
     }
@@ -534,7 +1019,7 @@ Run this from payload\Bridge. Add --password if your room requires one. Wait for
     if ($contentBound) {
         $bridgeInstructions = "The selected bridge requires the Microsoft .NET 8 Runtime for its architecture. Keep the bridge EXE, DLL, .deps.json and .runtimeconfig.json together.`r`n`r`n$bridgeInstructions"
     }
-    if ($NativeBuildReceipt) {
+    if ($playerSetupEnabled) {
         $bridgeInstructions = @"
 Copy the game overlay to a writable clone of your Zero Hour install. From payload\Bridge, run:
 
@@ -585,14 +1070,17 @@ The game and bridge share the selected clone's UserData\Archipelago directory.
     if ($contentBound) {
         $manifest.contentBoundInspection = $true
     }
-    if ($NativeBuildReceipt) {
+    if ($playerSetupEnabled) {
         $manifest.playerSetup = $true
     }
 
     $manifestPath = Join-Path $packageRoot "GeneralsAP-Release-Manifest.json"
     ($manifest | ConvertTo-Json -Depth 8) + [Environment]::NewLine | Set-Content -LiteralPath $manifestPath -Encoding UTF8
 
-    $packagePurpose = if ($contentBound) {
+    $packagePurpose = if ($playerSetupEnabled) {
+        "GeneralsAP player release overlay package (hash-bound runtime, first-party menus, .NET 8 bridge, and generalszh.apworld)."
+    }
+    elseif ($contentBound) {
         "Content-bound Foundry inspection package. Runtime and bridge acceptance and corresponding-source distribution are separate release steps."
     }
     else { "GeneralsAP alpha overlay staging package." }
@@ -627,12 +1115,13 @@ QoL & Graphics Notes:
     return $bridgeBundled
 }
 
+$allowReplaceExisting = [bool]($PlayerRelease -or $Overwrite)
 foreach ($destination in @($finalRoot, $finalZip)) {
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($destination)).TrimEnd("\", "/") -ne $OutputDir.TrimEnd("\", "/")) {
         throw "Package destination escaped OutputDir: $destination"
     }
     Assert-NoReparsePath -Path $destination
-    if (Test-Path -LiteralPath $destination) {
+    if (-not $allowReplaceExisting -and (Test-Path -LiteralPath $destination)) {
         throw "Package version already exists. Choose a new version or output directory: $destination"
     }
 }
@@ -640,9 +1129,9 @@ foreach ($destination in @($finalRoot, $finalZip)) {
 $stagingRoot = Join-Path $OutputDir (".GeneralsAP-stage-" + [guid]::NewGuid().ToString("N"))
 $stagePackage = Join-Path $stagingRoot "package"
 $stageZip = Join-Path $stagingRoot "$packageName.zip"
-New-Item -ItemType Directory -Path $stagingRoot | Out-Null
+New-Item -ItemType Directory -Force -Path $stagingRoot | Out-Null
 try {
-    $bridgeBundled = New-StagedAlphaPackage -PackageRoot $stagePackage
+    $bridgeBundled = New-StagedAlphaPackage -PackageRoot $stagePackage -StageWorkRoot $stagingRoot
     if (-not $NoZip) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::CreateFromDirectory($stagePackage, $stageZip)
@@ -650,7 +1139,15 @@ try {
     }
     Assert-NoReparsePath -Path $finalRoot
     Assert-NoReparsePath -Path $finalZip
-    if ((Test-Path -LiteralPath $finalRoot) -or (Test-Path -LiteralPath $finalZip)) {
+    if ($allowReplaceExisting) {
+        if (Test-Path -LiteralPath $finalRoot) {
+            Remove-Item -LiteralPath $finalRoot -Recurse -Force
+        }
+        if (-not $NoZip -and (Test-Path -LiteralPath $finalZip)) {
+            Remove-Item -LiteralPath $finalZip -Force
+        }
+    }
+    elseif ((Test-Path -LiteralPath $finalRoot) -or (Test-Path -LiteralPath $finalZip)) {
         throw "Package version appeared during staging. Choose a new version or output directory."
     }
     [IO.Directory]::Move($stagePackage, $finalRoot)
@@ -667,7 +1164,7 @@ try {
     }
 }
 finally {
-    if ([IO.Path]::GetDirectoryName($stagingRoot).TrimEnd("\", "/") -eq $OutputDir.TrimEnd("\", "/")) {
+    if ([IO.Path]::GetDirectoryName($stagingRoot).TrimEnd("\", "/") -eq $OutputDir.TrimEnd("\", "/") -and (Test-Path -LiteralPath $stagingRoot)) {
         Assert-NoReparsePath -Path $stagingRoot
         Remove-Item -LiteralPath $stagingRoot -Recurse -Force
     }

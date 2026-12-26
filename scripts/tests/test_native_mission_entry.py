@@ -7,10 +7,16 @@ import os
 import sys
 import unittest
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
 from test_native_boss_admission import function
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / 'GeneralsMD/Code/GameEngine/Source/GameLogic/ArchipelagoState.cpp'
+_PICKER_CORE = ROOT / 'Core/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/ChallengeMenu.cpp'
+PICKER_PATH = _PICKER_CORE if _PICKER_CORE.is_file() else (ROOT / 'GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/ChallengeMenu.cpp')
 
 
 class NativeMissionEntryTests(unittest.TestCase):
@@ -51,11 +57,12 @@ class NativeMissionEntryTests(unittest.TestCase):
         self.assertLess(incoming.index('admitIdentity('), incoming.index('m_missionEntryPolicy=entryPolicy'))
         self.assertLess(incoming.index('entryPolicy==m_slotData.getMissionEntryPolicy()'), incoming.index('m_missionEntryPolicy=entryPolicy'))
         self.assertIn('entryPolicy.enabled()?starters:generals', incoming)
-        picker = (ROOT / 'GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/ChallengeMenu.cpp').read_text()
+        picker = PICKER_PATH.read_text()
         self.assertIn('canEnterChallengeMapAsGeneral(selected->mapLeafName,general)', function(picker, 'static const Mission* findAPChallengeMission('))
         self.assertIn('findAPChallengeMission(i)', function(picker, 'void ChallengeMenuUpdate('))
         logic = (ROOT / 'GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp').read_text()
-        startup = function(logic, 'void GameLogic::startNewGame(')
+        sig = 'void GameLogic::tryStartNewGame(' if 'void GameLogic::tryStartNewGame(' in logic else 'void GameLogic::startNewGame('
+        startup = function(logic, sig)
         self.assertLess(startup.index('canEnterChallengeMapAsGeneral('), startup.index('m_frame = 0;'))
         for signature in ('Bool ArchipelagoState::canEnterChallengeMapAsGeneral(', 'Bool ArchipelagoState::canEnterChallengeMap('):
             admission = function(source, signature)

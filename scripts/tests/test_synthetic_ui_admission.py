@@ -10,6 +10,7 @@ from unittest.mock import patch
 POLICY = Path(__file__).resolve().parents[1].parent.parent.parent / '46e5/GeneralsAP/scripts/native_case_permit.py'
 
 
+@unittest.skipUnless(POLICY.is_file(), 'Archived 46e5 native_case_permit.py not present')
 class UiAdmissionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

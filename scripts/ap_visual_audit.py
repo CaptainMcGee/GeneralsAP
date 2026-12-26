@@ -138,9 +138,10 @@ def _copy_ui_assets(runtime_dir: Path) -> list[str]:
     marauder_src = fixture.DEFAULT_RUNTIME_DIR / "Data" / "APCampMarauder.ini"
     if marauder_src.is_file():
         marauder_dst = runtime_dir / "Data" / "APCampMarauder.ini"
-        marauder_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(marauder_src, marauder_dst)
-        copied.append(str(marauder_dst.relative_to(runtime_dir)))
+        if marauder_src.resolve() != marauder_dst.resolve():
+            marauder_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(marauder_src, marauder_dst)
+            copied.append(str(marauder_dst.relative_to(runtime_dir)))
 
     ui_src = REPO_ROOT / "Data" / "Archipelago" / "UI"
     theme_src = ui_src / "ap_logic_map_theme.json"
@@ -472,8 +473,15 @@ def _generate_populated_session(
                     len((mobj.get("techBuildings") or []))
                     for mobj in (logic_doc.get("maps") or {}).values()
                 )
-                if any(cnt != int(camps_per_mission) for cnt in camps_per_map.values()):
-                    raise RuntimeError(f"Expected {camps_per_mission} camps/map in Logic-Map-State, got {camps_per_map}")
+                bad_camp_counts = {
+                    mk: cnt
+                    for mk, cnt in camps_per_map.items()
+                    if (cnt != 0 if mk == "boss" else cnt != int(camps_per_mission))
+                }
+                if bad_camp_counts:
+                    raise RuntimeError(
+                        f"Expected {camps_per_mission} camps on main maps and 0 on boss in Logic-Map-State, got {camps_per_map}"
+                    )
                 if tech_building_checks and tech_buildings_total != 46:
                     raise RuntimeError(f"Expected 46 Tech Buildings in Logic-Map-State, got {tech_buildings_total}")
 

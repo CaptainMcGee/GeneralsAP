@@ -239,9 +239,9 @@ class GeneralsZHWorld(World):
             elif getattr(self, '_v2_resolved_camps_per_mission', None) is not None:
                 camps = self._v2_resolved_camps_per_mission
             else:
-                from .constants import MAP_SLOTS
+                from .constants import MAIN_MAP_KEYS
                 content=self._validated_raw_foundry_content()
-                min_c=min(sum(1 for c in content['camps'] if c['mapKey']==mk) for mk in MAP_SLOTS)
+                min_c=min(sum(1 for c in content['camps'] if c['mapKey']==mk) for mk in MAIN_MAP_KEYS)
                 camps = 7 if min_c >= 7 else min_c
         return validate(dict(schemaVersion=1, roster=('one_per_faction','all_nine')[roster],
             units=UNIT_MODES[mode], upgrades=('shared','per_general')[upgrades],
@@ -358,7 +358,7 @@ class GeneralsZHWorld(World):
         self._locked_entry_mode = entry_mode
         if self.uses_ap_logic_v2 and policy is not None and self.uses_foundry:
             from .ap_logic_v2 import comfort_mode, scale_bundle_to_pool_v2
-            from .constants import MAP_SLOTS
+            from .constants import MAIN_MAP_KEYS
             from .mission_entries import starting_items as entry_starting_items
             if getattr(getattr(self.options, 'start_inventory_from_pool', None), 'value', {}):
                 raise ValueError('start_inventory_from_pool requires unsupported filler replacements')
@@ -388,7 +388,7 @@ class GeneralsZHWorld(World):
                 rng=self.random,
             )
             self._v2_scaled_content = scaled
-            if len({c['mapKey'] for c in scaled['camps']}) == len(MAP_SLOTS):
+            if set(MAIN_MAP_KEYS).issubset({c['mapKey'] for c in scaled['camps']}):
                 self._v2_resolved_camps_per_mission = sum(1 for c in scaled['camps'] if c['mapKey'] == 'tank')
             if not entry_mode and self.multiworld.players == 1 and 0 <= policy.initial_cash:
                 sm_copies = raw_inv.get('Progressive Starting Money', 0)

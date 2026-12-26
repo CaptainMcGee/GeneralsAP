@@ -3,7 +3,12 @@ import hashlib
 import importlib
 import json
 from pathlib import Path
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 from test_foundry_content import c
 
@@ -13,6 +18,7 @@ economy=importlib.import_module('_foundry_offline.content_framework')
 
 
 class ApprovedCampEconomyTests(unittest.TestCase):
+    @unittest.skipUnless(DONOR.is_dir(), 'Archived 46e5 donor checkout not present')
     def test_new_profile_matches_canonical_settings_and_has_fresh_identity(self):
         document=json.loads((ROOT/'Data/Archipelago/contracts/foundry_combat_profile.json').read_text())
         profile=document['profile']
@@ -27,6 +33,7 @@ class ApprovedCampEconomyTests(unittest.TestCase):
             'medium':{'hpMult':3.5,'dmgMult':1.5,'veterancyRank':2},
             'hard':{'hpMult':5.0,'dmgMult':2.0,'veterancyRank':3}})
 
+    @unittest.skipUnless(DONOR.is_dir(), 'Archived 46e5 donor checkout not present')
     def test_source_presets_match_new_stats_not_installed_profiles(self):
         files=[DONOR/'Data/INI/UnlockableChecksDemo.ini',
             *list((DONOR/'Data/Archipelago/runtime_profiles').glob('*/Data/INI/UnlockableChecksDemo.ini'))]

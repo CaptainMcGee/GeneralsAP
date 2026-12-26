@@ -2,8 +2,15 @@
 import copy
 from dataclasses import replace
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from test_foundry_content import c, fixtures, Route
 from _foundry_offline import economy_openings as economy, reward_openings as openings
@@ -149,8 +156,8 @@ class OpeningMoneyTests(unittest.TestCase):
             with self.assertRaises(ValueError):economy.money_status(p,'tank',required_cash=value)
 
     def test_source_audit_all_nine_and_fail_closed_on_changed_definitions(self):
-        retail=Path('C:/Users/Matt/.codex/worktrees/46e5/GeneralsAP/build/win32-vcpkg-playtest/GeneralsMD/Release')
-        if not retail.is_dir():self.skipTest('Pinned retail input unavailable')
+        retail=Path(__file__).resolve().parents[2].parent.parent/'46e5/GeneralsAP/build/win32-vcpkg-playtest/GeneralsMD/Release'
+        if not (retail/'INIZH.big').is_file():self.skipTest('Pinned retail input unavailable')
         sources=inspect(retail)
         report=audit(retail,sources)
         self.assertEqual(len(report['starts']),9)

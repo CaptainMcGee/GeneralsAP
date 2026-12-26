@@ -2,13 +2,21 @@
 import copy
 import json
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+for _p in (_SCRIPTS_DIR, _THIS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import archipelago_ui_once as ui
-from tests import test_synthetic_ui_admission as admission_tests
+import test_synthetic_ui_admission as admission_tests
 
 
+@unittest.skipUnless(admission_tests.POLICY.is_file(), 'Archived 46e5 native_case_permit.py not present')
 class UiOnceTests(unittest.TestCase):
     def setUp(self):
         fixture = admission_tests.UiAdmissionTests('test_scope_rejections')

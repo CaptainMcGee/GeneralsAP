@@ -2,7 +2,12 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 from test_native_boss_admission import function
 
@@ -15,7 +20,8 @@ class NativeScoreReturnTests(unittest.TestCase):
     def test_ap_route_precedes_retail_and_does_not_report(self):
         source = SCORE.read_text()
         block = function(source, 'else if ( controlID == buttonContinueID )')
-        self.assertLess(block.index('s_apChallengeScore'), block.index('CheckForCDAtGameStart('))
+        retail_next = 'CheckForCDAtGameStart(' if 'CheckForCDAtGameStart(' in block else 'startNextCampaignGame()'
+        self.assertLess(block.index('s_apChallengeScore'), block.index(retail_next))
         early = function(block, 'if (s_apChallengeScore)')
         self.assertIn('return MSG_HANDLED;', early)
         route = function(source, 'static void returnToAPMissionSelectionFromScore(')
@@ -23,7 +29,8 @@ class NativeScoreReturnTests(unittest.TestCase):
             self.assertNotIn(forbidden, route)
         self.assertLess(route.index('if (s_apScoreExitRequested)'), route.index('popImmediate()'))
         self.assertIn('TheShell->push("Menus/APMissionIntel.wnd")', route)
-        finish = function(source, 'void finishSinglePlayerInit( void )\n{')
+        finish_sig = 'void finishSinglePlayerInit()\n{' if 'void finishSinglePlayerInit()\n{' in source else 'void finishSinglePlayerInit( void )\n{'
+        finish = function(source, finish_sig)
         self.assertIn('if (!s_apChallengeScore)\n\t\t\tTheCampaignManager->gotoNextMission();', finish)
         self.assertIn('else if(TheCampaignManager->getCurrentMap().isEmpty())', finish)
         self.assertIn('s_apChallengeScore ? "GUI:Back" : "GUI:Retry"', finish)
@@ -49,7 +56,8 @@ class NativeScoreReturnTests(unittest.TestCase):
         start = init.index('s_apChallengeScore = FALSE;')
         fixture = fixture.replace('/* RESET_CAPTURE */', init[start:init.index('s_apScoreExitRequested = FALSE;', start) + len('s_apScoreExitRequested = FALSE;')])
         fixture = fixture.replace('/* RETURN_HELPER */', function(source, 'static void returnToAPMissionSelectionFromScore('))
-        fixture = fixture.replace('/* FINISH_FUNCTION */', function(source, 'void finishSinglePlayerInit( void )\n{'))
+        finish_sig = 'void finishSinglePlayerInit()\n{' if 'void finishSinglePlayerInit()\n{' in source else 'void finishSinglePlayerInit( void )\n{'
+        fixture = fixture.replace('/* FINISH_FUNCTION */', function(source, finish_sig))
         continuation = function(source, 'else if ( controlID == buttonContinueID )')
         fixture = fixture.replace('/* CONTINUE_BODY */', continuation[continuation.index('{'):])
         cpp, exe = folder / 'score.cpp', folder / 'score.exe'

@@ -1,4 +1,8 @@
 """Retail menu parsing controls; no archive extraction or game execution."""
+import pathlib as _pathlib, sys as _sys
+for _p in (str(_pathlib.Path(__file__).resolve().parent), str(_pathlib.Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
 import unittest
 
 from inspect_unit_support_sources import definition_blocks, field_values

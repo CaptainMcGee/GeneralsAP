@@ -13,6 +13,7 @@ ROOT = SCRIPTS.parent
 CONTENT = ROOT / 'build/archipelago/tank-combined-prep-20261025-a/packet/Inspection/content.json'
 
 
+@unittest.skipUnless(CONTENT.is_file(), 'Archived 20261025 Tank inspection packet not present')
 class TankPathfinderFixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

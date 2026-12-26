@@ -1,18 +1,28 @@
 """Extract actual save-load and cleanup decisions; never open the game or real save."""
 from pathlib import Path
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
 from test_native_boss_admission import function
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT/'GeneralsMD/Code/GameEngine/Source/Common/System/SaveGame/GameState.cpp'
-DISPATCH = ROOT/'GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp'
+_CORE_DISPATCH = ROOT/'Core/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp'
+DISPATCH = _CORE_DISPATCH if _CORE_DISPATCH.is_file() else (ROOT/'GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp')
 POPUP = ROOT/'GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/PopupSaveLoad.cpp'
 
 
 def native_fixture(state, dispatch):
     cleanup = function(dispatch, 'void GameLogic::clearGameData(')
-    at = cleanup.index('if (') if 'if (quitInitialFile' not in cleanup else cleanup.index('if (quitInitialFile')
-    if 'if (quitInitialFile' not in cleanup:
+    if 'if ((quitInitialFile' in cleanup:
+        at = cleanup.index('if ((quitInitialFile')
+    elif 'if (quitInitialFile' in cleanup:
+        at = cleanup.index('if (quitInitialFile')
+    else:
         at = cleanup.index('if (TheGlobalData->m_initialFile')
     guard = function(cleanup[at:], 'if (')
     template = Path(__file__).with_name('native_tank_save_transition.cpp.in').read_text()

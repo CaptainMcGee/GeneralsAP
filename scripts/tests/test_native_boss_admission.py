@@ -23,7 +23,9 @@ def function(source, signature):
 
 class NativeBossAdmissionTests(unittest.TestCase):
     def test_admission_precedes_all_map_loading(self):
-        source = function(LOGIC.read_text(), 'void GameLogic::startNewGame(')
+        logic_text = LOGIC.read_text()
+        sig = 'void GameLogic::tryStartNewGame(' if 'void GameLogic::tryStartNewGame(' in logic_text else 'void GameLogic::startNewGame('
+        source = function(logic_text, sig)
         gate = source.index('canEnterChallengeMap(admissionMap)')
         for later in ('m_frame = 0;', 'setLoadingMap( TRUE );', 'loadMapINI(', 'TheTerrainLogic->loadMap('):
             self.assertLess(gate, source.index(later))
@@ -65,7 +67,9 @@ class NativeBossAdmissionTests(unittest.TestCase):
         start = incoming.index('for (std::set<AsciiString>::const_iterator it = medals.begin();')
         end = incoming.index(';', incoming.index('m_receivedVictoryMedals.insert(*it)', start)) + 1
         fixture = fixture.replace('/* MEDAL_MERGE */', incoming[start:end])
-        startup = function(LOGIC.read_text(), 'void GameLogic::startNewGame(')
+        logic_text = LOGIC.read_text()
+        sig = 'void GameLogic::tryStartNewGame(' if 'void GameLogic::tryStartNewGame(' in logic_text else 'void GameLogic::startNewGame('
+        startup = function(logic_text, sig)
         start = startup.index('const AsciiString admissionMap')
         end = startup.index('#ifdef DUMP_PERF_STATS', start)
         fixture = fixture.replace('/* STARTUP_ADMISSION */', startup[start:end])

@@ -84,6 +84,7 @@ VICTORY_MEDAL_ITEM_NAMES = (
 )
 STEALTH_DEFENDER_HINTS = ("Burton", "Pathfinder", "Rebel", "Stealth", "Slth_")
 AIR_DEFENDER_HINTS = ("Comanche", "Helix", "Jet", "MIG", "Raptor", "Aurora")
+MOB_DEFENDER_HINTS = ("AngryMob",)
 HEAVY_DEFENDER_HINTS = ("Overlord", "Emperor", "Paladin", "BattleMaster")
 
 NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -623,15 +624,36 @@ def _build_mission_scenario(
     expected_keys: list[str] = []
     expected_loc_ids: list[int] = []
 
+    foundry_centers: dict[str, tuple[float, float]] = {}
+    if DEFAULT_FOUNDRY_BUNDLE.is_file():
+        try:
+            _bundle = json.loads(DEFAULT_FOUNDRY_BUNDLE.read_text(encoding="utf-8"))
+            for _fc in _bundle.get("camps") or []:
+                _cid = str(_fc.get("clusterId") or "")
+                _ctr = _fc.get("center") or {}
+                if _cid and "x" in _ctr and "y" in _ctr:
+                    foundry_centers[_cid] = (float(_ctr["x"]), float(_ctr["y"]))
+        except Exception:
+            pass
+
     for camp_idx, camp in enumerate(plan["camps"], start=1):
         units = camp["units"]
         if not units:
             continue
         off_island = bool(camp["offIsland"])
         anchor_rk = str(units[0]["runtimeKey"])
+        _cid = str(camp.get("clusterId") or "")
+        _static_center = foundry_centers.get(_cid)
+
+        def _spawn_pos(dx: float, dy: float) -> dict[str, Any]:
+            if _static_center is not None:
+                return {"x": _static_center[0] + dx, "y": _static_center[1] + dy}
+            return {"anchorCheckId": anchor_rk, "dx": dx, "dy": dy}
+
         tpls = [str(u["template"]) for u in units]
         needs_det = any(any(h in t for h in STEALTH_DEFENDER_HINTS) for t in tpls)
         has_air = any(any(h in t for h in AIR_DEFENDER_HINTS) for t in tpls)
+        has_mob = any(any(h in t for h in MOB_DEFENDER_HINTS) for t in tpls)
         is_hard = str(camp.get("tier", "")).lower() == "hard"
 
         if needs_det:
@@ -640,7 +662,7 @@ def _build_mission_scenario(
                 "template": "ChinaVehicleListeningOutpost",
                 "owner": "local",
                 "count": 1,
-                "pos": {"anchorCheckId": anchor_rk, "dx": -190, "dy": 0},
+                "pos": _spawn_pos(-190, 0),
             })
 
         despawn_templates: list[str] = []
@@ -653,7 +675,7 @@ def _build_mission_scenario(
             "count": 12 if is_hard else 10,
             "veterancy": 3,
             "upgrades": ["Upgrade_ChinaOverlordGattlingCannon", "Upgrade_ChinaUraniumShells"],
-            "pos": {"anchorCheckId": anchor_rk, "dx": -ov_dx, "dy": 0},
+            "pos": _spawn_pos(-ov_dx, 0),
         })
         actions.append({
             "type": "spawn_unit",
@@ -662,7 +684,7 @@ def _build_mission_scenario(
             "count": 10 if is_hard else 10,
             "veterancy": 3,
             "upgrades": ["Upgrade_ChinaOverlordGattlingCannon", "Upgrade_ChinaUraniumShells"],
-            "pos": {"anchorCheckId": anchor_rk, "dx": ov_dx, "dy": 0},
+            "pos": _spawn_pos(ov_dx, 0),
         })
         if has_air:
             despawn_templates.append("ChinaTankGattling")
@@ -673,7 +695,27 @@ def _build_mission_scenario(
                 "count": 12 if is_hard else 10,
                 "veterancy": 3,
                 "upgrades": ["Upgrade_ChinaChainGuns"],
-                "pos": {"anchorCheckId": anchor_rk, "dx": -35 if off_island else -150, "dy": 35 if off_island else 45},
+                "pos": _spawn_pos(-35 if off_island else -150, 35 if off_island else 45),
+            })
+        if has_mob:
+            despawn_templates.append("AmericaVehicleComanche")
+            despawn_templates.append("ChinaTankDragon")
+            actions.append({
+                "type": "spawn_unit",
+                "template": "AmericaVehicleComanche",
+                "owner": "local",
+                "count": 6,
+                "veterancy": 3,
+                "pos": _spawn_pos(-120 if not off_island else -40, -60),
+            })
+            actions.append({
+                "type": "spawn_unit",
+                "template": "ChinaTankDragon",
+                "owner": "local",
+                "count": 6,
+                "veterancy": 3,
+                "upgrades": ["Upgrade_ChinaBlackNapalm"],
+                "pos": _spawn_pos(-90 if not off_island else -30, 60),
             })
 
         is_per_camp = camp.get("checkMode") == "per_camp"
@@ -741,16 +783,19 @@ def _build_mission_scenario(
         tb_loc = int(tb["apLocationId"])
         expected_keys.append(tb_rk)
         expected_loc_ids.append(tb_loc)
-        use_east = plan["mapKey"] == "stealth"
+        use_east = plan["mapKey"] == "stealth" or (
+            plan["mapKey"] == "toxin" and float(tb["x"]) > 2000.0 and float(tb["y"]) < 600.0
+        )
         lo_x = float(tb["x"]) + 90.0 if use_east else max(60.0, float(tb["x"]) - 90.0)
         ov_x = float(tb["x"]) + 65.0 if use_east else max(60.0, float(tb["x"]) - 65.0)
         pr_x = float(tb["x"]) + 75.0 if use_east else max(60.0, float(tb["x"]) - 75.0)
+        lo_y = float(tb["y"]) + 70.0 if (plan["mapKey"] == "toxin" and use_east) else float(tb["y"])
         actions.append({
             "type": "spawn_unit",
             "template": "ChinaVehicleListeningOutpost",
             "owner": "local",
             "count": 1,
-            "pos": {"x": lo_x, "y": float(tb["y"])},
+            "pos": {"x": lo_x, "y": lo_y},
         })
         actions.append({
             "type": "spawn_unit",
@@ -759,7 +804,7 @@ def _build_mission_scenario(
             "count": 1,
             "veterancy": 3,
             "upgrades": ["Upgrade_ChinaOverlordPropagandaTower"],
-            "pos": {"x": pr_x, "y": float(tb["y"]) + 25.0},
+            "pos": {"x": pr_x, "y": lo_y + 25.0},
         })
         actions.append({
             "type": "spawn_unit",
@@ -768,7 +813,7 @@ def _build_mission_scenario(
             "count": 6,
             "veterancy": 3,
             "upgrades": ["Upgrade_ChinaOverlordGattlingCannon"],
-            "pos": {"x": ov_x, "y": float(tb["y"])},
+            "pos": {"x": ov_x, "y": lo_y},
         })
         if plan["mapKey"] == "laser":
             actions.append({
@@ -781,17 +826,21 @@ def _build_mission_scenario(
                 "pos": {"x": float(tb["x"]), "y": max(80.0, float(tb["y"]) - 240.0)},
             })
         actions.append({"type": "fast_forward", "frames": 360 if plan["mapKey"] == "laser" else 180})
-        cap_positions = (
-            (
+        if plan["mapKey"] == "toxin" and use_east:
+            cap_positions = (
+                (float(tb["x"]) + 75.0, float(tb["y"]) + 65.0),
+                (float(tb["x"]), float(tb["y"]) + 85.0),
+            )
+        elif use_east:
+            cap_positions = (
                 (float(tb["x"]) + 80.0, float(tb["y"])),
                 (float(tb["x"]), max(60.0, float(tb["y"]) - 80.0)),
             )
-            if use_east
-            else (
+        else:
+            cap_positions = (
                 (max(60.0, float(tb["x"]) - 80.0), float(tb["y"])),
                 (max(60.0, float(tb["x"]) - 90.0), float(tb["y"]) + 25.0),
             )
-        )
         for cx, cy in cap_positions:
             actions.append({
                 "type": "spawn_unit",
@@ -812,7 +861,37 @@ def _build_mission_scenario(
         actions.append({
             "type": "fast_forward",
             "untilCheckComplete": tb_rk,
-            "maxFrames": 1200,
+            "maxFrames": 650,
+            "failOnPredicateTimeout": False,
+        })
+        # Resilient second capture wave from north/east flank if an AI patrol or artillery splash interrupted wave 1
+        for cx, cy in (
+            (float(tb["x"]) + 75.0, float(tb["y"]) + 75.0),
+            (max(60.0, float(tb["x"])), float(tb["y"]) + 85.0),
+        ):
+            actions.append({
+                "type": "spawn_unit",
+                "template": cap_inf,
+                "owner": "local",
+                "veterancy": 3,
+                "pos": {"x": cx, "y": cy},
+            })
+        actions.append({"type": "fast_forward", "frames": 5})
+        actions.append({
+            "type": "command",
+            "verb": "capture",
+            "owner": "local",
+            "template": cap_inf,
+            "targetNearestTechBuilding": True,
+            "near": {"x": float(tb["x"]), "y": float(tb["y"])},
+            "allowEmptySelector": True,
+            "allowMissingTarget": True,
+            "allowUnable": True,
+        })
+        actions.append({
+            "type": "fast_forward",
+            "untilCheckComplete": tb_rk,
+            "maxFrames": 900,
         })
         actions.append({
             "type": "assert",
@@ -1023,6 +1102,9 @@ def run_playthrough(
             raise RuntimeError(f"Initial Bridge status not synced: {status}")
 
         slot_data_doc = _load_json(slot_data_path)
+        boss_clusters = (slot_data_doc.get("maps") or {}).get("boss", {}).get("clusters") or []
+        if len(boss_clusters) != 0:
+            raise AssertionError(f"Expected 0 dynamic camps on Boss in v3 slot_data, got {len(boss_clusters)}")
         slot_warnings = list(slot_data_doc.get("warnings") or [])
         if expect_overflow_warning:
             if not slot_warnings and not ap_warnings:

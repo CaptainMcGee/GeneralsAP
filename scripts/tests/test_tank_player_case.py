@@ -125,6 +125,7 @@ class PlayerCaseTests(unittest.TestCase):
             write(case / 'one-shot-reserved.json', {'preserve': True})
             with self.assertRaisesRegex(ValueError, 'already reserved'): once.preflight(case / 'launch-plan.json')
 
+    @unittest.skipUnless(once.NATIVE_POLICY.is_file(), 'Archived 46e5 native_case_permit.py not present')
     def test_launch_refuses_before_reading_plan_or_reserving_anything(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(once, 'preflight') as flight:
             missing = Path(folder) / 'missing-plan.json'
@@ -133,6 +134,7 @@ class PlayerCaseTests(unittest.TestCase):
             flight.assert_not_called()
             self.assertEqual(list(Path(folder).iterdir()), [])
 
+    @unittest.skipUnless(once.NATIVE_POLICY.is_file(), 'Archived 46e5 native_case_permit.py not present')
     def test_direct_foreground_entry_also_refuses_before_win32_helpers(self):
         with self.assertRaisesRegex(RuntimeError, 'Background-only policy'):
             once.foreground_game({}, None)
@@ -216,6 +218,7 @@ class PlayerCaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'NEW'): prepare(root, root)
             self.assertEqual((root / 'saved.json').read_bytes(), before)
 
+    @unittest.skipUnless((once.NATIVE_POLICY.parent / 'combat_lab_console_worker.py').is_file(), 'Archived 46e5 combat_lab_console_worker.py not present')
     def test_foreground_lifecycle_with_mock_kernel_only(self):
         types = once.load_module(once.NATIVE_POLICY.parent / 'combat_lab_console_worker.py', '_tank_test_kernel_types')
         for mode in ('normal', 'timeout', 'assignment-failed'):

@@ -8,6 +8,7 @@ import tempfile
 from argparse import Namespace
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from archipelago_prepare_easy_check import prepare, ROOT, read_receipt, main
 from test_foundry_content import fixtures
@@ -58,7 +59,8 @@ class EasyCheckTests(unittest.TestCase):
 
     def test_keeps_scaling_gate_and_boundaries_uninvented(self):
         packet = self.make()
-        self.assertEqual(packet['expectedTierScaling'], {'hpMult': 1.75, 'dmgMult': .75, 'veterancyRank': 1})
+        self.assertEqual(packet['expectedTierScaling'], self.profile['profile']['scaling']['gameDifficulty']['medium']['easy'])
+        self.assertEqual(packet['expectedTierScaling']['veterancyRank'], 1)
         self.assertEqual(packet['camp']['gate'], 'none')
         self.assertEqual(packet['protections'], self.profile['profile']['protection'])
         self.assertEqual([s['id'] for s in packet['stages']], ['before_contact', 'assistance',

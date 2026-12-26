@@ -12,17 +12,23 @@ import archipelago_audit_mission_openings as opening_audit
 from archipelago_tank_mission import map_reader
 from archipelago_inspect_tank_scripts import sides_and_scripts
 
-DONOR=Path('C:/Users/Matt/.codex/worktrees/46e5/GeneralsAP')
+DONOR=REPO.parent.parent/'46e5/GeneralsAP'
 RETAIL=DONOR/'build/win32-vcpkg-playtest/GeneralsMD/Release'
+MAP_READER_SCRIPT=DONOR/'scripts/archipelago_generate_combat_lab_map.py'
 
 
 class MissionOpeningTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.reader=map_reader(DONOR)
-        _,groups,_=sides_and_scripts(cls.reader,(REPO/'tools/cluster-editor/public/maps/GC_TankGeneral.map').read_bytes())
-        cls.scripts=[s for group in groups for s in group]
+        if MAP_READER_SCRIPT.is_file():
+            cls.reader=map_reader(DONOR)
+            _,groups,_=sides_and_scripts(cls.reader,(REPO/'tools/cluster-editor/public/maps/GC_TankGeneral.map').read_bytes())
+            cls.scripts=[s for group in groups for s in group]
+        else:
+            cls.reader=None
+            cls.scripts=None
 
+    @unittest.skipUnless(MAP_READER_SCRIPT.is_file(), 'Archived 46e5 map reader script not present')
     def test_real_cash_actions_and_native_difficulty_not_camp_tier(self):
         before=copy.deepcopy(self.scripts)
         rows=check_cash('tank',self.scripts)
@@ -30,6 +36,7 @@ class MissionOpeningTests(unittest.TestCase):
         self.assertEqual([r['difficulty'] for r in rows],['easy','normal','hard'])
         self.assertEqual(self.scripts,before)
 
+    @unittest.skipUnless(MAP_READER_SCRIPT.is_file(), 'Archived 46e5 map reader script not present')
     def test_cash_unknown_conditions_group_delay_false_branch_and_amount_fail(self):
         for field,value in (('conditionsAny',[]),('delaySeconds',1),('active',False),('groupActive',False),
                 ('subroutine',True),('groupSubroutine',True),('oneShot',False),('normal',True)):
@@ -71,6 +78,7 @@ class MissionOpeningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'supply position'):
             supplies([{**source,'x':float('nan')}],defs,set(),{'x':100,'y':100},[])
 
+    @unittest.skipUnless((RETAIL/'INIZH.big').is_file() and (RETAIL/'MapsZH.big').is_file(), 'Archived 46e5 retail archives not present')
     def test_all_retail_maps_routes_and_qualifications(self):
         from archipelago_build_foundry import load_compiler
         load_compiler()
@@ -92,6 +100,7 @@ class MissionOpeningTests(unittest.TestCase):
         self.assertEqual(laser['relationshipSetup'],'native_no_placeholder_fallback_neutral_and_PlyrCivilian_exempt')
         self.assertTrue(all(m['relationshipSetup']=='copy_ThePlayer_placeholder' for m in report['maps'] if m['mapKey']!='laser'))
 
+    @unittest.skipUnless((RETAIL/'INIZH.big').is_file() and (RETAIL/'MapsZH.big').is_file(), 'Archived 46e5 retail archives not present')
     def test_changed_map_or_changing_source_stops_the_audit(self):
         original=opening_audit.archive_member
         def changed_map(archive,member):

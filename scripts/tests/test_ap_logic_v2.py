@@ -579,6 +579,9 @@ class ApLogicV2Tests(unittest.TestCase):
             self.assertEqual([c["clusterId"] for c in s1["camps"]], [c["clusterId"] for c in s2["camps"]])
             for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss"):
                 mc = [c for c in s1["camps"] if c["mapKey"] == mk]
+                if mk == "boss" and not any(c["mapKey"] == "boss" for c in b8["camps"]):
+                    self.assertEqual(len(mc), 0)
+                    continue
                 self.assertEqual(len(mc), count)
                 self.assertEqual(
                     tuple(sum(1 for c in mc if c["tier"] == t) for t in ("easy", "medium", "hard")),
