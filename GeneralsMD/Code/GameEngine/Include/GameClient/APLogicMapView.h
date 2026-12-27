@@ -25,6 +25,9 @@ Int APLogicMapConsumePreferredGeneralIndex();
 
 // Mid-mission pauseable modal overlay API (F9 hotkey & ESC handling)
 void ToggleAPLogicMapOverlay();
+// Opens the overlay from the ESC pause menu "AP Logic Map (F9)" button (single-player only).
+// The pause menu keeps owning the pause: closing the overlay returns to the pause menu and never unpauses.
+void OpenAPLogicMapOverlayFromPauseMenu();
 void CloseAPLogicMapOverlay();
 void DestroyAPLogicMapOverlay();
 Bool IsAPLogicMapOverlayVisible();

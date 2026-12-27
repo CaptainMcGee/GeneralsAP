@@ -80,6 +80,62 @@ static NameKeyType buttonReturn = NAMEKEY_INVALID;
 static NameKeyType buttonOptions = NAMEKEY_INVALID;
 static NameKeyType buttonSaveLoad = NAMEKEY_INVALID;
 
+// "AP LOGIC MAP" pause-menu button. Stock QuitMenu.wnd ships inside the retail archives, so the
+// button is cloned from "Return to Game" at runtime (single-player layout only) instead of editing the .wnd.
+static GameWindow *buttonAPLogicMapWin = nullptr;
+static NameKeyType buttonAPLogicMap = NAMEKEY_INVALID;
+
+static void ensureAPLogicMapButton( GameWindow *buttonReturnWin )
+{
+	buttonAPLogicMap = TheNameKeyGenerator->nameToKey( "QuitMenu.wnd:ButtonAPLogicMap" );
+	buttonAPLogicMapWin = TheWindowManager->winGetWindowFromId( nullptr, buttonAPLogicMap );
+	if( buttonAPLogicMapWin != nullptr )
+		return;
+
+	GameWindow *parent = buttonReturnWin ? buttonReturnWin->winGetParent() : nullptr;
+	if( parent == nullptr || buttonOptionsWin == nullptr || buttonRestartWin == nullptr )
+		return;
+
+	Int optX, optY, rstX, rstY, retX, retY, retW, retH, parW, parH;
+	buttonOptionsWin->winGetPosition( &optX, &optY );
+	buttonRestartWin->winGetPosition( &rstX, &rstY );
+	buttonReturnWin->winGetPosition( &retX, &retY );
+	buttonReturnWin->winGetSize( &retW, &retH );
+	parent->winGetSize( &parW, &parH );
+	Int step = rstY - optY;
+	if( step <= 0 )
+		step = retH + 8;
+
+	WinInstanceData instData;
+	instData.m_id = buttonAPLogicMap;
+	instData.m_style = GWS_PUSH_BUTTON | GWS_MOUSE_TRACK;
+	instData.m_decoratedNameString = "QuitMenu.wnd:ButtonAPLogicMap";
+	instData.m_headerTemplateName = buttonReturnWin->winGetInstanceData()->m_headerTemplateName;
+
+	GameWindow *btn = TheWindowManager->gogoGadgetPushButton( parent, WIN_STATUS_ENABLED | WIN_STATUS_IMAGE,
+		retX, retY, retW, retH, &instData, buttonReturnWin->winGetFont(), FALSE );
+	if( btn == nullptr )
+		return;
+
+	WinInstanceData *src = buttonReturnWin->winGetInstanceData();
+	WinInstanceData *dst = btn->winGetInstanceData();
+	for( Int i = 0; i < MAX_DRAW_DATA; ++i )
+	{
+		dst->m_enabledDrawData[ i ] = src->m_enabledDrawData[ i ];
+		dst->m_disabledDrawData[ i ] = src->m_disabledDrawData[ i ];
+		dst->m_hiliteDrawData[ i ] = src->m_hiliteDrawData[ i ];
+	}
+	btn->winSetEnabledTextColors( buttonReturnWin->winGetEnabledTextColor(), buttonReturnWin->winGetEnabledTextBorderColor() );
+	btn->winSetDisabledTextColors( buttonReturnWin->winGetDisabledTextColor(), buttonReturnWin->winGetDisabledTextBorderColor() );
+	btn->winSetHiliteTextColors( buttonReturnWin->winGetHiliteTextColor(), buttonReturnWin->winGetHiliteTextBorderColor() );
+	GadgetButtonSetText( btn, UnicodeString( L"AP LOGIC MAP" ) );
+
+	// New button takes "Return to Game"'s slot; Return slides one step down and the panel grows to match.
+	buttonReturnWin->winSetPosition( retX, retY + step );
+	parent->winSetSize( parW, parH + step );
+	buttonAPLogicMapWin = btn;
+}
+
 static void initGadgetsFullQuit()
 {
 	buttonExit = TheNameKeyGenerator->nameToKey( "QuitMenu.wnd:ButtonExit" );
@@ -92,6 +148,8 @@ static void initGadgetsFullQuit()
 	buttonSaveLoadWin = TheWindowManager->winGetWindowFromId( nullptr, buttonSaveLoad );
 	buttonOptionsWin = TheWindowManager->winGetWindowFromId( nullptr, buttonOptions );
 	buttonExitWin = TheWindowManager->winGetWindowFromId( nullptr, buttonExit );
+
+	ensureAPLogicMapButton( TheWindowManager->winGetWindowFromId( nullptr, buttonReturn ) );
 }
 
 static void initGadgetsNoSaveQuit()
@@ -101,6 +159,9 @@ static void initGadgetsNoSaveQuit()
 	buttonReturn = TheNameKeyGenerator->nameToKey( "QuitNoSave.wnd:ButtonReturn" );
 	buttonOptions = TheNameKeyGenerator->nameToKey( "QuitNoSave.wnd:ButtonOptions" );
 	buttonSaveLoad = NAMEKEY_INVALID;
+	// multiplayer / replay keep the stock menu (no AP Logic Map button, no pause semantics)
+	buttonAPLogicMap = NAMEKEY_INVALID;
+	buttonAPLogicMapWin = nullptr;
 
 	buttonRestartWin	= TheWindowManager->winGetWindowFromId( nullptr, buttonRestart );
 	buttonOptionsWin = TheWindowManager->winGetWindowFromId( nullptr, buttonOptions );
@@ -129,6 +190,9 @@ void destroyQuitMenu()
 	}
 	quitMenuLayout = nullptr;
 	isVisible = FALSE;
+
+	buttonAPLogicMapWin = nullptr;
+	buttonAPLogicMap = NAMEKEY_INVALID;
 
 	DestroyAPLogicMapOverlay();
 	TheInGameUI->setQuitMenuVisible(FALSE);
@@ -240,6 +304,9 @@ void HideQuitMenu()
 	// So don't do anything that counts on that menu actually being here.
 	if(!isVisible)
 		return;
+	// an overlay opened from the pause menu must not outlive it
+	if (IsAPLogicMapOverlayVisible())
+		CloseAPLogicMapOverlay();
 	if(quitMenuLayout && quitMenuLayout == noSaveLoadQuitMenuLayout)
 		TheTransitionHandler->reverse("QuitNoSaveBack");
 	else if( quitMenuLayout && quitMenuLayout == fullQuitMenuLayout)
@@ -389,6 +456,8 @@ void ToggleQuitMenu()
 				buttonSaveLoadWin->winEnable(TRUE);
 			buttonOptionsWin->winEnable(TRUE);
 		}
+		if (buttonAPLogicMapWin)
+			buttonAPLogicMapWin->winEnable(TheInGameUI->getInputEnabled() != FALSE);
 
 		// Disable the restart, load, save, etc buttons in network games
 		if ( TheGameLogic->isInMultiplayerGame() || TheGameLogic->isInSkirmishGame() )
@@ -498,6 +567,12 @@ WindowMsgHandledType QuitMenuSystem( GameWindow *window, UnsignedInt msg,
 			else if( controlID == buttonExit )
 			{
         quitConfirmationWindow = QuitMessageBoxYesNo(TheGameText->fetch("GUI:QuitPopupTitle"), TheGameText->fetch("GUI:QuitPopupMessage"),/*quitCallback*/exitQuitMenu,noExitQuitMenu);
+			}
+			else if( buttonAPLogicMap != NAMEKEY_INVALID && controlID == buttonAPLogicMap )
+			{
+				// single-player only: the pause menu keeps the game paused while the overlay is up
+				if( !TheGameLogic->isInMultiplayerGame() )
+					OpenAPLogicMapOverlayFromPauseMenu();
 			}
 			else if( controlID == buttonReturn )
 			{

@@ -489,6 +489,18 @@ void GameWindowTransitionsHandler::load()
 		defaultBack->ensureWindowAfter("MainMenu.wnd:ButtonMultiplayer",
 			"MainMenu.wnd:ButtonArchipelago", TRANSITION_FLASH, 0, FALSE);
 	}
+	// Ensure QuitMenu.wnd:ButtonAPLogicMap cascades in/out with the stock single-player pause menu
+	// even when retail INIZH.big supplies WindowTransitions.ini (zero retail INI redistribution).
+	if (TransitionGroup *quitFull = findGroup("QuitFull"))
+	{
+		quitFull->ensureWindowAfter("QuitMenu.wnd:ButtonExit",
+			"QuitMenu.wnd:ButtonAPLogicMap", BUTTON_TRANSITION_FLASH, 7, TRUE);
+	}
+	if (TransitionGroup *quitFullBack = findGroup("QuitFullBack"))
+	{
+		quitFullBack->ensureWindowAfter("QuitMenu.wnd:ButtonExit",
+			"QuitMenu.wnd:ButtonAPLogicMap", TRANSITION_FLASH, 0, FALSE);
+	}
 #endif
 }
 

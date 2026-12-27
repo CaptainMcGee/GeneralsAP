@@ -44,6 +44,7 @@
 #include "GameClient/View.h"
 #include "GameClient/WindowLayout.h"
 
+#include "GameClient/InGameUI.h"
 #include "GameLogic/APMapNames.h"
 #include "GameLogic/ArchipelagoJson.h"
 #include "GameLogic/ArchipelagoSlotData.h"
@@ -3433,6 +3434,217 @@ static void outlineTierShape(Int cx, Int cy, Real r, const std::string& shape, R
 	}
 }
 
+// -----------------------------------------------------------------------------
+// Logic-state hatch (colour-blind cue for HARD LOGIC): diagonal stripes clipped to the tier face.
+// -----------------------------------------------------------------------------
+static Int tierFacePolygon(const std::string& shape, Real cx, Real cy, Real r, Real* px, Real* py)
+{
+	if (shape == "medium")
+	{
+		const Real x[4] = { 0.0f, 1.0f, 0.0f, -1.0f }, y[4] = { -1.0f, 0.0f, 1.0f, 0.0f };
+		for (Int i = 0; i < 4; ++i) { px[i] = cx + x[i] * r; py[i] = cy + y[i] * r; }
+		return 4;
+	}
+	if (shape == "hard")
+	{
+		for (Int i = 0; i < 6; ++i)
+		{
+			Real a = (kPi / 3.0f) * i;
+			px[i] = cx + std::cos(a) * r;
+			py[i] = cy + std::sin(a) * r;
+		}
+		return 6;
+	}
+	if (shape == "square")
+	{
+		px[0] = cx - r; py[0] = cy - r; px[1] = cx + r; py[1] = cy - r;
+		px[2] = cx + r; py[2] = cy + r; px[3] = cx - r; py[3] = cy + r;
+		return 4;
+	}
+	for (Int i = 0; i < 20; ++i)
+	{
+		Real a = (2.0f * kPi * i) / 20.0f;
+		px[i] = cx + std::cos(a) * r;
+		py[i] = cy + std::sin(a) * r;
+	}
+	return 20;
+}
+
+// Cyrus-Beck clip of one segment against a convex polygon (any winding).
+static Bool clipSegmentToConvex(Real& x0, Real& y0, Real& x1, Real& y1, const Real* px, const Real* py, Int n)
+{
+	Real area = 0.0f;
+	for (Int i = 0; i < n; ++i)
+	{
+		Int j = (i + 1) % n;
+		area += px[i] * py[j] - px[j] * py[i];
+	}
+	const Real sgn = (area >= 0.0f) ? 1.0f : -1.0f;
+	const Real dx = x1 - x0, dy = y1 - y0;
+	Real tE = 0.0f, tL = 1.0f;
+	for (Int i = 0; i < n; ++i)
+	{
+		Int j = (i + 1) % n;
+		const Real ex = px[j] - px[i], ey = py[j] - py[i];
+		const Real num = sgn * (ex * (y0 - py[i]) - ey * (x0 - px[i]));
+		const Real den = sgn * (ex * dy - ey * dx);
+		if (std::fabs(den) < 1e-6f)
+		{
+			if (num < 0.0f) return FALSE;
+			continue;
+		}
+		const Real t = -num / den;
+		if (den > 0.0f) { if (t > tE) tE = t; }
+		else { if (t < tL) tL = t; }
+		if (tE > tL) return FALSE;
+	}
+	const Real nx0 = x0 + tE * dx, ny0 = y0 + tE * dy, nx1 = x0 + tL * dx, ny1 = y0 + tL * dy;
+	x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+	return TRUE;
+}
+
+static void drawFaceHatch(Int cx, Int cy, Int r, const std::string& shape, Color stripe)
+{
+	if (!TheDisplay || r < 4) return;
+	Real px[20], py[20];
+	const Int n = tierFacePolygon(shape, static_cast<Real>(cx), static_cast<Real>(cy), static_cast<Real>(r) - 0.5f, px, py);
+	const Int period = (std::max)(5, sc(9, 5));
+	const Real w = strokeUnit();
+	for (Int off = -2 * r; off <= 2 * r; off += period)
+	{
+		Real x0 = static_cast<Real>(cx - 2 * r), y0 = static_cast<Real>(cy + off + 2 * r);
+		Real x1 = static_cast<Real>(cx + 2 * r), y1 = static_cast<Real>(cy + off - 2 * r);
+		if (clipSegmentToConvex(x0, y0, x1, y1, px, py, n))
+			TheDisplay->drawLine(static_cast<Int>(x0), static_cast<Int>(y0), static_cast<Int>(x1), static_cast<Int>(y1), w, stripe);
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Camp defender strip (replaces the old black pip box) -- purely visual, no text.
+//   per-unit : one gapped segment PER DEFENDER; each is its own check, filled when cleared.
+//   per-camp : the SAME N segments FUSED into one bracketed block (so you can still count the
+//              defenders) followed by ONE check box per check (a single box = one check for all).
+// Done colours match the cleared-token check: white = server confirmed, amber = saved locally.
+// More than 12 defenders: proportional fused bar with quarter ticks.
+// -----------------------------------------------------------------------------
+// Bold BLACK tick with a thin light halo so it stays readable on any state colour (green / yellow / red).
+static void drawCellTick(Int px, Int py, Int size, Color tick, Color outline)
+{
+	const Real u = strokeUnit();
+	const Int x0 = px + size * 20 / 100, y0 = py + size * 52 / 100;
+	const Int x1 = px + size * 42 / 100, y1 = py + size * 76 / 100;
+	const Int x2 = px + size * 82 / 100, y2 = py + size * 24 / 100;
+	// black tick core, thin light halo (white = server confirmed, amber = saved locally) for separation
+	TheDisplay->drawLine(x0, y0, x1, y1, 4.5f * u, tick);
+	TheDisplay->drawLine(x1, y1, x2, y2, 4.5f * u, tick);
+	TheDisplay->drawLine(x0, y0, x1, y1, 2.5f * u, outline);
+	TheDisplay->drawLine(x1, y1, x2, y2, 2.5f * u, outline);
+}
+
+// Grid layout shared by sizing + drawing: one big cell per defender, wrapped into rows (max 6 per row).
+static void countStripGrid(Int defenders, Int& outCells, Int& outCols, Int& outRows)
+{
+	outCells = (std::max)(1, (std::min)(18, defenders));
+	outCols = (outCells <= 4) ? outCells : ((outCells <= 8) ? (outCells + 1) / 2 : ((outCells <= 12) ? (outCells + 2) / 3 : (outCells + 3) / 4));
+	outRows = (outCells + outCols - 1) / outCols;
+}
+
+static void countStripSize(Int defenders, Int checks, Bool perCamp, Int& outW, Int& outH)
+{
+	Int cells, cols, rows;
+	countStripGrid(defenders, cells, cols, rows);
+	const Int cell = (std::max)(8, sc(15, 8)), gap = sc(2, 1), pad = sc(3, 2);
+	const Int gridW = cols * (cell + gap) - gap;
+	const Int gridH = rows * (cell + gap) - gap;
+	outW = gridW + 2 * pad;
+	outH = gridH + 2 * pad;
+	if (perCamp)
+	{
+		// fused block has no gaps: it is slightly wider/taller than the gapped per-unit grid
+		outW += gap;
+		outH += gap;
+	}
+	(void)checks;
+}
+
+static Int drawCountStrip(Int cx, Int top, Int defenders, Int checks, Int doneConfirmed, Int doneSaved,
+	Bool perCamp, Color remCol, Color faceCol, Real alphaMul = 1.0f)
+{
+	if (!TheDisplay) return 0;
+	const LogicMapTheme& th = g_view.theme;
+	Int cw, ch;
+	countStripSize(defenders, checks, perCamp, cw, ch);
+	Int cells, cols, rows;
+	countStripGrid(defenders, cells, cols, rows);
+	const Int x0 = cx - cw / 2;
+	const Real u = strokeUnit();
+	const Int pad = sc(3, 2);
+	const Int cell = (std::max)(8, sc(15, 8)), gap = sc(2, 1);
+	const Int gridW = cols * (cell + gap) - gap;
+	const Int gridH = rows * (cell + gap) - gap;
+	const Int bx = x0 + pad, by = top + pad;
+	const Color confCol = scaleAlpha(GameMakeColor(238, 246, 240, 255), alphaMul);
+	const Color savedCol = scaleAlpha(GameMakeColor(255, 214, 120, 255), alphaMul);
+	const Color remC = scaleAlpha(remCol, alphaMul);
+	const Color faceC = scaleAlpha(faceCol, alphaMul);
+	const Color darkC = scaleAlpha(GameMakeColor(6, 8, 12, 255), alphaMul);
+	const Color brk = scaleAlpha(GameMakeColor(238, 244, 252, 255), alphaMul);
+	TheDisplay->drawFillRect(x0, top, cw, ch, scaleAlpha(GameMakeColor(6, 8, 12, 240), alphaMul));
+	TheDisplay->drawOpenRect(x0, top, cw, ch, u, scaleAlpha(th.panelBorderStrong.withAlpha(235), alphaMul));
+
+	const Int doneChecks = (std::min)(checks, doneConfirmed + doneSaved);
+	// per_unit: each cell is its own check. per_camp: the whole block is the check(s) -- cells fill together
+	// (all at once for 1 check, in equal shares when a camp has several pair checks).
+	const Int nChecks = (std::max)(1, checks);
+	const Int doneUnits = perCamp ? (cells * doneChecks) / nChecks : (std::min)(cells, doneConfirmed + doneSaved);
+	const Int confUnits = perCamp ? (cells * (std::min)(nChecks, doneConfirmed)) / nChecks : (std::min)(cells, doneConfirmed);
+	const Int stepX = cell + (perCamp ? 0 : gap), stepY = cell + (perCamp ? 0 : gap);
+
+	for (Int i = 0; i < cells; ++i)
+	{
+		const Int col = i % cols, row = i / cols;
+		const Int px = bx + col * (cell + gap) - (perCamp ? 0 : 0);
+		const Int py = by + row * (cell + gap);
+		const Bool isDone = i < doneUnits;
+		const Color c = isDone ? faceC : remC; // done keeps the logic-state colour; the tick says "done"
+		const Color tick = (i < confUnits) ? confCol : savedCol; // white tick = confirmed, amber = saved locally
+		if (perCamp)
+		{
+			// fused: cells touch (1px dark divider) so it reads as ONE block that still shows the head-count
+			TheDisplay->drawFillRect(px, py, cell + gap, cell + gap, c);
+			TheDisplay->drawOpenRect(px, py, cell + gap, cell + gap, u, darkC);
+			if (i < doneUnits)
+				drawCellTick(px, py, cell + gap, tick, darkC);
+		}
+		else
+		{
+			TheDisplay->drawFillRect(px, py, cell, cell, c);
+			TheDisplay->drawOpenRect(px, py, cell, cell, u, darkC);
+			if (i < doneUnits) // done cells carry a tick so they never rely on colour alone
+				drawCellTick(px, py, cell, tick, darkC);
+		}
+	}
+	(void)stepX; (void)stepY;
+	if (!perCamp)
+		return ch;
+
+	// bracket around the fused block + ONE big check box per check (single box = one check for the whole camp)
+	const Int bw = (std::max)(1, static_cast<Int>(u));
+	const Int fusedW = cols * (cell + gap), fusedH = rows * (cell + gap);
+	TheDisplay->drawFillRect(bx - bw - 1, by - 2, bw, fusedH + 4, brk);
+	TheDisplay->drawFillRect(bx + fusedW + 1, by - 2, bw, fusedH + 4, brk);
+	(void)gridW; (void)gridH;
+	return ch;
+}
+
+// Remaining-segment colour for a logic state (locked stays muted red so the bar never looks "full of green").
+static Color countChipRemColor(const std::string& st, RGBA stCol)
+{
+	if (st == "red") return GameMakeColor(150, 64, 62, 255);
+	return GameMakeColor(static_cast<UnsignedByte>(stCol.r * 0.62f), static_cast<UnsignedByte>(stCol.g * 0.62f),
+		static_cast<UnsignedByte>(stCol.b * 0.62f), 255);
+}
+
 // Returns the face radius actually used (callers place glyph / pips / badges off it).
 static Int drawToken(Int cx, Int cy, Int r, const std::string& tier, const std::string& st, RGBA face, Bool selected, Real alphaMul = 1.0f)
 {
@@ -3482,6 +3694,9 @@ static Int drawToken(Int cx, Int cy, Int r, const std::string& tier, const std::
 			if (st == "green_strong") // double border = hard counter (colour-independent cue)
 				outlineTierShape(cx, cy, static_cast<Real>(rr) - 3.5f * uiScale(), shape, u, scaleAlpha(GameMakeColor(8, 12, 18, 200), alphaMul));
 		}
+		// HARD LOGIC = diagonal hatch + dashed rim (pattern cue that survives colour-blindness / greyscale)
+		if (!cleared && st == "yellow" && rr >= 4)
+			drawFaceHatch(cx, cy, rr, shape, scaleAlpha(GameMakeColor(60, 38, 0, 205), alphaMul));
 	}
 	// 4) cleared glyph: check (white = server-confirmed, amber + sync dot = saved locally, awaiting ack)
 	if (cleared)
@@ -3535,7 +3750,7 @@ static void drawFlipRing(Int cx, Int cy, Int rr, Real alphaMul = 1.0f)
 	Real pulse = 0.5f + 0.5f * std::sin(t * 2.0f * kPi * 1.2f);
 	UnsignedByte a = static_cast<UnsignedByte>(180.0f + 75.0f * pulse);
 	Real u = strokeUnit();
-	Real fr = static_cast<Real>(rr + sc(11, 6));
+	Real fr = static_cast<Real>(rr + sc(15, 8));
 	drawPolyOutline(cx, cy, fr, fr, 24, rot, 3.5f * u, scaleAlpha(GameMakeColor(6, 8, 12, 200), alphaMul), TRUE);
 	drawPolyOutline(cx, cy, fr, fr, 24, rot, 2.0f * u, scaleAlpha(th.whatIfFlipRing.withAlpha(a), alphaMul), TRUE);
 }
@@ -4140,6 +4355,20 @@ static void drawPortraitMapKey(Int x, Int y, Int w, Int h, const MapData& md)
 	keyTok("Medium", "medium", "green", neut);
 	keyTok("Hard", "hard", "green", neut);
 	cy += sc(14);
+	if (cy + rowH * 2 <= y + h - sc(12))
+	{
+		Int cw, chh;
+		countStripSize(5, 1, FALSE, cw, chh);
+		drawCountStrip(x + pad + cw / 2, cy + (rowH - chh) / 2, 5, 1, 2, 1, FALSE, countChipRemColor("green_strong", th.stateGreenStrong), th.stateGreenStrong.toColor());
+		drawText(g_view.fontSmallBold, x + pad + cw + sc(10), centerTextY(g_view.fontSmallBold, cy, rowH),
+			"1 check each", th.textPrimary.toColor(), w - pad * 2 - cw - sc(12));
+		cy += rowH;
+		countStripSize(5, 1, TRUE, cw, chh);
+		drawCountStrip(x + pad + cw / 2, cy + (rowH - chh) / 2, 5, 1, 0, 0, TRUE, countChipRemColor("green_strong", th.stateGreenStrong), th.stateGreenStrong.toColor());
+		drawText(g_view.fontSmallBold, x + pad + cw + sc(10), centerTextY(g_view.fontSmallBold, cy, rowH),
+			"1 check total", th.textPrimary.toColor(), w - pad * 2 - cw - sc(12));
+		cy += rowH;
+	}
 	if (cy + rowH <= y + h - sc(12))
 	{
 		drawPlayerMarker(x + pad + r + sc(6), cy + rowH / 2, r * 2, r * 2, g_view.fontTag);
@@ -5039,8 +5268,12 @@ static void drawUniversalInspectorDossier(
 
 			// 4) Defined Tactical Camp Formation Pad (clean spatial layout — zero raw engine coordinates/radii!)
 			sy += sc(2);
-			char chHdr[64];
-			std::snprintf(chHdr, sizeof(chHdr), "CAMP FORMATION   %d / %d CLEARED", sav, tot);
+			char chHdr[96];
+			if (c.checkMode == "per_camp")
+				std::snprintf(chHdr, sizeof(chHdr), "CAMP FORMATION   %d / %d CHECK%s CLEARED",
+					sav, tot, tot == 1 ? "" : "S");
+			else
+				std::snprintf(chHdr, sizeof(chHdr), "CAMP FORMATION   %d / %d CLEARED", sav, tot);
 			drawSectionTitle(chHdr, th.textSecondary.toColor());
 
 			Int availPadH = (contentBox.y + contentBox.h) - sy - sc(10, 4);
@@ -5057,7 +5290,7 @@ static void drawUniversalInspectorDossier(
 			drawText(g_view.fontMicro, sx + sc(12, 6), sy + padLblY, "FRONT", th.textMuted.withAlpha(185));
 			drawText(g_view.fontMicro, sx + sc(12, 6), sy + padH - measureTextH(g_view.fontMicro) - padLblY, "REAR", th.textMuted.withAlpha(185));
 			char unitCntLbl[32];
-			std::snprintf(unitCntLbl, sizeof(unitCntLbl), "%d UNITS", static_cast<Int>(c.units.size()));
+			std::snprintf(unitCntLbl, sizeof(unitCntLbl), "%d UNITS", static_cast<Int>(activeUnits.size()));
 			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, unitCntLbl) - sc(12, 6), sy + padLblY, unitCntLbl, th.textMuted.withAlpha(185));
 			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, "GUARD ZONE") - sc(12, 6), sy + padH - measureTextH(g_view.fontMicro) - padLblY, "GUARD ZONE", th.textMuted.withAlpha(185));
 
@@ -5089,8 +5322,8 @@ static void drawUniversalInspectorDossier(
 					if (c.defenders[di].tmpl == u.tmpl) { grpIdx = static_cast<Int>(di); break; }
 				}
 				Bool defMatchHov = !hoveredDefTmpl.empty() && (u.tmpl == hoveredDefTmpl);
-				Bool uConf = (c.checkMode == "per_camp") ? perCampConf : isUnitConfirmed(u);
-				Bool uDone = (c.checkMode == "per_camp") ? perCampDone : isUnitLocallyDone(u);
+				Bool uConf = (c.checkMode == "per_camp") ? (ui < (unitN * (std::min)((std::max)(1, tot), conf)) / (std::max)(1, tot) || perCampConf) : isUnitConfirmed(u);
+				Bool uDone = (c.checkMode == "per_camp") ? (ui < (unitN * (std::min)((std::max)(1, tot), sav)) / (std::max)(1, tot) || perCampDone) : isUnitLocallyDone(u);
 				Bool uHinted = (c.checkMode == "per_camp") ? (firstCampHint != nullptr) : u.hint.present;
 				Int uHintFlags = (c.checkMode == "per_camp" && firstCampHint) ? firstCampHint->flags : u.hint.flags;
 				Bool sqHov = contentBox.contains(mx, my) && isHovered(sqX, sqY, sqSz, sqSz, mx, my);
@@ -5876,7 +6109,7 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	drawPanel(outer.x, outer.y, outer.w, hdrH, th.panelHeaderBg.toColor(), hdrBorder, FALSE);
 
 	// Right side: BACK/RESUME, labeled CHECKS gauge, labeled START CASH gauge, global PLAYING AS selector
-	Int btnH = (std::max)(minBtnH, hdrH - sc(20, 12));
+	Int btnH = (std::max)(minBtnH, hdrH - sc(26, 14));
 	Int btnY = outer.y + (hdrH - btnH) / 2;
 
 	// Left: Clean, crisp Segoe UI Bold title (matches rest of UI seamlessly)
@@ -5887,7 +6120,9 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 		GameMakeColor(242, 246, 252, 255), sc(300));
 	Int closeW = sc(isOverlay ? 134 : 114, 72);
 	Int closeX = outer.x + outer.w - closeW - sc(14, 8);
-	drawPillButton(closeX, btnY, closeW, btnH, isOverlay ? "RESUME" : "BACK",
+	// From the ESC pause menu the pause menu owns the pause: the pill returns there instead of resuming play.
+	const Bool fromPauseMenu = isOverlay && TheInGameUI && TheInGameUI->isQuitMenuVisible();
+	drawPillButton(closeX, btnY, closeW, btnH, fromPauseMenu ? "PAUSE MENU" : (isOverlay ? "RESUME" : "BACK"),
 		g_view.fontBodyBold, th.buttonBg.toColor(), th.buttonBgHover.toColor(),
 		th.panelBorderStrong.toColor(), th.textPrimary.toColor(), mx, my, HIT_CLOSE);
 
@@ -5939,9 +6174,9 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	Int playStackH = tagH + valSmallH + 2;
 	Int playPadT = (std::max)(2, (btnH - playStackH) / 2);
 	drawText(g_view.fontTag, rightCursor + sc(14, 8), btnY + playPadT, "PLAYING AS",
-		th.textSecondary.toColor(), playW - sc(20, 12));
+		th.textSecondary.toColor(), playW - sc(26, 14));
 	drawText(g_view.fontSmallBold, rightCursor + sc(14, 8), btnY + playPadT + tagH + 2,
-		playVal, playAct ? th.cornerTick.toColor() : th.textPrimary.toColor(), playW - sc(20, 12) - playCaretW);
+		playVal, playAct ? th.cornerTick.toColor() : th.textPrimary.toColor(), playW - sc(26, 14) - playCaretW);
 	drawCaretDown(rightCursor + playW - sc(10, 6) - playCaretW / 2, btnY + playPadT + tagH + 2 + valSmallH / 2,
 		sc(5, 3), playAct ? th.cornerTick.toColor() : th.textSecondary.toColor());
 	g_view.generalPickerAnchor = RectI{ rightCursor, btnY, playW, btnH };
@@ -6823,41 +7058,22 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			drawHintBadge(cxp, cyp, frr, hintRgba(campHintFlags).toColor(), g_view.fontMicro);
 
 		Int belowY = cyp + frr + sc(7);
-		if (matches && th.showUnitPipsOnMap && tot > 0 && !cleared && !activeUnits.empty())
+		if (matches && th.showUnitPipsOnMap && tot > 0 && !cleared)
 		{
-			Int psPx = (std::max)(sc(4), sc(th.unitPipSizePx1080 - 1, 4));
-			Int showN = (cd.checkMode == "per_camp") ? 1 : (std::min)(tot, 8);
-			Int formW = sc(48, 32);
-			Int formH = sc(34, 22);
-			Int fPadX = cxp - formW / 2;
-			Int fPadY = belowY;
-			TheDisplay->drawFillRect(fPadX, fPadY, formW, formH, GameMakeColor(6, 8, 12, 224));
-			TheDisplay->drawOpenRect(fPadX, fPadY, formW, formH, 1.0f, th.panelBorder.withAlpha(125));
-			Real rx = static_cast<Real>(formW - psPx - sc(6)) * 0.5f;
-			Real ry = static_cast<Real>(formH - psPx - sc(4)) * 0.5f;
-			Int mCx = cxp;
-			Int mCy = fPadY + formH / 2;
-			for (Int ui = 0; ui < showN && ui < static_cast<Int>(activeUnits.size()); ++ui)
-			{
-				const UnitCheckData& ud = activeUnits[static_cast<size_t>(ui)];
-				Real fx = 0.0f, fy = 0.0f;
-				const char* dumSlot = nullptr;
-				getCampFormationSlot(ui, showN, fx, fy, dumSlot);
-				Int pxp = mCx + static_cast<Int>(fx * rx) - psPx / 2;
-				Int pyp = mCy + static_cast<Int>(fy * ry) - psPx / 2;
-				const HintData& pipHint = (cd.checkMode == "per_camp") ? (ps ? ps->clearHint : cd.clearHint) : ud.hint;
-				if (cd.checkMode != "per_camp" && isUnitConfirmed(ud))
-					TheDisplay->drawFillRect(pxp, pyp, psPx, psPx, GameMakeColor(70, 80, 94, 255));
-				else if (cd.checkMode != "per_camp" && isUnitLocallyDone(ud))
-					TheDisplay->drawFillRect(pxp, pyp, psPx, psPx, th.stateClearedSaved.toColor());
-				else if (pipHint.present)
-					TheDisplay->drawFillRect(pxp, pyp, psPx, psPx, hintRgba(pipHint.flags).toColor());
-				else if (locked)
-					TheDisplay->drawOpenRect(pxp, pyp, psPx, psPx, 1.5f, scCol.toColor());
-				else
-					TheDisplay->drawFillRect(pxp, pyp, psPx, psPx, scCol.toColor());
-			}
-			belowY += formH + sc(4);
+			// Defender strip: one segment per real defender (per_camp = fused block + a single check box)
+			const Bool perCampMode = (cd.checkMode == "per_camp");
+			Int defN = static_cast<Int>(activeUnits.size());
+			if (defN <= 0) defN = tot;
+			Int stripW, stripHt;
+			countStripSize(defN, tot, perCampMode, stripW, stripHt);
+			// keep the strip inside the map viewport: slide sideways at the edges, flip above the token at the bottom
+			const Int stripCx = (std::max)(vp.x + stripW / 2 + 2, (std::min)(vp.x + vp.w - stripW / 2 - 2, cxp));
+			const Bool flipAbove = (belowY + stripHt > vp.y + vp.h - 2) && (cyp - frr - sc(7) - stripHt > vp.y + 2);
+			const Int stripTop = flipAbove ? (cyp - frr - sc(7) - stripHt) : belowY;
+			const Int stripH = drawCountStrip(stripCx, stripTop, defN, tot, conf, (std::max)(0, sav - conf),
+				perCampMode, countChipRemColor(st, scCol), (st == "red") ? GameMakeColor(238, 96, 92, 255) : scCol.toColor());
+			if (!flipAbove)
+				belowY += stripH + sc(4);
 		}
 
 		if (isPin)
@@ -6994,6 +7210,17 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 					drawHQMarker(lx + legR + sc(3), legCy, legR + sc(1), th.stateRed.toColor());
 					lx += legR * 2 + sc(12);
 					drawText(g_view.fontMicro, lx, centerTextY(g_view.fontMicro, legY, legH), "HQ", th.textSecondary.toColor());
+					lx += tw + sc(13);
+					// Progress chip legend ("3/8" + segmented bar = units done) -- only when there is room (never evicts Base / HQ)
+					Int cw, chh;
+					countStripSize(5, 1, FALSE, cw, chh);
+					Int utw = measureTextW(g_view.fontMicro, "Defenders");
+					if (chh <= legH && lx + cw + sc(8) + utw <= rx)
+					{
+						drawCountStrip(lx + cw / 2, legCy - chh / 2, 5, 1, 2, 1, FALSE, countChipRemColor("green_strong", th.stateGreenStrong), th.stateGreenStrong.toColor());
+						lx += cw + sc(8);
+						drawText(g_view.fontMicro, lx, centerTextY(g_view.fontMicro, legY, legH), "Defenders", th.textSecondary.toColor());
+					}
 				}
 			}
 		}
@@ -7320,14 +7547,14 @@ static void drawLedgerTab(const RectI& body, Int mx, Int my)
 	const char* stLabels[6] = { "ANY", "REMAINING", "IN LOGIC", "HARD LOGIC", "DONE", "HINTED" };
 	Int totalStateW = 0;
 	for (Int si = 0; si < 6; ++si)
-		totalStateW += measureTextW(g_view.fontMicroBold, stLabels[si]) + sc(20, 12) + sc(5, 3);
+		totalStateW += measureTextW(g_view.fontMicroBold, stLabels[si]) + sc(26, 14) + sc(5, 3);
 	if (fx + totalStateW + sc(12) > body.x + body.w - pad)
 		curY += pH + sc(6, 4);
 	Int rx = body.x + body.w - pad;
 	for (Int si = 5; si >= 0; --si)
 	{
 		Bool act = (g_view.ledgerStateFilter == si);
-		Int w = measureTextW(g_view.fontMicroBold, stLabels[si]) + sc(20, 12);
+		Int w = measureTextW(g_view.fontMicroBold, stLabels[si]) + sc(26, 14);
 		rx -= w;
 		drawPillButton(rx, curY, w, pH, stLabels[si], g_view.fontMicroBold,
 			act ? th.tabBgActive.toColor() : th.tabBg.toColor(), th.buttonBgHover.toColor(),
@@ -8431,6 +8658,19 @@ void ToggleAPLogicMapOverlay()
 	g_view.overlayLayout->bringForward();
 	if (g_view.overlayCanvas)
 		TheWindowManager->winSetFocus(g_view.overlayCanvas);
+}
+
+void OpenAPLogicMapOverlayFromPauseMenu()
+{
+	if (g_view.overlayVisible || !TheGameLogic || TheGameLogic->isInMultiplayerGame())
+		return;
+	ToggleAPLogicMapOverlay();
+	if (!g_view.overlayVisible)
+		return;
+	// The ESC pause menu already paused the game and unpauses it itself; the overlay must never do either.
+	if (!TheGameLogic->isGamePaused())
+		TheGameLogic->setGamePaused(TRUE);
+	g_view.overlayPausedGame = FALSE;
 }
 
 void CloseAPLogicMapOverlay()

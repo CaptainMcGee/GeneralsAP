@@ -134,6 +134,14 @@ def _copy_ui_assets(runtime_dir: Path) -> list[str]:
             shutil.copy2(src, dst)
             copied.append(str(dst.relative_to(runtime_dir)))
 
+    # Loose WindowTransitions.ini (adds the pause-menu "AP Logic Map (F9)" button to the QuitFull flash groups)
+    wt_src = REPO_ROOT / "Data" / "INI" / "WindowTransitions.ini"
+    if wt_src.is_file():
+        wt_dst = runtime_dir / "Data" / "INI" / "WindowTransitions.ini"
+        wt_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(wt_src, wt_dst)
+        copied.append(str(wt_dst.relative_to(runtime_dir)))
+
     # APCampMarauder.ini if present from fixture runtime
     marauder_src = fixture.DEFAULT_RUNTIME_DIR / "Data" / "APCampMarauder.ini"
     if marauder_src.is_file():
@@ -1086,6 +1094,9 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
     shots_dir.mkdir(parents=True, exist_ok=True)
     hud_png = shots_dir / "ingame_hud_controlbar.png"
     f9_png = shots_dir / "ingame_f9_overlay.png"
+    pause_png = shots_dir / "ingame_pause_menu.png"
+    pause_f9_png = shots_dir / "ingame_pause_menu_aplogicmap.png"
+    pause_back_png = shots_dir / "ingame_pause_menu_returned.png"
     diag_launch_png = run_dir / "step1_mission_intel.png"
     diag_challenge_png = run_dir / "step2_after_launch_click.png"
 
@@ -1176,9 +1187,29 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
             f9_stats = _grab_client_png(hwnd, f9_png, pid=proc.pid)
             print(f"  -> F9 overlay captured: {f9_png} | {f9_stats}", flush=True)
 
+            # --- ESC pause menu -> "AP Logic Map (F9)" button -> overlay -> back to pause menu ---
+            _send_vk(hwnd, 0x78)  # F9 again: close the overlay (resumes the game it paused)
+            time.sleep(0.8)
+            _send_vk(hwnd, 0x1B)  # ESC: open the pause menu
+            time.sleep(1.4)
+            pause_stats = _grab_client_png(hwnd, pause_png, pid=proc.pid)
+            print(f"  -> Pause menu captured: {pause_png} | {pause_stats}", flush=True)
+            # The new button takes "Return to Game"'s slot in the 800x600-authored panel (centre ~ (400, 395)).
+            _click_client_xy(hwnd, int(400 * w / 800), int(395 * h / 600))
+            time.sleep(1.4)
+            pause_f9_stats = _grab_client_png(hwnd, pause_f9_png, pid=proc.pid)
+            print(f"  -> Overlay opened from pause menu: {pause_f9_png} | {pause_f9_stats}", flush=True)
+            _send_vk(hwnd, 0x1B)  # ESC: overlay closes, pause menu must still be up and the game still paused
+            time.sleep(1.0)
+            pause_back_stats = _grab_client_png(hwnd, pause_back_png, pid=proc.pid)
+            print(f"  -> Back at pause menu: {pause_back_png} | {pause_back_stats}", flush=True)
+
             out = {
                 "hud": {"pngPath": str(hud_png), **hud_stats},
                 "f9Overlay": {"pngPath": str(f9_png), **f9_stats},
+                "pauseMenu": {"pngPath": str(pause_png), **pause_stats},
+                "pauseMenuAPLogicMap": {"pngPath": str(pause_f9_png), **pause_f9_stats},
+                "pauseMenuReturned": {"pngPath": str(pause_back_png), **pause_back_stats},
                 "diagLaunch": str(diag_launch_png),
                 "diagChallenge": str(diag_challenge_png),
             }
@@ -1206,10 +1237,28 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
                         "pngPath": str(f9_png),
                         **f9_stats,
                     },
+                    *[
+                        {
+                            "targetId": f"1280x720/{name}",
+                            "file": f"1280x720/{name}.png",
+                            "resolution": "1280x720",
+                            "target": name,
+                            "session": "default",
+                            "passed": bool(st["nonBlank"] and st["width"] == w and st["height"] == h),
+                            "pngPath": str(path),
+                            **st,
+                        }
+                        for name, path, st in (
+                            ("ingame_pause_menu", pause_png, pause_stats),
+                            ("ingame_pause_menu_aplogicmap", pause_f9_png, pause_f9_stats),
+                            ("ingame_pause_menu_returned", pause_back_png, pause_back_stats),
+                        )
+                    ],
                 ],
                 shots_dir=VISUAL_SHOTS_DIR,
             )
-            return 0 if (hud_stats["nonBlank"] and f9_stats["nonBlank"]) else 1
+            return 0 if (hud_stats["nonBlank"] and f9_stats["nonBlank"] and pause_stats["nonBlank"]
+                         and pause_f9_stats["nonBlank"] and pause_back_stats["nonBlank"]) else 1
     finally:
         _kill_proc_tree(proc)
         review_flag.unlink(missing_ok=True)
