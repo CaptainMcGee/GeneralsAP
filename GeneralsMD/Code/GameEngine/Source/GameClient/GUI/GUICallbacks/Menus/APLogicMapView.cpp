@@ -3407,9 +3407,15 @@ static void fillTierShape(Int cx, Int cy, Int r, const std::string& shape, Color
 static void outlineTierShape(Int cx, Int cy, Real r, const std::string& shape, Real lineW, Color col, Bool dashed = FALSE)
 {
 	if (!TheDisplay || r < 1.0f) return;
+	if (shape == "square" && !dashed)
+	{
+		Int ir = static_cast<Int>(std::lround(r));
+		TheDisplay->drawOpenRect(cx - ir, cy - ir, ir * 2 + 1, ir * 2 + 1, lineW, col);
+		return;
+	}
 	if (shape != "hard" && shape != "medium" && shape != "square")
 	{
-		drawPolyOutline(cx, cy, r, r, r > 10.0f ? 24 : 16, 0.0f, lineW, col, dashed);
+		drawPolyOutline(cx, cy, r, r, r > 10.0f ? 28 : 20, 0.0f, lineW, col, dashed);
 		return;
 	}
 	Int sides = (shape == "hard") ? 6 : 4;
@@ -3654,15 +3660,11 @@ static Int drawToken(Int cx, Int cy, Int r, const std::string& tier, const std::
 	const std::string shape = cleared ? std::string("square") : ((tier == "hard" || tier == "medium") ? tier : std::string("easy"));
 	const Int rr = cleared ? (std::max)(3, (r * 72) / 100) : (tier == "medium" ? r + 1 : r);
 	const Real u = strokeUnit();
-	const Int edge = sc(4, 2);
 	const Int halo = sc(3, 2);
 
-	// 1) opaque white enamel edge (dashed = TIGHT shape cue; 2px pure white when selected)
-	outlineTierShape(cx, cy, static_cast<Real>(rr + edge), shape, (selected ? 2.0f : 1.0f) * u,
-		scaleAlpha(selected ? GameMakeColor(255, 255, 255, 255) : th.pinRim.toColor(), alphaMul), st == "yellow" && !selected);
-	// 2) dark halo body
+	// 1) dark halo body FIRST so the white outer rim is never clipped/eaten by fillTierShape
 	fillTierShape(cx, cy, rr + halo, shape, scaleAlpha(th.pinHalo.toColor(), alphaMul));
-	// 3) face
+	// 2) face
 	if (locked)
 	{
 		fillTierShape(cx, cy, rr, shape, scaleAlpha(th.pinLockedFace.toColor(), alphaMul));
@@ -3694,10 +3696,13 @@ static Int drawToken(Int cx, Int cy, Int r, const std::string& tier, const std::
 			if (st == "green_strong") // double border = hard counter (colour-independent cue)
 				outlineTierShape(cx, cy, static_cast<Real>(rr) - 3.5f * uiScale(), shape, u, scaleAlpha(GameMakeColor(8, 12, 18, 200), alphaMul));
 		}
-		// HARD LOGIC = diagonal hatch + dashed rim (pattern cue that survives colour-blindness / greyscale)
+		// HARD LOGIC = diagonal hatch across yellow face (colour-blind cue)
 		if (!cleared && st == "yellow" && rr >= 4)
 			drawFaceHatch(cx, cy, rr, shape, scaleAlpha(GameMakeColor(60, 38, 0, 205), alphaMul));
 	}
+	// 3) crisp unbroken white enamel outer rim ON TOP of the dark halo
+	outlineTierShape(cx, cy, static_cast<Real>(rr + halo), shape, (selected ? 2.0f : 1.15f) * u,
+		scaleAlpha(selected ? GameMakeColor(255, 255, 255, 255) : th.pinRim.toColor(), alphaMul), FALSE);
 	// 4) cleared glyph: check (white = server-confirmed, amber + sync dot = saved locally, awaiting ack)
 	if (cleared)
 	{
@@ -3852,11 +3857,25 @@ static void setClip(const RectI& r)
 	clip.hi.y = r.y + r.h;
 	TheDisplay->setClipRegion(&clip);
 	TheDisplay->enableClipping(TRUE);
+	if (g_view.scratchString)
+		g_view.scratchString->setClipRegion(&clip);
 }
 
 static void clearClip()
 {
-	if (TheDisplay) TheDisplay->enableClipping(FALSE);
+	if (TheDisplay)
+	{
+		TheDisplay->enableClipping(FALSE);
+		if (g_view.scratchString)
+		{
+			IRegion2D full;
+			full.lo.x = 0;
+			full.lo.y = 0;
+			full.hi.x = static_cast<Int>(TheDisplay->getWidth());
+			full.hi.y = static_cast<Int>(TheDisplay->getHeight());
+			g_view.scratchString->setClipRegion(&full);
+		}
+	}
 }
 
 static Bool isHovered(Int x, Int y, Int w, Int h, Int mx, Int my)
@@ -3888,11 +3907,11 @@ static void drawPillButton(Int x, Int y, Int w, Int h, const std::string& label,
 {
 	const LogicMapTheme& th = g_view.theme;
 	Bool hov = enabled && isHovered(x, y, w, h, mx, my);
-	Color effBorder = !enabled ? th.textMuted.withAlpha(80) : (hov ? th.panelBorderStrong.toColor() : border);
-	drawBevelBox(x, y, w, h, enabled ? (hov ? bgHover : bg) : th.buttonDisabledBg.toColor(), effBorder, hov, !enabled);
-	Color effText = !enabled ? th.textMuted.toColor()
+	Color effBorder = !enabled ? th.panelBorder.withAlpha(130) : (hov ? th.panelBorderStrong.toColor() : border);
+	drawBevelBox(x, y, w, h, enabled ? (hov ? bgHover : bg) : th.buttonDisabledBg.withAlpha(195), effBorder, hov, !enabled);
+	Color effText = !enabled ? th.textSecondary.withAlpha(190)
 		: (hov && (textCol == th.textPrimary.toColor() || textCol == th.textSecondary.toColor())) ? th.cornerTick.toColor() : textCol;
-	drawText(font, x + sc(6), centerTextY(font, y, h), label, effText, w - sc(12), TRUE);
+	drawText(font, x + sc(4, 2), centerTextY(font, y, h), label, effText, w - sc(8, 4), TRUE);
 	if (enabled && action != HIT_NONE)
 		pushHit(x, y, w, h, action, intArg, s1, s2);
 }
@@ -4222,9 +4241,8 @@ static void drawTechBuildingMarker(Int cx, Int cy, Int r, const std::string& st,
 	const Bool cleared = isClearedState(st);
 	const Bool locked = (st == "red");
 	const Int rr = cleared ? (std::max)(4, (r * 78) / 100) : r;
-	outlineTierShape(cx, cy, static_cast<Real>(rr + sc(3, 2)), "medium", (selected ? 2.0f : 1.0f) * u,
-		scaleAlpha(selected ? GameMakeColor(255, 255, 255, 255) : th.pinRim.toColor(), alphaMul), st == "yellow" && !selected);
-	fillTierShape(cx, cy, rr + sc(2, 1), "medium", scaleAlpha(th.pinHalo.toColor(), alphaMul));
+	const Int tbHalo = rr + sc(2, 1);
+	fillTierShape(cx, cy, tbHalo, "medium", scaleAlpha(th.pinHalo.toColor(), alphaMul));
 	if (locked)
 	{
 		fillTierShape(cx, cy, rr, "medium", scaleAlpha(th.pinLockedFace.toColor(), alphaMul));
@@ -4234,6 +4252,8 @@ static void drawTechBuildingMarker(Int cx, Int cy, Int r, const std::string& st,
 	{
 		fillTierShape(cx, cy, rr, "medium", scaleAlpha(face.toColor(), alphaMul));
 	}
+	outlineTierShape(cx, cy, static_cast<Real>(tbHalo), "medium", (selected ? 2.0f : 1.15f) * u,
+		scaleAlpha(selected ? GameMakeColor(255, 255, 255, 255) : th.pinRim.toColor(), alphaMul), FALSE);
 	if (cleared)
 		drawStatusGlyph(cx, cy, sc(5, 4), TRUE, scaleAlpha(GameMakeColor(255, 255, 255, 245), alphaMul));
 	else
@@ -4256,8 +4276,8 @@ static void drawMedalSocket(Int cx, Int cy, Int r, Bool earned, RGBA fCol, Bool 
 	else
 	{
 		fillTierShape(cx, cy, r, "easy", GameMakeColor(12, 18, 34, 240));
-		outlineTierShape(cx, cy, static_cast<Real>(r), "easy", (hovered || pinned ? 2.0f : 1.3f) * u,
-			hovered || pinned ? GameMakeColor(255, 255, 255, 235) : fCol.withAlpha(200), TRUE);
+		outlineTierShape(cx, cy, static_cast<Real>(r), "easy", (hovered || pinned ? 2.0f : 1.4f) * u,
+			hovered || pinned ? GameMakeColor(255, 255, 255, 235) : fCol.withAlpha(165), FALSE);
 	}
 	if (pinned)
 		drawReticle(cx, cy, r + sc(6, 4), sc(4, 3));
@@ -4413,35 +4433,15 @@ static void drawInteractiveReadinessCard(
 	Int badgeH = (std::max)(sc(30, 22), measureTextH(g_view.fontMicroBold) + sc(10, 6));
 	Int entW = (std::max)(sc(80, 60), measureTextW(g_view.fontMicroBold, entTxt) + sc(18));
 
-	// Compact clickable "AS: <General>" shortcut (opens same General Picker popover; R-click cycles)
-	std::string activeGenLbl = g_view.selectedGeneral.empty()
-		? (rGen.empty() ? "Auto" : generalShortLabel(rGen))
-		: generalShortLabel(g_view.selectedGeneral);
-	std::string genBtnTxt = "AS: " + activeGenLbl;
-	const Int genCaretW = sc(14, 9);
-	Int genW = (std::max)(sc(112, 82), measureTextW(g_view.fontMicroBold, genBtnTxt) + genCaretW + sc(18));
+	// Quiet status pill (far right) — Playing-As selector lives exclusively in the top header bar.
 	Int rightEdge = x + w - padX;
-
-	// Quiet status pill (far right)
 	Int entX = rightEdge - entW;
 	drawInfoCard(entX, ry, entW, badgeH, entryOk ? th.gatePassBg.withAlpha(95) : th.gateFailBg.withAlpha(95),
 		scaleAlpha(entCol, 0.55f));
 	drawText(g_view.fontMicroBold, entX + 2, centerTextY(g_view.fontMicroBold, ry, badgeH), entTxt, entCol, entW - 4, TRUE);
 
-	// Playable general shortcut pill (left of status pill)
-	Int genX = entX - sc(8) - genW;
-	RGBA gCol = rGen.empty() ? th.panelBorderStrong : factionRgbaForKey(rGen);
-	Bool genHov = isHovered(genX, ry, genW, badgeH, mx, my);
-	drawInfoCard(genX, ry, genW, badgeH, genHov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(115),
-		genHov ? th.panelBorderStrong.toColor() : gCol.withAlpha(145), genHov);
-	drawText(g_view.fontMicroBold, genX + 2, centerTextY(g_view.fontMicroBold, ry, badgeH),
-		genBtnTxt, genHov ? th.cornerTick.toColor() : th.textPrimary.toColor(), genW - 4 - genCaretW, TRUE);
-	drawCaretDown(genX + genW - sc(6, 4) - genCaretW / 2, ry + badgeH / 2, sc(4, 3),
-		genHov ? th.cornerTick.toColor() : th.textSecondary.toColor());
-	pushHit(genX, ry, genW, badgeH, HIT_TOGGLE_GENERAL_PICKER);
-
 	// Big Challenge Title ("VS. Tank General" so enemy challenge is unmistakable from playable general!)
-	Int titleMaxW = genX - (x + padX) - sc(10);
+	Int titleMaxW = entX - (x + padX) - sc(10);
 	std::string vsTitle = "VS. " + md.label;
 	drawText(g_view.fontHeading, x + padX, centerTextY(g_view.fontHeading, ry, badgeH),
 		vsTitle, th.textPrimary.toColor(), titleMaxW);
@@ -4848,13 +4848,18 @@ static std::vector<TacticalAdviceChip> collectStageAdvice(
 	return out;
 }
 
-static std::string campThreatSubtitle(const CampData& c, Int sav, Int tot)
+static std::string campThreatSubtitle(const CampData& c, Int sav, Int tot, Bool compact = FALSE)
 {
-	const char* tierLbl = (c.tier == "easy") ? "Easy Camp" : (c.tier == "medium") ? "Medium Camp" : "Hard Camp";
+	const char* tierLbl = (c.tier == "easy") ? (compact ? "Easy" : "Easy Camp")
+		: (c.tier == "medium") ? (compact ? "Medium" : "Medium Camp")
+		: (compact ? "Hard" : "Hard Camp");
 	const char* guardLbl = (c.tier == "hard" || c.veterancyRank >= 3) ? "Elite Guard"
 		: (c.tier == "medium" || c.veterancyRank >= 2) ? "Veteran Guard" : "Standard Guard";
 	char buf[96];
-	std::snprintf(buf, sizeof(buf), "%s  •  %s  •  %d/%d Cleared", tierLbl, guardLbl, sav, tot);
+	if (compact)
+		std::snprintf(buf, sizeof(buf), "%s  •  %d/%d Cleared", tierLbl, sav, tot);
+	else
+		std::snprintf(buf, sizeof(buf), "%s  •  %s  •  %d/%d Cleared", tierLbl, guardLbl, sav, tot);
 	return std::string(buf);
 }
 
@@ -4941,8 +4946,8 @@ static void drawUniversalInspectorDossier(
 		pushHit(ubX, ubY, ubW, ubH, HIT_UNPIN_INSPECT);
 	}
 
-	// Reserve 58px at the bottom of the dossier for the live Interactive Hover-Detail Strip!
-	Int detailH = sc(58, 42);
+	// Reserve a compact docked Hover-Detail Strip at the bottom (expands smoothly if actual hover content wraps to 2 lines).
+	Int detailH = (std::max)(sc(34, 24), measureTextH(g_view.fontMicro) + sc(12, 8));
 	RectI detailBox{ box.x + sc(10), box.y + box.h - detailH - sc(8), box.w - sc(20), detailH };
 	std::string detailTitle;
 	std::string detailBody = "Hover any defender, check square, or chip for details.";
@@ -4986,9 +4991,9 @@ static void drawUniversalInspectorDossier(
 		Color brd = hov ? th.panelBorderStrong.toColor() : (ok ? th.stateGreenStrong.withAlpha(105) : th.panelBorder.withAlpha(105));
 		drawInfoCard(cx, cy, cw, ch, bg, brd, hov);
 		Int gr = sc(5, 4);
-		drawStatusGlyph(cx + sc(15), cy + ch / 2, gr, ok, c);
-		drawText(g_view.fontSmallBold, cx + sc(28), centerTextY(g_view.fontSmallBold, cy, ch),
-			label, hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), cw - sc(34));
+		drawStatusGlyph(cx + sc(15, 11), cy + ch / 2, gr, ok, c);
+		drawText(g_view.fontSmallBold, cx + sc(28, 21), centerTextY(g_view.fontSmallBold, cy, ch),
+			label, hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), cw - sc(34, 24));
 		if (hov)
 			setHoverDetail(hoverTitle, hoverDesc, c);
 		if (!isHoverPreview && clickAct != HIT_NONE && cy + ch > contentBox.y && cy < contentBox.y + contentBox.h)
@@ -5075,8 +5080,10 @@ static void drawUniversalInspectorDossier(
 			Int hx = sx + tokR * 2 + sc(18);
 			Int hw = stX - hx - sc(10);
 			drawText(g_view.fontHeading, hx, sy + sc(1), c.displayName, th.textPrimary.toColor(), hw);
-			drawText(g_view.fontSmall, hx, sy + measureTextH(g_view.fontHeading) + sc(3, 2), campThreatSubtitle(c, sav, tot), th.textSecondary.toColor(), hw);
-			sy += (std::max)(tokR * 2 + sc(14), measureTextH(g_view.fontHeading) + measureTextH(g_view.fontSmall) + sc(14));
+			std::string subFull = campThreatSubtitle(c, sav, tot, FALSE);
+			std::string subShow = (measureTextW(g_view.fontSmall, subFull) <= hw) ? subFull : campThreatSubtitle(c, sav, tot, TRUE);
+			drawText(g_view.fontSmall, hx, sy + measureTextH(g_view.fontHeading) + sc(4, 2), subShow, th.textSecondary.toColor(), hw);
+			sy += (std::max)(tokR * 2 + sc(18, 12), measureTextH(g_view.fontHeading) + measureTextH(g_view.fontSmall) + sc(18, 12));
 
 			// Live mid-mission HP pill (F9 overlay only)
 			if (isOverlay && pMd->mapKey == g_view.liveMissionMapKey && TheUnlockableCheckSpawner)
@@ -5127,11 +5134,11 @@ static void drawUniversalInspectorDossier(
 							: "Off-island AP camps resist superweapons — needs air power or Sneak Attack to cross.",
 						HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_WATER_BARRIER), pMd->mapKey);
 				}
-				sy += pH + sc(8);
+				sy += pH + sc(10, 7);
 
 				// 1-Line Systematic Qualitative Verdict Strip (quiet hairline card with slim accent)
 				std::string verdictLine = campVerdictAdvice(*pMd, c, rt, st, gatePass, countersOk);
-				Int vH = (std::max)(sc(32, 24), measureTextH(g_view.fontMicro) + sc(10, 6));
+				Int vH = (std::max)(sc(34, 24), measureTextH(g_view.fontMicro) + sc(12, 6));
 				Color vBg = isInLogicState(st) ? th.gatePassBg.withAlpha(78)
 					: (st == "yellow" ? GameMakeColor(36, 30, 14, 96) : th.gateFailBg.withAlpha(82));
 				drawInfoCard(sx, sy, sw, vH, vBg, th.panelBorder.withAlpha(85), FALSE, FALSE, stCol.withAlpha(210));
@@ -5142,7 +5149,7 @@ static void drawUniversalInspectorDossier(
 					setHoverDetail("Camp Advice",
 						verdictLine + "  •  Click stage or hover defenders for ideas.", stCol.toColor());
 				}
-				sy += vH + sc(12);
+				sy += vH + sc(16, 10);
 			}
 
 			// 3) Quiet Sleek Defender Cards (cameos & matchup text lead the eye, not thick borders!)
@@ -5179,10 +5186,14 @@ static void drawUniversalInspectorDossier(
 				}
 				char cntTag[12];
 				std::snprintf(cntTag, sizeof(cntTag), "%dx", dr.count);
-				Int ctW = measureTextW(g_view.fontMicro, cntTag) + sc(8);
-				Int ctH = measureTextH(g_view.fontMicro) + sc(2);
-				TheDisplay->drawFillRect(iconX + cameoSz - ctW, iconY + cameoSz - ctH, ctW, ctH, GameMakeColor(4, 8, 16, 225));
-				drawText(g_view.fontMicro, iconX + cameoSz - ctW, centerTextY(g_view.fontMicro, iconY + cameoSz - ctH, ctH), cntTag, th.cornerTick.toColor(), ctW, TRUE);
+				Int ctW = measureTextW(g_view.fontMicro, cntTag) + sc(6, 4);
+				Int ctH = measureTextH(g_view.fontMicro) + sc(2, 1);
+				Int ctX = iconX + cameoSz - ctW - sc(1, 1);
+				Int ctY = iconY + cameoSz - ctH - sc(1, 1);
+				// Low-alpha scrim tightly hugging the count so the cameo art reads through clearly.
+				TheDisplay->drawFillRect(ctX, ctY, ctW, ctH, GameMakeColor(4, 8, 16, 100));
+				drawText(g_view.fontMicro, ctX + 1, centerTextY(g_view.fontMicro, ctY, ctH) + 1, cntTag, GameMakeColor(0, 0, 0, 210), ctW, TRUE);
+				drawText(g_view.fontMicro, ctX, centerTextY(g_view.fontMicro, ctY, ctH), cntTag, th.cornerTick.toColor(), ctW, TRUE);
 
 				// Right-side Quiet Matchup Tag (STRONG / EVEN / RISKY)
 				std::string tierPill;
@@ -5263,11 +5274,27 @@ static void drawUniversalInspectorDossier(
 							"None of your current units counter " + dr.displayName + " cleanly yet — look for broader combat unlocks.", th.stateRed.toColor());
 					}
 				}
-				sy += cardH + sc(8);
+				sy += cardH + sc(10, 6);
 			}
 
 			// 4) Defined Tactical Camp Formation Pad (clean spatial layout — zero raw engine coordinates/radii!)
-			sy += sc(2);
+			const HintData* firstCampHint = nullptr;
+			const UnitCheckData* firstHinted = nullptr;
+			if (c.checkMode == "per_camp")
+			{
+				const HintData& ch = ps ? ps->clearHint : c.clearHint;
+				if (ch.present) firstCampHint = &ch;
+			}
+			else
+			{
+				for (size_t hi = 0; hi < activeUnits.size(); ++hi)
+				{
+					if (activeUnits[hi].hint.present) { firstHinted = &activeUnits[hi]; break; }
+				}
+			}
+			const HintData* showCampHint = firstCampHint ? firstCampHint : (firstHinted ? &firstHinted->hint : nullptr);
+
+			sy += sc(8, 4);
 			char chHdr[96];
 			if (c.checkMode == "per_camp")
 				std::snprintf(chHdr, sizeof(chHdr), "CAMP FORMATION   %d / %d CHECK%s CLEARED",
@@ -5276,13 +5303,15 @@ static void drawUniversalInspectorDossier(
 				std::snprintf(chHdr, sizeof(chHdr), "CAMP FORMATION   %d / %d CLEARED", sav, tot);
 			drawSectionTitle(chHdr, th.textSecondary.toColor());
 
-			Int availPadH = (contentBox.y + contentBox.h) - sy - sc(10, 4);
-			Int padH = (std::max)(sc(68, 48), (std::min)(sc(136, 86), availPadH));
+			const Int hintBannerH = showCampHint ? sc(38, 24) : 0;
+			const Int hintReserve = showCampHint ? (hintBannerH + sc(8, 4)) : 0;
+			Int availPadH = (contentBox.y + contentBox.h) - sy - sc(8, 4) - hintReserve;
+			Int padH = (std::max)(sc(68, 48), (std::min)(sc(220, 128), availPadH));
 			drawInfoCard(sx, sy, sw, padH, GameMakeColor(8, 12, 18, 128), th.panelBorder.withAlpha(110), FALSE, TRUE);
 			Int fCx = sx + sw / 2;
 			Int fCy = sy + padH / 2;
 			Real fRx = (std::min)(static_cast<Real>(sw) * 0.25f, static_cast<Real>(sc(155, 110)));
-			Real fRy = static_cast<Real>(padH) * 0.36f;
+			Real fRy = static_cast<Real>(padH) * 0.37f;
 			drawPolyOutline(fCx, fCy, fRx * 1.24f, fRy * 1.26f, 36, 0.0f, 1.3f * strokeUnit(), th.panelBorder.withAlpha(105), TRUE);
 			TheDisplay->drawLine(fCx - sc(8), fCy, fCx + sc(8), fCy, strokeUnit(), th.panelBorder.withAlpha(115));
 			TheDisplay->drawLine(fCx, fCy - sc(8), fCx, fCy + sc(8), strokeUnit(), th.panelBorder.withAlpha(115));
@@ -5294,21 +5323,13 @@ static void drawUniversalInspectorDossier(
 			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, unitCntLbl) - sc(12, 6), sy + padLblY, unitCntLbl, th.textMuted.withAlpha(185));
 			drawText(g_view.fontMicro, sx + sw - measureTextW(g_view.fontMicro, "GUARD ZONE") - sc(12, 6), sy + padH - measureTextH(g_view.fontMicro) - padLblY, "GUARD ZONE", th.textMuted.withAlpha(185));
 
-			Int sqSz = (std::min)(sc(38, 24), (std::max)(18, (padH - sc(22, 12)) / 2));
-			const HintData* firstCampHint = nullptr;
-			const UnitCheckData* firstHinted = nullptr;
-			if (c.checkMode == "per_camp")
-			{
-				const HintData& ch = ps ? ps->clearHint : c.clearHint;
-				if (ch.present) firstCampHint = &ch;
-			}
+			Int sqSz = (std::min)(sc(38, 24), (std::max)(15, (padH - sc(18, 10)) / 2));
 			const Bool perCampConf = (st == "cleared_confirmed");
 			const Bool perCampDone = isClearedState(st);
 			Int unitN = static_cast<Int>(activeUnits.size());
 			for (Int ui = 0; ui < unitN; ++ui)
 			{
 				const UnitCheckData& u = activeUnits[static_cast<size_t>(ui)];
-				if (c.checkMode != "per_camp" && u.hint.present && !firstHinted) firstHinted = &u;
 				Real fx = 0.0f, fy = 0.0f;
 				const char* slotName = "Center";
 				getCampFormationSlot(ui, unitN, fx, fy, slotName);
@@ -5379,19 +5400,19 @@ static void drawUniversalInspectorDossier(
 							uDone ? th.stateClearedSaved.toColor() : stCol.toColor());
 				}
 			}
-			sy += padH + sc(10);
+			sy += padH + sc(6, 4);
 
 			// If any check in this camp is hinted, surface ONE crisp AP Hint bar right here!
-			const HintData* showCampHint = firstCampHint ? firstCampHint : (firstHinted ? &firstHinted->hint : nullptr);
 			if (showCampHint)
 			{
 				RGBA hc = hintRgba(showCampHint->flags);
-				Int hbH = sc(40, 30);
+				Int hbH = hintBannerH;
+				GameFont* hbFont = (hbH < 28) ? g_view.fontMicroBold : g_view.fontSmallBold;
 				drawBevelBox(sx, sy, sw, hbH, GameMakeColor(30, 24, 48, 158), hc.toColor(), FALSE, FALSE, hc.toColor());
-				drawText(g_view.fontSmallBold, sx + sc(14), sy + (hbH - measureTextH(g_view.fontSmallBold)) / 2,
+				drawText(hbFont, sx + sc(12, 8), centerTextY(hbFont, sy, hbH),
 					"! " + showCampHint->itemName + "  ->  " + showCampHint->receivingPlayer,
-					hc.toColor(), sw - sc(22));
-				sy += hbH + sc(10);
+					hc.toColor(), sw - sc(18, 12));
+				sy += hbH + sc(8, 4);
 			}
 
 			// Optional single "+ TRY" What-If chip when locked & a single item helps
@@ -5679,11 +5700,12 @@ static void drawUniversalInspectorDossier(
 			snap.medalsRequired, snap.medalsRequired == 1 ? "" : "s");
 		drawText(g_view.fontSmall, sx + sc(56), sy + measureTextH(g_view.fontHeading) + sc(2),
 			ready ? "Entry Unlocked  •  General Leang" : reqBossBuf, th.textSecondary.toColor(), sw - sc(60));
-		sy += sc(58);
+		sy += sc(62, 46);
 
-		Int cGap = sc(8);
+		drawSectionTitle("REQUIRED VICTORY MEDALS", th.textSecondary.toColor());
+		Int cGap = sc(8, 5);
 		Int cW = (sw - cGap) / 2;
-		Int cH = sc(40, 30);
+		Int cH = sc(38, 28);
 		for (Int i = 0; i < 7; ++i)
 		{
 			Bool hasM = hasMedalOwned(kMapOrder[i]);
@@ -5692,7 +5714,41 @@ static void drawUniversalInspectorDossier(
 			drawReqChip(cx, cy, cW, cH, hasM, kMapShortCodes[i], kMapDefaultLabels[i],
 				hasM ? "Medal earned!" : "Defeat this General to earn medal.");
 		}
-		sy += 4 * (cH + cGap) + sc(8);
+		sy += 4 * (cH + cGap) + sc(10, 6);
+
+		auto bIt = snap.maps.find("boss");
+		if (bIt != snap.maps.end())
+		{
+			const MapData& bMd = bIt->second;
+			std::string bossGen;
+			const RouteData* bossRt = activeRouteForMap(bMd, &bossGen);
+			if (bossRt)
+			{
+				drawSectionTitle("FINAL GOAL & COMBAT READINESS", th.panelBorderStrong.toColor());
+				std::vector<TacticalAdviceChip> bChips = collectStageAdvice(bMd, *bossRt, 2, snap.effectiveCash, bossGen);
+				for (size_t i = 0; i < bChips.size(); ++i)
+				{
+					Int cx = sx + static_cast<Int>(i % 2) * (cW + cGap);
+					Int cy = sy + static_cast<Int>(i / 2) * (cH + cGap);
+					drawReqChip(cx, cy, cW, cH, bChips[i].ok, bChips[i].label, bChips[i].title, bChips[i].advice);
+				}
+				sy += ((static_cast<Int>(bChips.size()) + 1) / 2) * (cH + cGap) + sc(8, 4);
+			}
+			if (!bMd.techBuildings.empty())
+			{
+				Int tbDoneCnt = 0;
+				for (size_t bi = 0; bi < bMd.techBuildings.size(); ++bi)
+					if (isTechBuildingLocallyDone(bMd.techBuildings[bi])) tbDoneCnt++;
+				char tbSummary[64];
+				std::snprintf(tbSummary, sizeof(tbSummary), "Boss Tech Buildings   %d / %d Captured",
+					tbDoneCnt, static_cast<Int>(bMd.techBuildings.size()));
+				drawReqChip(sx, sy, sw, cH, tbDoneCnt >= static_cast<Int>(bMd.techBuildings.size()),
+					tbSummary, "Boss Map Tech Building Checks",
+					"Click OPEN MAP below to view all neutral Tech Building capture checks on General Leang's map.",
+					HIT_INSPECT_MAP, 0, "boss");
+				sy += cH + sc(6, 4);
+			}
+		}
 	}
 	// ---- CASE 8: SUPPLY DOCK / OIL DERRICK / BRIDGE ----
 	else if ((target.kind == INSPECT_SUPPLY_DOCK || target.kind == INSPECT_OIL_DERRICK || target.kind == INSPECT_BRIDGE) && pMd)
@@ -5861,26 +5917,32 @@ static void drawUniversalInspectorDossier(
 		}
 		sy += measureTextH(g_view.fontSmallBold) + sc(14);
 
-		// Clickable objective plates (quiet hairline cards)
+		// Clickable objective plates (quiet hairline cards; skip W3D primitive draws outside contentBox!)
 		Int rh = sc(42, 32);
+		const auto rowInsideClip = [&](Int rowY, Int rowH) -> Bool {
+			return rowY >= contentBox.y && (rowY + rowH) <= (contentBox.y + contentBox.h);
+		};
 		{
 			const Bool isBossMap = (pMd->mapKey == "boss");
 			RGBA vc = victoryRgba(*pMd, rt);
-			Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
-			drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
-				hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
-			drawHQMarker(sx + sc(22), sy + rh / 2, sc(11, 8), vc.toColor());
-			drawText(g_view.fontBodyBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontBodyBold)) / 2,
-				isBossMap ? "Enemy HQ  (Final Goal)" : "Enemy HQ",
-				hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(54));
-			if (hov)
+			if (rowInsideClip(sy, rh))
 			{
-				setHoverDetail("Enemy HQ",
-					isBossMap ? "Final Campaign Goal — click to inspect Victory Readiness." : "Mission Victory check + Challenge Medal.",
-					vc.toColor());
+				Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
+				drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
+					hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
+				drawHQMarker(sx + sc(22), sy + rh / 2, sc(11, 8), vc.toColor());
+				drawText(g_view.fontBodyBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontBodyBold)) / 2,
+					isBossMap ? "Enemy HQ  (Final Goal)" : "Enemy HQ",
+					hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(54));
+				if (hov)
+				{
+					setHoverDetail("Enemy HQ",
+						isBossMap ? "Final Campaign Goal — click to inspect Victory Readiness." : "Mission Victory check + Challenge Medal.",
+						vc.toColor());
+				}
+				if (!isHoverPreview)
+					pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_ENEMY_HQ), pMd->mapKey);
 			}
-			if (!isHoverPreview && sy + rh > contentBox.y && sy < contentBox.y + contentBox.h)
-				pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_ENEMY_HQ), pMd->mapKey);
 			sy += rh + sc(6);
 		}
 		if (pMd->mapKey != "boss")
@@ -5890,73 +5952,82 @@ static void drawUniversalInspectorDossier(
 				const PerGeneralVictoryData& pv = pMd->perGeneralVictories[vi];
 				if (!g_view.selectedGeneral.empty() && pv.generalKey != g_view.selectedGeneral)
 					continue;
-				const std::string pvSt = effectivePerGeneralVictoryState(pv, *pMd);
-				const Bool pvDone = isPerGeneralVictoryLocallyDone(pv);
-				const RGBA pvc = stateRgba(pvSt);
-				const Bool pvHov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
-				drawInfoCard(sx, sy, sw, rh, pvHov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
-					pvHov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), pvHov);
-				drawHQMarker(sx + sc(22), sy + rh / 2, sc(10, 7), pvc.toColor());
-				const std::string pvTitle = "Victory (" + generalShortLabel(pv.generalKey) + ")";
-				drawText(g_view.fontSmallBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
-					pvTitle, pvHov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(112));
-				drawText(g_view.fontSmallBold, sx + sw - sc(60), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
-					pvDone ? "1/1" : "0/1", pvc.toColor(), sc(52));
-				if (pvHov)
-					setHoverDetail(pvTitle, "Per-general mission victory check — click to inspect Enemy HQ.", pvc.toColor());
-				if (!isHoverPreview && sy + rh > contentBox.y && sy < contentBox.y + contentBox.h)
-					pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_ENEMY_HQ), pMd->mapKey);
+				if (rowInsideClip(sy, rh))
+				{
+					const std::string pvSt = effectivePerGeneralVictoryState(pv, *pMd);
+					const Bool pvDone = isPerGeneralVictoryLocallyDone(pv);
+					const RGBA pvc = stateRgba(pvSt);
+					const Bool pvHov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
+					drawInfoCard(sx, sy, sw, rh, pvHov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
+						pvHov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), pvHov);
+					drawHQMarker(sx + sc(22), sy + rh / 2, sc(10, 7), pvc.toColor());
+					const std::string pvTitle = "Victory (" + generalShortLabel(pv.generalKey) + ")";
+					drawText(g_view.fontSmallBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+						pvTitle, pvHov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(112));
+					drawText(g_view.fontSmallBold, sx + sw - sc(60), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+						pvDone ? "1/1" : "0/1", pvc.toColor(), sc(52));
+					if (pvHov)
+						setHoverDetail(pvTitle, "Per-general mission victory check — click to inspect Enemy HQ.", pvc.toColor());
+					if (!isHoverPreview)
+						pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_ENEMY_HQ), pMd->mapKey);
+				}
 				sy += rh + sc(6);
 			}
 		}
 		for (size_t ci = 0; ci < pMd->camps.size(); ++ci)
 		{
 			const CampData& c = pMd->camps[ci];
-			std::string cst = effectiveCampState(c, nullptr, pMd->mapKey);
-			Int tot, sav, conf, rem, hnt;
-			computeLiveCampCounts(c, tot, sav, conf, rem, hnt, pMd->mapKey);
-			Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
-			drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
-				hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
-			drawToken(sx + sc(22), sy + rh / 2, sc(10, 7), c.tier, cst, stateRgba(cst), FALSE);
-			drawText(g_view.fontSmallBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
-				c.displayName, hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(112));
-			char cntb[20];
-			std::snprintf(cntb, sizeof(cntb), "%d/%d", sav, tot);
-			drawText(g_view.fontSmallBold, sx + sw - sc(60), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
-				cntb, stateRgba(cst).toColor(), sc(52));
-			if (hov)
-				setHoverDetail(c.displayName, "Click to inspect defenders, counters, and checks.", stateRgba(cst).toColor());
-			if (!isHoverPreview && sy + rh > contentBox.y && sy < contentBox.y + contentBox.h)
+			if (rowInsideClip(sy, rh))
 			{
-				if (g_view.activeTab == TAB_OVERVIEW)
-					pushHit(sx, sy, sw, rh, HIT_LEDGER_ROW, static_cast<Int>(INSPECT_CAMP), pMd->mapKey, c.clusterKey);
-				else
-					pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_CAMP), pMd->mapKey, c.clusterKey);
+				std::string cst = effectiveCampState(c, nullptr, pMd->mapKey);
+				Int tot, sav, conf, rem, hnt;
+				computeLiveCampCounts(c, tot, sav, conf, rem, hnt, pMd->mapKey);
+				Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
+				drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
+					hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
+				drawToken(sx + sc(22), sy + rh / 2, sc(10, 7), c.tier, cst, stateRgba(cst), FALSE);
+				drawText(g_view.fontSmallBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+					c.displayName, hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(112));
+				char cntb[20];
+				std::snprintf(cntb, sizeof(cntb), "%d/%d", sav, tot);
+				drawText(g_view.fontSmallBold, sx + sw - sc(60), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+					cntb, stateRgba(cst).toColor(), sc(52));
+				if (hov)
+					setHoverDetail(c.displayName, "Click to inspect defenders, counters, and checks.", stateRgba(cst).toColor());
+				if (!isHoverPreview)
+				{
+					if (g_view.activeTab == TAB_OVERVIEW)
+						pushHit(sx, sy, sw, rh, HIT_LEDGER_ROW, static_cast<Int>(INSPECT_CAMP), pMd->mapKey, c.clusterKey);
+					else
+						pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_CAMP), pMd->mapKey, c.clusterKey);
+				}
 			}
 			sy += rh + sc(6);
 		}
 		for (size_t bi = 0; bi < pMd->techBuildings.size(); ++bi)
 		{
 			const TechBuildingData& tb = pMd->techBuildings[bi];
-			std::string tst = effectiveTechBuildingState(tb, *pMd, rt);
-			Bool tbDone = isTechBuildingLocallyDone(tb);
-			Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
-			drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
-				hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
-			drawTechBuildingMarker(sx + sc(22), sy + rh / 2, sc(9, 6), tst, stateRgba(tst), FALSE);
-			drawText(g_view.fontSmallBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
-				tb.label, hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(112));
-			drawText(g_view.fontSmallBold, sx + sw - sc(60), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
-				tbDone ? "1/1" : "0/1", stateRgba(tst).toColor(), sc(52));
-			if (hov)
-				setHoverDetail(tb.label, "Tech Building Capture check — click to inspect or ping.", stateRgba(tst).toColor());
-			if (!isHoverPreview && sy + rh > contentBox.y && sy < contentBox.y + contentBox.h)
+			if (rowInsideClip(sy, rh))
 			{
-				if (g_view.activeTab == TAB_OVERVIEW)
-					pushHit(sx, sy, sw, rh, HIT_LEDGER_ROW, static_cast<Int>(INSPECT_TECH_BUILDING), pMd->mapKey, tb.buildingKey);
-				else
-					pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_TECH_BUILDING), pMd->mapKey, tb.buildingKey);
+				std::string tst = effectiveTechBuildingState(tb, *pMd, rt);
+				Bool tbDone = isTechBuildingLocallyDone(tb);
+				Bool hov = contentBox.contains(mx, my) && isHovered(sx, sy, sw, rh, mx, my);
+				drawInfoCard(sx, sy, sw, rh, hov ? th.tabBgActive.toColor() : th.buttonBg.withAlpha(108),
+					hov ? th.panelBorderStrong.toColor() : th.panelBorder.withAlpha(105), hov);
+				drawTechBuildingMarker(sx + sc(22), sy + rh / 2, sc(9, 6), tst, stateRgba(tst), FALSE);
+				drawText(g_view.fontSmallBold, sx + sc(44), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+					tb.label, hov ? th.cornerTick.toColor() : th.textPrimary.toColor(), sw - sc(112));
+				drawText(g_view.fontSmallBold, sx + sw - sc(60), sy + (rh - measureTextH(g_view.fontSmallBold)) / 2,
+					tbDone ? "1/1" : "0/1", stateRgba(tst).toColor(), sc(52));
+				if (hov)
+					setHoverDetail(tb.label, "Tech Building Capture check — click to inspect or ping.", stateRgba(tst).toColor());
+				if (!isHoverPreview)
+				{
+					if (g_view.activeTab == TAB_OVERVIEW)
+						pushHit(sx, sy, sw, rh, HIT_LEDGER_ROW, static_cast<Int>(INSPECT_TECH_BUILDING), pMd->mapKey, tb.buildingKey);
+					else
+						pushHit(sx, sy, sw, rh, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_TECH_BUILDING), pMd->mapKey, tb.buildingKey);
+				}
 			}
 			sy += rh + sc(6);
 		}
@@ -5967,26 +6038,34 @@ static void drawUniversalInspectorDossier(
 	{
 		outMaxScrollPx = (std::max)(0, contentH - contentBox.h);
 		if (ioScrollPx > outMaxScrollPx) ioScrollPx = outMaxScrollPx;
+		drawScrollbar(contentBox, ioScrollPx, outMaxScrollPx, contentBox.h);
 	}
 	clearClip();
 
-	// Draw the docked 56px Quiet Hover-Detail Strip at the bottom of the inspector
-	drawInfoCard(detailBox.x, detailBox.y, detailBox.w, detailBox.h,
-		detailActive ? GameMakeColor(14, 20, 30, 140) : th.panelHeaderBg.withAlpha(115),
-		detailActive ? th.panelBorder.withAlpha(125) : th.panelBorder.withAlpha(85), FALSE, !detailActive, detailAccent);
+	// Draw the docked Hover-Detail Strip at the bottom (compact single-line idle bar; expands cleanly on hover)
+	RectI activeDetailBox = detailBox;
 	if (detailActive)
 	{
-		drawText(g_view.fontSmallBold, detailBox.x + sc(14), detailBox.y + sc(6), detailTitle, detailAccent, detailBox.w - sc(22));
-		drawText(g_view.fontMicro, detailBox.x + sc(14), detailBox.y + detailBox.h - measureTextH(g_view.fontMicro) - sc(7),
-			detailBody, th.textPrimary.toColor(), detailBox.w - sc(22));
+		Int actH = (std::max)(detailBox.h, measureTextH(g_view.fontSmallBold) + measureTextH(g_view.fontMicro) + sc(16, 10));
+		activeDetailBox.y = detailBox.y + detailBox.h - actH;
+		activeDetailBox.h = actH;
+	}
+	drawInfoCard(activeDetailBox.x, activeDetailBox.y, activeDetailBox.w, activeDetailBox.h,
+		detailActive ? GameMakeColor(14, 20, 30, 215) : th.panelHeaderBg.withAlpha(115),
+		detailActive ? th.panelBorder.withAlpha(145) : th.panelBorder.withAlpha(85), FALSE, !detailActive, detailAccent);
+	if (detailActive)
+	{
+		drawText(g_view.fontSmallBold, activeDetailBox.x + sc(14), activeDetailBox.y + sc(5, 3), detailTitle, detailAccent, activeDetailBox.w - sc(22));
+		drawText(g_view.fontMicro, activeDetailBox.x + sc(14), activeDetailBox.y + activeDetailBox.h - measureTextH(g_view.fontMicro) - sc(6, 3),
+			detailBody, th.textPrimary.toColor(), activeDetailBox.w - sc(22));
 	}
 	else
 	{
 		// Narrow displays (800x600): use the short idle hint instead of ellipsizing the long one.
 		const std::string idleShort = "Hover a defender or chip for details.";
-		const std::string idleText = (measureTextW(g_view.fontMicro, detailBody) <= detailBox.w - sc(22)) ? detailBody : idleShort;
-		drawText(g_view.fontMicro, detailBox.x + sc(14), centerTextY(g_view.fontMicro, detailBox.y, detailBox.h),
-			idleText, th.textMuted.toColor(), detailBox.w - sc(22));
+		const std::string idleText = (measureTextW(g_view.fontMicro, detailBody) <= activeDetailBox.w - sc(22)) ? detailBody : idleShort;
+		drawText(g_view.fontMicro, activeDetailBox.x + sc(14), centerTextY(g_view.fontMicro, activeDetailBox.y, activeDetailBox.h),
+			idleText, th.textMuted.toColor(), activeDetailBox.w - sc(22));
 	}
 }
 
@@ -5999,14 +6078,27 @@ static void ensureValidSelection()
 	if (g_view.snap.maps.empty()) return;
 	if (g_view.snap.maps.find(g_view.selectedMap) == g_view.snap.maps.end())
 	{
-		// Prefer first open map, else tank, else first map
+		// Prefer first open main challenge map (excluding boss), else any main map, else first map
 		for (Int i = 0; i < kMapCount; ++i)
 		{
+			if (std::string(kMapOrder[i]) == "boss") continue;
 			auto it = g_view.snap.maps.find(kMapOrder[i]);
 			if (it != g_view.snap.maps.end() && it->second.entryAllowed)
 			{
 				g_view.selectedMap = kMapOrder[i];
 				break;
+			}
+		}
+		if (g_view.snap.maps.find(g_view.selectedMap) == g_view.snap.maps.end())
+		{
+			for (Int i = 0; i < kMapCount; ++i)
+			{
+				if (std::string(kMapOrder[i]) == "boss") continue;
+				if (g_view.snap.maps.find(kMapOrder[i]) != g_view.snap.maps.end())
+				{
+					g_view.selectedMap = kMapOrder[i];
+					break;
+				}
 			}
 		}
 		if (g_view.snap.maps.find(g_view.selectedMap) == g_view.snap.maps.end())
@@ -6118,11 +6210,12 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	TheDisplay->drawFillRect(titleBarX, outer.y + (hdrH - titleBarH) / 2, sc(4, 3), titleBarH, th.panelBorderStrong.toColor());
 	drawText(g_view.fontTitle, titleBarX + sc(14, 8), centerTextY(g_view.fontTitle, outer.y, hdrH), th.title,
 		GameMakeColor(242, 246, 252, 255), sc(300));
-	Int closeW = sc(isOverlay ? 134 : 114, 72);
-	Int closeX = outer.x + outer.w - closeW - sc(14, 8);
 	// From the ESC pause menu the pause menu owns the pause: the pill returns there instead of resuming play.
 	const Bool fromPauseMenu = isOverlay && TheInGameUI && TheInGameUI->isQuitMenuVisible();
-	drawPillButton(closeX, btnY, closeW, btnH, fromPauseMenu ? "PAUSE MENU" : (isOverlay ? "RESUME" : "BACK"),
+	const char* closeLbl = fromPauseMenu ? "PAUSE MENU" : (isOverlay ? "RESUME" : "BACK");
+	Int closeW = (std::max)(sc(isOverlay ? 134 : 114, 72), measureTextW(g_view.fontBodyBold, closeLbl) + sc(26, 16));
+	Int closeX = outer.x + outer.w - closeW - sc(14, 8);
+	drawPillButton(closeX, btnY, closeW, btnH, closeLbl,
 		g_view.fontBodyBold, th.buttonBg.toColor(), th.buttonBgHover.toColor(),
 		th.panelBorderStrong.toColor(), th.textPrimary.toColor(), mx, my, HIT_CLOSE);
 
@@ -6199,32 +6292,44 @@ static void drawHeaderAndGeneralStrip(const RectI& outer, Int mx, Int my, Bool i
 	const char* tabNames[4] = { "MAP", "CAMPAIGN", "ITEMS", "HINTS" };
 	const char* tabShortNames[4] = { "MAP", "CAMP", "ITEMS", "HINTS" };
 	Int tabGap = sc(8, 4);
-	Int titleRight = titleBarX + sc(14, 8) + measureTextW(g_view.fontTitle, th.title) + sc(14, 8);
+	Int titleRight = titleBarX + sc(14, 6) + measureTextW(g_view.fontTitle, th.title) + sc(12, 6);
 	Int tabAreaL = (std::min)(outer.x + sc(332), titleRight);
 	Int tabAreaR = rightCursor - sc(6, 4);
 	Int availTabW = tabAreaR - tabAreaL;
-	Int tabW = (std::min)(sc(176, 56), (availTabW - tabGap * 3) / 4);
-	if (tabW >= sc(56, 36))
+	Int baseTabW = (std::min)(sc(176, 56), (availTabW - tabGap * 3) / 4);
+	if (baseTabW >= sc(56, 36))
 	{
-		Int totalTabsW = tabW * 4 + tabGap * 3;
+		Int tabWidths[4] = { baseTabW, baseTabW, baseTabW, baseTabW };
+		const Int campMinFullW = measureTextW(g_view.fontMicroBold, "CAMPAIGN") + sc(10, 6);
+		if (baseTabW < campMinFullW && availTabW >= campMinFullW + 3 * sc(52, 42) + tabGap * 3)
+		{
+			const Int need = campMinFullW - baseTabW;
+			const Int takeEach = (need + 2) / 3;
+			tabWidths[0] -= takeEach;
+			tabWidths[2] -= takeEach;
+			tabWidths[3] -= (need - takeEach * 2);
+			tabWidths[1] += need;
+		}
+		Int totalTabsW = tabWidths[0] + tabWidths[1] + tabWidths[2] + tabWidths[3] + tabGap * 3;
 		Int tabX = tabAreaL + (std::max)(0, (availTabW - totalTabsW) / 2);
 		for (Int ti = 0; ti < 4; ++ti)
 		{
+			const Int tabW = tabWidths[ti];
 			Bool act = (static_cast<Int>(g_view.activeTab) == ti);
 			Bool hov = isHovered(tabX, btnY, tabW, btnH, mx, my);
 			Color bg = act ? th.tabBgActive.toColor() : (hov ? th.buttonBgHover.toColor() : th.tabBg.toColor());
 			Color brd = (act || hov) ? th.panelBorderStrong.toColor() : th.panelBorder.toColor();
 			drawBevelBox(tabX, btnY, tabW, btnH, bg, brd, act || hov);
 			Color tc = (act || hov) ? th.cornerTick.toColor() : th.textPrimary.toColor();
-			const char* tabLabel = (measureTextW(g_view.fontSmallBold, tabNames[ti]) + sc(10, 6) <= tabW)
+			const char* tabLabel = (measureTextW(g_view.fontMicroBold, tabNames[ti]) + sc(8, 4) <= tabW)
 				? tabNames[ti] : tabShortNames[ti];
 			GameFont* tabFont = (measureTextW(g_view.fontBodyBold, tabLabel) + sc(14, 8) <= tabW)
 				? g_view.fontBodyBold
 				: (measureTextW(g_view.fontSmallBold, tabLabel) + sc(10, 6) <= tabW
 					? g_view.fontSmallBold
 					: g_view.fontMicroBold);
-			drawText(tabFont, tabX + sc(4, 2), centerTextY(tabFont, btnY, btnH),
-				tabLabel, tc, tabW - sc(8, 4), TRUE);
+			drawText(tabFont, tabX + sc(3, 2), centerTextY(tabFont, btnY, btnH),
+				tabLabel, tc, tabW - sc(6, 4), TRUE);
 			pushHit(tabX, btnY, tabW, btnH, HIT_TAB, ti);
 			tabX += tabW + tabGap;
 		}
@@ -6341,20 +6446,24 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	{
 		char medTitle[40];
 		std::snprintf(medTitle, sizeof(medTitle), "MEDALS  %d/%d", static_cast<Int>(snap.medalsOwned.size()), snap.medalsRequired);
-		drawText(g_view.fontHeading, body.x + sc(18), centerTextY(g_view.fontHeading, body.y, railH),
-			medTitle, th.textPrimary.toColor(), sc(210));
+		Int medTitleX = body.x + sc(18, 12);
+		Int medTitleW = measureTextW(g_view.fontHeading, medTitle);
+		drawText(g_view.fontHeading, medTitleX, centerTextY(g_view.fontHeading, body.y, railH),
+			medTitle, th.textPrimary.toColor(), sc(210, 120));
 
-		Int railCy = body.y + railH / 2 - sc(10);
-		Int startX = body.x + sc(232);
-		Int bossX = body.x + leftW - sc(58);
-		Int stepX = (std::max)(sc(48), (bossX - sc(72) - startX) / 6);
+		Int railCy = body.y + railH / 2 - sc(10, 7);
+		Int medR = sc(19, 12);
+		Int bossR = sc(23, 15);
+		Int startX = medTitleX + medTitleW + medR + sc(26, 16);
+		Int bossX = body.x + leftW - bossR - sc(26, 18);
+		Int stepX = (std::max)(sc(40, 32), (bossX - bossR - medR - sc(22, 12) - startX) / 6);
 		Int lastMedalX = startX + 6 * stepX;
 
 		TheDisplay->drawLine(startX, railCy, lastMedalX, railCy, 5.0f * strokeUnit(), th.pinHalo.toColor());
 		TheDisplay->drawLine(startX, railCy, lastMedalX, railCy, 2.5f * strokeUnit(), th.panelBorderStrong.toColor());
 		drawDashedLine(lastMedalX, railCy, bossX, railCy, 2.5f * strokeUnit(), th.factionBoss.toColor(), sc(8), sc(5));
 
-		Int medR = sc(19, 13);
+		static const char* const kMedalCompactCodes[7] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin" };
 		for (Int i = 0; i < 7; ++i)
 		{
 			std::string mk = kMapOrder[i];
@@ -6365,19 +6474,22 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			Bool pin = (pinned == mt);
 			if (hov) hoveredTarget = mt;
 			drawMedalSocket(mxp, railCy, medR, owned, factionRgbaForKey(mk), hov, pin);
-			drawTextEx(g_view.fontMicroBold, mxp - sc(48), railCy + medR + sc(4), kMapShortCodes[i],
-				owned ? th.cornerTick.toColor() : th.textSecondary.toColor(), sc(96), TRUE, FALSE);
+			Int medLblW = (std::max)(stepX + sc(4, 2), sc(48, 36));
+			const char* medLbl = (measureTextW(g_view.fontMicroBold, kMapShortCodes[i]) <= medLblW)
+				? kMapShortCodes[i] : kMedalCompactCodes[i];
+			drawTextEx(g_view.fontMicroBold, mxp - medLblW / 2, railCy + medR + sc(4, 3), medLbl,
+				owned ? th.cornerTick.toColor() : th.textSecondary.toColor(), medLblW, TRUE, FALSE);
 			pushHit(mxp - medR - sc(8), railCy - medR - sc(8), (medR + sc(8)) * 2, (medR + sc(8)) * 2,
 				HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_MEDAL), mk);
 		}
 
-		Int bossR = sc(23, 16);
 		InspectTarget bt; bt.kind = INSPECT_BOSS_GATE; bt.strArg = "boss";
 		Bool bHov = (mx - bossX) * (mx - bossX) + (my - railCy) * (my - railCy) <= (bossR + sc(10)) * (bossR + sc(10));
 		Bool bPin = (pinned == bt);
 		if (bHov) hoveredTarget = bt;
 		drawBossGateHex(bossX, railCy, bossR, static_cast<Int>(snap.medalsOwned.size()), snap.medalsRequired, bHov, bPin);
-		drawTextEx(g_view.fontMicroBold, bossX - sc(28), railCy + bossR + sc(4), "BOSS", th.factionBoss.toColor(), sc(56), TRUE, FALSE);
+		Int bossLblW = sc(80, 48);
+		drawTextEx(g_view.fontMicroBold, bossX - bossLblW / 2, railCy + bossR + sc(4, 3), "BOSS", th.factionBoss.toColor(), bossLblW, TRUE, FALSE);
 		pushHit(bossX - bossR - sc(8), railCy - bossR - sc(8), (bossR + sc(8)) * 2, (bossR + sc(8)) * 2,
 			HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_BOSS_GATE), "boss");
 	}
@@ -6392,8 +6504,8 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	RectI listBox{ matPanel.x + pad, matPanel.y + pad, matPanel.w - pad * 2, matPanel.h - pad * 2 };
 	setClip(listBox);
 
-	Int rowGap = sc(8, 5);
-	Int rowH = (std::max)(sc(74, 54), (listBox.h - rowGap * (kMapCount - 1)) / kMapCount);
+	Int rowGap = sc(8, 4);
+	Int rowH = (std::max)(sc(74, 46), (listBox.h - rowGap * (kMapCount - 1)) / kMapCount);
 	Int sy = listBox.y - g_view.overallListScrollPx;
 	Int startSy = sy;
 
@@ -6432,7 +6544,7 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			pushHit(listBox.x, sy, listBox.w, rowH, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_MAP_SUMMARY), mk);
 
 		// Right-aligned MAP > button (hidden on narrow widths so mission names stay readable)
-		Int bH = sc(42, 30);
+		Int bH = (std::min)(rowH - 8, sc(42, 28));
 		Int bY = sy + (rowH - bH) / 2;
 		Int xMapBtn = showRowMapBtn ? (listBox.x + listBox.w - mapBtnW - sc(12)) : (listBox.x + listBox.w - sc(8));
 		if (showRowMapBtn && sy + rowH > listBox.y && sy < listBox.y + listBox.h)
@@ -6509,7 +6621,7 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 		Int xGates = xStat - gateBlockW - sc(16);
 		const char* gLbls[3] = { "OPEN", "HOLD", "WIN" };
 		Bool gOk[3] = { rt && rt->entryAllowed && rt->opening, rt && rt->entryAllowed && rt->hold, rt && rt->entryAllowed && rt->win };
-		Int gH = sc(40, 28);
+		Int gH = (std::min)(rowH - 8, sc(40, 28));
 		Int gY = sy + (rowH - gH) / 2;
 		for (Int gi = 0; gi < 3; ++gi)
 		{
@@ -6530,13 +6642,14 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 		}
 
 		// Left: BIG 20px Bold Mission Name + visual r=7 camp/HQ tokens underneath
-		Int xName = listBox.x + sc(18);
-		Int nameW = xGates - xName - sc(12);
-		drawText(g_view.fontBodyBold, xName, sy + sc(10), md.label,
+		Int xName = listBox.x + sc(18, 12);
+		Int nameW = xGates - xName - sc(12, 8);
+		Int namePadT = (rowH >= 56) ? sc(10, 6) : 4;
+		drawText(g_view.fontBodyBold, xName, sy + namePadT, md.label,
 			rowHov ? th.cornerTick.toColor() : (entryOpen ? th.textPrimary.toColor() : th.textSecondary.toColor()), nameW);
 
-		Int dotX = xName + sc(9);
-		Int dotY = sy + rowH - sc(18);
+		Int dotX = xName + sc(9, 6);
+		Int dotY = sy + rowH - ((rowH >= 56) ? sc(18, 12) : 11);
 		for (size_t ci = 0; ci < md.camps.size(); ++ci)
 		{
 			if (dotX + sc(16) > xGates - sc(8)) break;
@@ -6652,15 +6765,16 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	Int pad = sc(12, 8);
 	Int curY = body.y + pad;
 
-	// Row 1: 8 BIG Zero Hour Challenge Map Switcher Buttons (48px tall, up to 8-char names!)
+	// Row 1: 7 Main Zero Hour Challenge Map Switcher Buttons (Boss General lives on the Campaign tab)
+	constexpr Int kMapBarCount = 7;
 	Int swH = sc(48, 34);
 	Int swGap = sc(6, 3);
-	Int swW = (leftW - pad * 2 - swGap * (kMapCount - 1)) / kMapCount;
-	const char* mapBarNames[kMapCount] = { "AirForce", "Laser", "SuperWep", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
-	const char* mapBarShortNames[kMapCount] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin", "Boss" };
-	const char* mapBarCodeNames[kMapCount] = { "AIR", "LASR", "SUPW", "TANK", "NUKE", "STLH", "TOXN", "BOSS" };
-	const char* mapBarTinyNames[kMapCount] = { "AIR", "LAS", "SUP", "TNK", "NUK", "STL", "TOX", "BOS" };
-	for (Int i = 0; i < kMapCount; ++i)
+	Int swW = (leftW - pad * 2 - swGap * (kMapBarCount - 1)) / kMapBarCount;
+	const char* mapBarNames[kMapBarCount] = { "AirForce", "Laser", "SuperWep", "Tank", "Nuke", "Stealth", "Toxin" };
+	const char* mapBarShortNames[kMapBarCount] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin" };
+	const char* mapBarCodeNames[kMapBarCount] = { "AIR", "LASR", "SUPW", "TANK", "NUKE", "STLH", "TOXN" };
+	const char* mapBarTinyNames[kMapBarCount] = { "AIR", "LAS", "SUP", "TNK", "NUK", "STL", "TOX" };
+	for (Int i = 0; i < kMapBarCount; ++i)
 	{
 		std::string mk = kMapOrder[i];
 		Bool sel = (mk == g_view.selectedMap);
@@ -7058,6 +7172,10 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			drawHintBadge(cxp, cyp, frr, hintRgba(campHintFlags).toColor(), g_view.fontMicro);
 
 		Int belowY = cyp + frr + sc(7);
+		const Int clampL = (std::max)(vp.x, mapR.x);
+		const Int clampR = (std::min)(vp.x + vp.w, mapR.x + mapR.w);
+		const Int clampT = (std::max)(vp.y, mapR.y);
+		const Int clampB = (std::min)(vp.y + vp.h, mapR.y + mapR.h);
 		if (matches && th.showUnitPipsOnMap && tot > 0 && !cleared)
 		{
 			// Defender strip: one segment per real defender (per_camp = fused block + a single check box)
@@ -7066,9 +7184,9 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			if (defN <= 0) defN = tot;
 			Int stripW, stripHt;
 			countStripSize(defN, tot, perCampMode, stripW, stripHt);
-			// keep the strip inside the map viewport: slide sideways at the edges, flip above the token at the bottom
-			const Int stripCx = (std::max)(vp.x + stripW / 2 + 2, (std::min)(vp.x + vp.w - stripW / 2 - 2, cxp));
-			const Bool flipAbove = (belowY + stripHt > vp.y + vp.h - 2) && (cyp - frr - sc(7) - stripHt > vp.y + 2);
+			// keep the strip inside the rendered map frame: slide sideways at the edges, flip above the token at the bottom
+			const Int stripCx = (std::max)(clampL + stripW / 2 + 2, (std::min)(clampR - stripW / 2 - 2, cxp));
+			const Bool flipAbove = (belowY + stripHt > clampB - 3) && (cyp - frr - sc(7) - stripHt > clampT + 2);
 			const Int stripTop = flipAbove ? (cyp - frr - sc(7) - stripHt) : belowY;
 			const Int stripH = drawCountStrip(stripCx, stripTop, defN, tot, conf, (std::max)(0, sav - conf),
 				perCampMode, countChipRemColor(st, scCol), (st == "red") ? GameMakeColor(238, 96, 92, 255) : scCol.toColor());
@@ -7086,12 +7204,61 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			std::string lbl = cd.displayName;
 			Int lw = (std::min)(sc(280), measureTextW(g_view.fontSmallBold, lbl) + sc(22));
 			Int lh = measureTextH(g_view.fontSmallBold) + sc(8);
-			Int lx = cxp - lw / 2;
-			if (lx < vp.x + 4) lx = vp.x + 4;
-			if (lx + lw > vp.x + vp.w - 4) lx = vp.x + vp.w - lw - 4;
-			Int ly = (belowY + sc(3) + lh < vp.y + vp.h - sc(6)) ? belowY + sc(3) : (cyp - frr - lh - sc(12));
-			drawBevelBox(lx, ly, lw, lh, th.tagBg.toColor(), th.panelBorderStrong.toColor(), FALSE, FALSE, scCol.toColor());
-			drawText(g_view.fontSmallBold, lx + sc(12), centerTextY(g_view.fontSmallBold, ly, lh), lbl, th.textPrimary.toColor(), lw - sc(18));
+			const auto clampBoxX = [&](Int rawX) -> Int {
+				return (std::max)(clampL + 4, (std::min)(clampR - lw - 4, rawX));
+			};
+			const auto overlapsNeighborCamp = [&](Int bx, Int by) -> Bool {
+				for (size_t oci = 0; oci < md.camps.size(); ++oci)
+				{
+					if (oci == ci) continue;
+					const CampData& oc = md.camps[oci];
+					Int ocx, ocy;
+					worldToScreen(mapR, md.worldWidth, md.worldHeight, oc.x, oc.y, ocx, ocy);
+					const CampPairState* ops = activePairStateForCamp(oc, md.mapKey);
+					const std::vector<UnitCheckData>& oUnits = (ops && !ops->units.empty()) ? ops->units : oc.units;
+					Int oTot, oSav, oConf, oRem, oHnt;
+					computeLiveCampCounts(oc, oTot, oSav, oConf, oRem, oHnt, md.mapKey);
+					Int oDefN = static_cast<Int>(oUnits.size());
+					if (oDefN <= 0) oDefN = (std::max)(1, oTot);
+					Int oStripW = 0, oStripH = 0;
+					if (th.showUnitPipsOnMap && oTot > 0)
+						countStripSize(oDefN, oTot, oc.checkMode == "per_camp", oStripW, oStripH);
+					const Int halfW = (std::max)(basePinR + 2, oStripW / 2 + 2);
+					const Int topY = ocy - basePinR - 2;
+					const Int botY = ocy + basePinR + (oStripH > 0 ? (sc(7) + oStripH + 2) : 2);
+					if (ocx + halfW >= bx && ocx - halfW <= bx + lw && botY >= by && topY <= by + lh)
+						return TRUE;
+				}
+				return FALSE;
+			};
+
+			Int lx = clampBoxX(cxp - lw / 2);
+			Int lyBelow = belowY + sc(3);
+			Int lyAbove = cyp - frr - lh - sc(12);
+			const Int candidates[5][2] = {
+				{ lx, lyBelow },
+				{ clampBoxX(cxp - lw + frr), lyBelow },
+				{ cxp + frr + sc(10, 6), (std::max)(clampT + 4, (std::min)(clampB - lh - 4, cyp - lh / 2)) },
+				{ cxp - frr - sc(10, 6) - lw, (std::max)(clampT + 4, (std::min)(clampB - lh - 4, cyp - lh / 2)) },
+				{ lx, lyAbove },
+			};
+			Int chosenX = lx;
+			Int chosenY = (lyBelow + lh < clampB - sc(4)) ? lyBelow : (std::max)(clampT + 4, lyAbove);
+			for (Int ciCand = 0; ciCand < 5; ++ciCand)
+			{
+				const Int cxCand = candidates[ciCand][0];
+				const Int cyCand = candidates[ciCand][1];
+				if (cxCand < clampL + 3 || cxCand + lw > clampR - 3) continue;
+				if (cyCand < clampT + 3 || cyCand + lh > clampB - 3) continue;
+				if (!overlapsNeighborCamp(cxCand, cyCand))
+				{
+					chosenX = cxCand;
+					chosenY = cyCand;
+					break;
+				}
+			}
+			drawBevelBox(chosenX, chosenY, lw, lh, th.tagBg.toColor(), th.panelBorderStrong.toColor(), FALSE, FALSE, scCol.toColor());
+			drawText(g_view.fontSmallBold, chosenX + sc(12), centerTextY(g_view.fontSmallBold, chosenY, lh), lbl, th.textPrimary.toColor(), lw - sc(18));
 		}
 
 		if (vp.contains(cxp, cyp))
@@ -7260,6 +7427,7 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	Bool canAffordHint = (showHintBtn && (snap.hintCost == 0 || snap.hintPoints >= snap.hintCost));
 	char hLbl[48];
 	if (confirmingHint) std::snprintf(hLbl, sizeof(hLbl), "CONFIRM?");
+	else if (snap.hintCost > 0 && !canAffordHint) std::snprintf(hLbl, sizeof(hLbl), "HINT %d/%d", snap.hintPoints, snap.hintCost);
 	else if (snap.hintCost > 0) std::snprintf(hLbl, sizeof(hLbl), "HINT (%d)", snap.hintCost);
 	else std::snprintf(hLbl, sizeof(hLbl), "HINT");
 
@@ -7372,8 +7540,10 @@ static void drawItemsTab(const RectI& body, Int mx, Int my)
 			if (snap.items[i].category == catKeys[ci]) bucket.push_back(&snap.items[i]);
 		if (bucket.empty()) continue;
 
-		drawText(g_view.fontBodyBold, scrollBox.x, sy + sc(2), catTitles[ci], th.textPrimary.toColor(), scrollBox.w);
-		sy += measureTextH(g_view.fontBodyBold) + sc(6);
+		const Int catHdrH = measureTextH(g_view.fontBodyBold);
+		if (sy >= scrollBox.y && sy + catHdrH <= scrollBox.y + scrollBox.h)
+			drawText(g_view.fontBodyBold, scrollBox.x, sy + sc(2), catTitles[ci], th.textPrimary.toColor(), scrollBox.w);
+		sy += catHdrH + sc(6);
 
 		for (size_t bi = 0; bi < bucket.size(); ++bi)
 		{
@@ -7381,7 +7551,7 @@ static void drawItemsTab(const RectI& body, Int mx, Int my)
 			Int r = static_cast<Int>(bi) / cols;
 			Int tx = scrollBox.x + c * (tileW + tGap);
 			Int ty = sy + r * (tileH + tGap);
-			if (ty + tileH >= scrollBox.y - 4 && ty <= scrollBox.y + scrollBox.h + 4)
+			if (ty >= scrollBox.y && ty + tileH <= scrollBox.y + scrollBox.h)
 			{
 				const TrackableItemData& it = *bucket[bi];
 				Int added = countInVec(g_view.virtualAdd, it.name);
@@ -7435,15 +7605,27 @@ static void drawItemsTab(const RectI& body, Int mx, Int my)
 	ry += measureTextH(g_view.fontMicroBold) + sc(5);
 	const char* cVals[3] = { "tight", "standard", "comfortable" };
 	const char* cLbls[3] = { "STRICT", "STANDARD", "RELAXED" };
-	Int cw = (rw - sc(12)) / 3;
+	const Int cGap = sc(4, 3);
+	const Int cTextW0 = measureTextW(g_view.fontMicroBold, cLbls[0]);
+	const Int cTextW1 = measureTextW(g_view.fontMicroBold, cLbls[1]);
+	const Int cTextW2 = measureTextW(g_view.fontMicroBold, cLbls[2]);
+	const Int cExtraTotal = (std::max)(0, (rw - cGap * 2) - (cTextW0 + cTextW1 + cTextW2));
+	Int cWidths[3] = {
+		cTextW0 + cExtraTotal / 3,
+		cTextW1 + cExtraTotal / 3,
+		0,
+	};
+	cWidths[2] = (rw - cGap * 2) - cWidths[0] - cWidths[1];
 	Int ch = sc(38, 28);
+	Int cxRun = sx + pad;
 	for (Int i = 0; i < 3; ++i)
 	{
 		Bool act = (snap.activeComfort == cVals[i]);
-		drawPillButton(sx + pad + i * (cw + sc(4)), ry, cw, ch, cLbls[i], g_view.fontMicroBold,
+		drawPillButton(cxRun, ry, cWidths[i], ch, cLbls[i], g_view.fontMicroBold,
 			act ? th.tabBgActive.toColor() : th.tabBg.toColor(), th.buttonBgHover.toColor(),
 			act ? th.whatIfBorder.toColor() : th.panelBorder.toColor(), act ? th.cornerTick.toColor() : th.textPrimary.toColor(),
 			mx, my, HIT_WHATIF_COMFORT, 0, cVals[i]);
+		cxRun += cWidths[i] + cGap;
 	}
 	ry += ch + sc(12);
 
@@ -7481,8 +7663,13 @@ static void drawItemsTab(const RectI& body, Int mx, Int my)
 		if (ry + cardH > body.y + body.h - pad) break;
 		const NextBestUnlockData& nb = snap.nextBest[i];
 		drawBevelBox(sx + pad, ry, rw, cardH, th.buttonBg.toColor(), th.hintProgression.withAlpha(185));
-		Int pbW = sc(80, 58);
-		drawText(g_view.fontSmallBold, sx + pad + sc(10), ry + sc(7), prettyItemLabel(nb.itemName, "", FALSE), GameMakeColor(244, 248, 255, 255), rw - pbW - sc(20));
+		Int pbW = sc(80, 56);
+		Int nbMaxW = rw - pbW - sc(20, 14);
+		std::string nbLbl = prettyItemLabel(nb.itemName, "", FALSE);
+		if (measureTextW(g_view.fontSmallBold, nbLbl) > nbMaxW && nbLbl.compare(0, 15, "Mission Entry: ") == 0)
+			nbLbl = "Entry: " + nbLbl.substr(15);
+		GameFont* nbFont = (measureTextW(g_view.fontSmallBold, nbLbl) <= nbMaxW) ? g_view.fontSmallBold : g_view.fontMicroBold;
+		drawText(nbFont, sx + pad + sc(10, 7), ry + sc(7, 5), nbLbl, GameMakeColor(244, 248, 255, 255), nbMaxW);
 		std::ostringstream sub;
 		sub << "+" << nb.checksOpened << " checks";
 		for (size_t gi = 0; gi < nb.gatesOpened.size() && gi < 2; ++gi)
@@ -7536,7 +7723,7 @@ static void drawLedgerTab(const RectI& body, Int mx, Int my)
 	for (Int i = 0; i < kMapCount; ++i)
 	{
 		Bool act = (g_view.ledgerMapFilter == kMapOrder[i]);
-		Int w = sc(92, 62);
+		Int w = (std::max)(sc(70, 44), measureTextW(g_view.fontMicroBold, kMapShortCodes[i]) + sc(18, 10));
 		drawPillButton(fx, curY, w, pH, kMapShortCodes[i], g_view.fontMicroBold,
 			act ? th.tabBgActive.toColor() : th.tabBg.toColor(), th.buttonBgHover.toColor(),
 			act ? factionRgbaForKey(kMapOrder[i]).toColor() : th.panelBorder.withAlpha(150),

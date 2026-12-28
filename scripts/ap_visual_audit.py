@@ -60,9 +60,16 @@ SHELL_TARGETS: tuple[str, ...] = (
     "check-tracker",
     "mission-intel",
 )
+LOGIC_TAB_TARGETS: tuple[str, ...] = (
+    "logic-campaign",
+    "logic-campaign-boss",
+    "logic-items",
+    "logic-hints",
+)
 SHELL_RESOLUTIONS: tuple[tuple[int, int], ...] = (
     (800, 600),
     (1280, 720),
+    (2560, 1440),
 )
 
 
@@ -386,7 +393,7 @@ def _generate_populated_session(
         checked_locs.append(int(tank_tbs[0]["apLocationId"]))
         checked_keys.append(str(tank_tbs[0]["runtimeKey"]))
 
-    # Mixed unlock state: War Factories + Tanks + unpaused Production/Vehicle Discount unlocked;
+    # Mixed unlock state: War Factories + Tanks + unpaused Production/Vehicle Discount + 1 Victory Medal unlocked;
     # Airfields / Superweapons / Base Defenses remain locked for visual padlock inspection.
     received_batch = [
         [270190006, -2, 0, 1],  # Playable General: toxin
@@ -399,9 +406,81 @@ def _generate_populated_session(
         [270100407, 1006, 1, 1],  # Progressive Supply Income
         [270100408, 1007, 1, 1],  # Progressive Supply Reserve
         [270100321, 1008, 1, 1],  # Free Capture Building (for Tech Building checks)
+        [270100100, 1009, 1, 1],  # Air Force General Medal (populates 1/7 medal socket + Boss Gate progress)
     ]
 
-    server = bridge_rt._MultiItemMockAPServer(slot_data, received_batch)
+    # Build 3 real AP Hint entries on unchecked locations so MAP & HINTS tabs show genuine AP hints via Bridge.
+    mock_hints: list[dict[str, Any]] = []
+    if len(tank_map.get("clusters") or []) >= 2:
+        c1 = tank_map["clusters"][1]
+        c1_loc = None
+        if pair_specific_camps:
+            pc1 = (c1.get("pairChecks") or {}).get("toxin")
+            if pc1 and pc1.get("clearApLocationId"):
+                c1_loc = int(pc1["clearApLocationId"])
+        elif c1.get("units"):
+            c1_loc = int(c1["units"][0]["apLocationId"])
+        if c1_loc:
+            mock_hints.append(
+                {
+                    "finding_player": 1,
+                    "receiving_player": 1,
+                    "location": c1_loc,
+                    "item": 270100016,  # Shared Airfields
+                    "item_flags": 1,    # Progression
+                    "found": False,
+                }
+            )
+    if len(tank_tbs) >= 2 and tank_tbs[1].get("apLocationId"):
+        mock_hints.append(
+            {
+                "finding_player": 1,
+                "receiving_player": 1,
+                "location": int(tank_tbs[1]["apLocationId"]),
+                "item": 270100020,  # Superweapon Buildings
+                "item_flags": 1,    # Progression
+                "found": False,
+            }
+        )
+    af_map = (slot_data.get("maps") or {}).get("air_force") or {}
+    if af_map.get("clusters"):
+        afc0 = af_map["clusters"][0]
+        af_loc = None
+        if pair_specific_camps:
+            af_pc = (afc0.get("pairChecks") or {}).get("toxin")
+            if af_pc and af_pc.get("clearApLocationId"):
+                af_loc = int(af_pc["clearApLocationId"])
+        elif afc0.get("units"):
+            af_loc = int(afc0["units"][0]["apLocationId"])
+        if af_loc:
+            mock_hints.append(
+                {
+                    "finding_player": 1,
+                    "receiving_player": 1,
+                    "location": af_loc,
+                    "item": 270100006,  # Progressive Starting Money
+                    "item_flags": 2,    # Useful
+                    "found": False,
+                }
+            )
+
+    class _VisualMockAPServer(bridge_rt._MultiItemMockAPServer):
+        def _dispatch(self, conn: Any, pkt: dict) -> None:
+            if pkt.get("cmd") == "Get":
+                keys = pkt.get("keys", [])
+                self._send(
+                    conn,
+                    [
+                        {
+                            "cmd": "Retrieved",
+                            "keys": {k: (mock_hints if k.startswith("_read_hints_") else None) for k in keys},
+                        }
+                    ],
+                )
+                return
+            super()._dispatch(conn, pkt)
+
+    server = _VisualMockAPServer(slot_data, received_batch)
     from worlds.generalszh import items as ap_items
     server.item_name_to_id.update({k: int(v) for k, v in ap_items.ITEM_NAME_TO_ID.items()})
     extra_locs = set(server.all_loc_ids)
@@ -446,7 +525,8 @@ def _generate_populated_session(
                 )
                 bridge_rt._wait_json(
                     inbound_path,
-                    lambda d: len(d.get("receivedItems") or []) >= len(received_batch),
+                    lambda d: (len(d.get("receivedItems") or []) + len(d.get("receivedVictoryMedals") or []))
+                    >= len(received_batch),
                     timeout_s=10.0,
                 )
                 bridge_rt._wait_json(
@@ -692,18 +772,20 @@ def _normalize_manifest_record(record: dict[str, Any], shots_dir: Path = VISUAL_
 
 def _manifest_record_sort_key(record: dict[str, Any]) -> tuple[int, str, int, int, str]:
     res = str(record.get("resolution") or "")
-    res_rank = {"800x600": 0, "1280x720": 1, "qol": 2}.get(res, 3)
+    res_rank = {"800x600": 0, "1280x720": 1, "2560x1440": 2, "qol": 3}.get(res, 4)
     sess = str(record.get("session") or "default")
     sess_rank = 0 if sess == "default" else (1 if sess == "pair-camps" else 2)
     tgt = str(record.get("target") or "")
-    if tgt in SHELL_TARGETS:
-        tgt_rank = SHELL_TARGETS.index(tgt)
-    elif tgt == "ingame_hud_controlbar":
-        tgt_rank = len(SHELL_TARGETS) + 1
-    elif tgt == "ingame_f9_overlay":
-        tgt_rank = len(SHELL_TARGETS) + 2
-    else:
-        tgt_rank = len(SHELL_TARGETS) + 10
+    all_order = (
+        *SHELL_TARGETS,
+        *LOGIC_TAB_TARGETS,
+        "ingame_hud_controlbar",
+        "ingame_f9_overlay",
+        "ingame_pause_menu",
+        "ingame_pause_menu_aplogicmap",
+        "ingame_pause_menu_returned",
+    )
+    tgt_rank = all_order.index(tgt) if tgt in all_order else (len(all_order) + 10)
     return (res_rank, res, sess_rank, tgt_rank, str(record.get("targetId") or ""))
 
 
@@ -874,7 +956,7 @@ def cmd_capture_shell(args: argparse.Namespace) -> int:
             review_flag.write_text(f"{target}\n", encoding="ascii")
             cmd = [
                 str(exe),
-                "-win",
+                *_window_cli_flags(w, h),
                 "-noaudio",
                 "-quickstart",
                 "-noshellmap",
@@ -985,6 +1067,52 @@ except Exception:
     pass
 
 
+def _primary_monitor_size() -> tuple[int, int]:
+    return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+
+
+def _window_cli_flags(w: int, h: int) -> list[str]:
+    mon_w, mon_h = _primary_monitor_size()
+    if w >= mon_w and h >= mon_h:
+        return ["-win", "-borderless"]
+    return ["-win"]
+
+
+def _logic_ui_scale(w: int, h: int) -> float:
+    eff_w = max(640, int(w))
+    eff_h = max(480, int(h))
+    sy = eff_h / 1080.0
+    sx = eff_w / 1920.0
+    s = min(sy, sx * 1.12) if sy < 1.0 else sy
+    return max(0.48, s)
+
+
+def _logic_sc(w: int, h: int, px1080: int, min_px: int = 1) -> int:
+    import math
+    return max(min_px, int(math.floor(px1080 * _logic_ui_scale(w, h) + 0.5)))
+
+
+def _logic_map_boss_hex_xy(w: int, h: int) -> tuple[int, int]:
+    margin = _logic_sc(w, h, 28, 8)
+    outer_w = w - margin * 2
+    hdr_h = max(_logic_sc(w, h, 78, 48), int(round(36 * _logic_ui_scale(w, h))) + _logic_sc(w, h, 16, 10))
+    gap = _logic_sc(w, h, 12, 10)
+    body_y = margin + hdr_h + gap
+    insp_w = max(_logic_sc(w, h, 440, 310), int(outer_w * 0.42))
+    left_w = outer_w - insp_w - gap
+    rail_h = _logic_sc(w, h, 96, 72)
+    boss_x = margin + left_w - _logic_sc(w, h, 58)
+    rail_cy = body_y + rail_h // 2 - _logic_sc(w, h, 10)
+    return boss_x, rail_cy
+
+
+def _logic_map_launch_xy(w: int, h: int) -> tuple[int, int]:
+    margin = _logic_sc(w, h, 28, 8)
+    pad = _logic_sc(w, h, 12, 8)
+    foot_h = _logic_sc(w, h, 48, 36)
+    return int(w * 0.85), h - margin - pad - foot_h // 2
+
+
 class _POINT(ctypes.Structure):
     _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
 
@@ -1077,20 +1205,179 @@ def _grab_client_png(hwnd: int, out_png: Path, pid: int | None = None) -> dict[s
     return _image_stats(out_png)
 
 
-def cmd_capture_ingame(args: argparse.Namespace) -> int:
+def _move_client_xy(hwnd: int, cx: int, cy: int) -> None:
+    _focus_window(hwnd)
+    l, t, _, _ = _client_screen_rect(hwnd)
+    user32.SetCursorPos(l + cx, t + cy)
+    time.sleep(0.10)
+
+
+def cmd_capture_logic_tabs(args: argparse.Namespace) -> int:
     exe = VISUAL_RUNTIME_DIR / "generalszh.exe"
     if not exe.is_file():
         raise FileNotFoundError(f"Staged exe missing at {exe}; run 'stage' first")
 
-    w, h = 1280, 720
-    run_dir = VISUAL_RUNS_DIR / "ingame_1280x720"
+    resolutions = SHELL_RESOLUTIONS
+    if args.resolutions:
+        resolutions = tuple(
+            (int(p.split("x")[0]), int(p.split("x")[1]))
+            for p in args.resolutions.split(",")
+            if p.strip()
+        )
+    session_mode = getattr(args, "session", "default")
+    session_dir = VISUAL_SESSION_PAIR_DIR if session_mode == "pair-camps" else VISUAL_SESSION_DIR
+    name_suffix = "-pair9" if session_mode == "pair-camps" else ""
+
+    review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
+    review_flag.parent.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+
+    for w, h in resolutions:
+        run_dir = VISUAL_RUNS_DIR / f"logic_tabs_{w}x{h}{name_suffix}"
+        user_data_dir = run_dir / "UserData"
+        _seed_user_data_dir(user_data_dir, session_dir=session_dir)
+        review_flag.write_text("mission-intel\n", encoding="ascii")
+        cmd = [
+            str(exe),
+            *_window_cli_flags(w, h),
+            "-noaudio",
+            "-quickstart",
+            "-noshellmap",
+            "-xres",
+            str(w),
+            "-yres",
+            str(h),
+            "-userDataDir",
+            str(user_data_dir),
+        ]
+        print(f"[VISUAL-AUDIT] Capturing Logic Map tabs at {w}x{h} (session={session_mode}) ...", flush=True)
+        t0 = time.monotonic()
+        proc: subprocess.Popen | None = None
+        try:
+            with (run_dir / "stdout.log").open("wb") as out_f, (run_dir / "stderr.log").open("wb") as err_f:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(VISUAL_RUNTIME_DIR),
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_f,
+                    stderr=err_f,
+                )
+                deadline = time.monotonic() + float(args.timeout)
+                hwnd: int | None = None
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        raise RuntimeError(f"generalszh.exe exited early with code {proc.returncode}")
+                    if hwnd is None:
+                        hwnd = _find_window_for_pid(proc.pid)
+                    if hwnd and _find_engine_screenshots(user_data_dir):
+                        break
+                    time.sleep(0.25)
+                if not hwnd:
+                    raise RuntimeError(f"Could not locate visible generalszh.exe window at {w}x{h}")
+                review_flag.unlink(missing_ok=True)
+                time.sleep(0.6)
+
+                # 1) CAMPAIGN tab (KEY_2)
+                _send_vk(hwnd, 0x32)
+                _move_client_xy(hwnd, 4, 4)
+                time.sleep(0.45)
+                camp_png = VISUAL_SHOTS_DIR / f"{w}x{h}" / f"logic-campaign{name_suffix}.png"
+                camp_st = _grab_client_png(hwnd, camp_png, pid=proc.pid)
+
+                # 2) CAMPAIGN tab with China Boss Gate hex pinned (auto-locate actual purple Boss hex centroid from camp_png!)
+                bx, by = _logic_map_boss_hex_xy(w, h)
+                try:
+                    with Image.open(camp_png) as cim:
+                        crgb = cim.convert("RGB")
+                        pts = [
+                            (px, py)
+                            for py in range(max(0, int(h * 0.08)), min(h, int(h * 0.28)))
+                            for px in range(max(0, int(w * 0.42)), min(w, int(w * 0.62)))
+                            for r, g, b in (crgb.getpixel((px, py)),)
+                            if r > 140 and b > 190 and r > g + 30
+                        ]
+                        if pts:
+                            bx = sum(p[0] for p in pts) // len(pts)
+                            by = sum(p[1] for p in pts) // len(pts)
+                except Exception:
+                    pass
+                _click_client_xy(hwnd, bx, by)
+                _move_client_xy(hwnd, 4, 4)
+                time.sleep(0.45)
+                boss_png = VISUAL_SHOTS_DIR / f"{w}x{h}" / f"logic-campaign-boss{name_suffix}.png"
+                boss_st = _grab_client_png(hwnd, boss_png, pid=proc.pid)
+
+                # 3) ITEMS tab (KEY_3)
+                _send_vk(hwnd, 0x33)
+                _move_client_xy(hwnd, 4, 4)
+                time.sleep(0.45)
+                items_png = VISUAL_SHOTS_DIR / f"{w}x{h}" / f"logic-items{name_suffix}.png"
+                items_st = _grab_client_png(hwnd, items_png, pid=proc.pid)
+
+                # 4) HINTS tab (KEY_4)
+                _send_vk(hwnd, 0x34)
+                _move_client_xy(hwnd, 4, 4)
+                time.sleep(0.45)
+                hints_png = VISUAL_SHOTS_DIR / f"{w}x{h}" / f"logic-hints{name_suffix}.png"
+                hints_st = _grab_client_png(hwnd, hints_png, pid=proc.pid)
+
+                elapsed = round(time.monotonic() - t0, 2)
+                for tgt_name, png_p, st in (
+                    ("logic-campaign", camp_png, camp_st),
+                    ("logic-campaign-boss", boss_png, boss_st),
+                    ("logic-items", items_png, items_st),
+                    ("logic-hints", hints_png, hints_st),
+                ):
+                    ok = bool(st["nonBlank"] and st["width"] == w and st["height"] == h)
+                    print(
+                        f"  -> {'PASS' if ok else 'FAIL'} | {w}x{h} {tgt_name}{name_suffix} | "
+                        f"colors={st['uniqueSampleColors']} | lum={st['meanLuminance']} | {png_p}",
+                        flush=True,
+                    )
+                    results.append(
+                        {
+                            "targetId": f"{w}x{h}/{tgt_name}{name_suffix}",
+                            "file": f"{w}x{h}/{tgt_name}{name_suffix}.png",
+                            "resolution": f"{w}x{h}",
+                            "target": tgt_name,
+                            "session": session_mode,
+                            "passed": ok,
+                            "elapsedSeconds": elapsed,
+                            "pngPath": str(png_p),
+                            **st,
+                        }
+                    )
+        finally:
+            _kill_proc_tree(proc)
+            review_flag.unlink(missing_ok=True)
+
+    leftover = _count_running_generals()
+    manifest_path = VISUAL_SHOTS_DIR / "manifest.json"
+    manifest = merge_screenshot_manifest(
+        manifest_path,
+        results,
+        shots_dir=VISUAL_SHOTS_DIR,
+        leftover_processes=leftover,
+    )
+    batch_passed = sum(1 for r in results if r.get("passed"))
+    print(
+        f"[VISUAL-AUDIT] LOGIC TABS DONE | batch={batch_passed}/{len(results)} | "
+        f"manifest={manifest['passed']}/{manifest['total']} passed | leftoverProcs={len(leftover)}",
+        flush=True,
+    )
+    return 0 if (batch_passed == len(results) and not leftover) else 1
+
+
+def _capture_ingame_single_res(exe: Path, w: int, h: int, args: argparse.Namespace) -> tuple[bool, list[dict[str, Any]]]:
+    res_str = f"{w}x{h}"
+    run_dir = VISUAL_RUNS_DIR / f"ingame_{res_str}"
     user_data_dir = run_dir / "UserData"
     _seed_user_data_dir(user_data_dir)
     review_flag = VISUAL_RUNTIME_DIR / "UserData" / "Archipelago" / "APShellReviewOpen.txt"
     review_flag.parent.mkdir(parents=True, exist_ok=True)
     review_flag.write_text("mission-intel\n", encoding="ascii")
 
-    shots_dir = VISUAL_SHOTS_DIR / "1280x720"
+    shots_dir = VISUAL_SHOTS_DIR / res_str
     shots_dir.mkdir(parents=True, exist_ok=True)
     hud_png = shots_dir / "ingame_hud_controlbar.png"
     f9_png = shots_dir / "ingame_f9_overlay.png"
@@ -1100,9 +1387,13 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
     diag_launch_png = run_dir / "step1_mission_intel.png"
     diag_challenge_png = run_dir / "step2_after_launch_click.png"
 
+    auto_lx, auto_ly = _logic_map_launch_xy(w, h)
+    launch_x = args.launch_x if (args.launch_x >= 0 and (w, h) == (1280, 720)) else auto_lx
+    launch_y = args.launch_y if (args.launch_y >= 0 and (w, h) == (1280, 720)) else auto_ly
+
     cmd = [
         str(exe),
-        "-win",
+        *_window_cli_flags(w, h),
         "-noaudio",
         "-quickstart",
         "-noshellmap",
@@ -1113,7 +1404,7 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
         "-userDataDir",
         str(user_data_dir),
     ]
-    print(f"[VISUAL-AUDIT] Launching 1280x720 in-game capture (launch=({args.launch_x},{args.launch_y}), play=({args.play_x},{args.play_y})) ...", flush=True)
+    print(f"[VISUAL-AUDIT] Launching {res_str} in-game capture (launch=({launch_x},{launch_y}), play=({args.play_x},{args.play_y})) ...", flush=True)
     proc: subprocess.Popen | None = None
     try:
         with (run_dir / "stdout.log").open("wb") as out_f, (run_dir / "stderr.log").open("wb") as err_f:
@@ -1124,7 +1415,6 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
                 stdout=out_f,
                 stderr=err_f,
             )
-            # Wait for mission-intel screenshot to confirm Logic Map shell finished loading
             deadline = time.monotonic() + 25.0
             hwnd: int | None = None
             while time.monotonic() < deadline:
@@ -1142,27 +1432,24 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
             time.sleep(1.0)
             _grab_client_png(hwnd, diag_launch_png, pid=proc.pid)
 
-            # Click Tank map card if provided, then Launch button on Logic Map shell
             if args.map_x >= 0 and args.map_y >= 0:
                 _click_client_xy(hwnd, args.map_x, args.map_y)
                 time.sleep(0.4)
             _focus_window(hwnd)
-            _click_client_xy(hwnd, args.launch_x, args.launch_y)
+            _click_client_xy(hwnd, launch_x, launch_y)
             time.sleep(0.6)
             _grab_client_png(hwnd, diag_challenge_png, pid=proc.pid)
-            # If still on the Logic Map shell (same frame size/mean? check via quick pixel diff), click once more
             try:
                 with Image.open(diag_launch_png) as a, Image.open(diag_challenge_png) as b:
                     da = list(a.resize((32, 18)).convert("RGB").getdata())
                     db = list(b.resize((32, 18)).convert("RGB").getdata())
                     diff = sum(abs(x[0]-y[0])+abs(x[1]-y[1])+abs(x[2]-y[2]) for x, y in zip(da, db)) / (3 * len(da))
                 if diff < 8.0:
-                    _click_client_xy(hwnd, args.launch_x, args.launch_y)
+                    _click_client_xy(hwnd, launch_x, launch_y)
             except Exception:
                 pass
             time.sleep(2.0)
 
-            # Click Play/Start on ChallengeMenu.wnd if coordinates given, then wait for battlefield load + flyover
             if args.play_x >= 0 and args.play_y >= 0:
                 _click_client_xy(hwnd, args.play_x, args.play_y)
                 time.sleep(float(args.load_wait))
@@ -1171,35 +1458,42 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
                 if remaining_wait > 0.0:
                     time.sleep(remaining_wait)
 
-            # Select local Worker/Dozer via the ControlBar Idle Worker wrench button (or 'H' for Command Center)
             if args.select_key == "cc":
                 _send_vk(hwnd, 0x48)  # H (Command Center)
                 time.sleep(0.8)
             else:
-                _click_client_xy(hwnd, 320, 635)  # Idle Worker wrench button
+                wrench_x = int(201 * w / 800)
+                wrench_y = int(527 * h / 600)
+                _click_client_xy(hwnd, wrench_x, wrench_y)  # Idle Worker wrench button (activates + selects)
+                time.sleep(0.35)
+                _click_client_xy(hwnd, wrench_x, wrench_y)  # Second click centers & guarantees selection even if click 1 activated DirectInput
+                _move_client_xy(hwnd, int(w * 0.5), int(h * 0.25))  # clear tooltip before HUD/pause screenshots!
                 time.sleep(0.6)
             hud_stats = _grab_client_png(hwnd, hud_png, pid=proc.pid)
             print(f"  -> HUD captured: {hud_png} | {hud_stats}", flush=True)
 
-            # Toggle F9 APLogicMapOverlay
             _send_vk(hwnd, 0x78)  # VK_F9
+            _move_client_xy(hwnd, 4, 4)
             time.sleep(1.5)
             f9_stats = _grab_client_png(hwnd, f9_png, pid=proc.pid)
             print(f"  -> F9 overlay captured: {f9_png} | {f9_stats}", flush=True)
 
-            # --- ESC pause menu -> "AP Logic Map (F9)" button -> overlay -> back to pause menu ---
-            _send_vk(hwnd, 0x78)  # F9 again: close the overlay (resumes the game it paused)
+            _send_vk(hwnd, 0x78)  # F9 again: close overlay
             time.sleep(0.8)
-            _send_vk(hwnd, 0x1B)  # ESC: open the pause menu
+            _send_vk(hwnd, 0x1B)  # ESC: open pause menu
+            _move_client_xy(hwnd, 4, 4)
             time.sleep(1.4)
             pause_stats = _grab_client_png(hwnd, pause_png, pid=proc.pid)
             print(f"  -> Pause menu captured: {pause_png} | {pause_stats}", flush=True)
-            # The new button takes "Return to Game"'s slot in the 800x600-authored panel (centre ~ (400, 395)).
-            _click_client_xy(hwnd, int(400 * w / 800), int(395 * h / 600))
+
+            _click_client_xy(hwnd, int(400 * w / 800), int(int(args.pause_btn_y800) * h / 600))
+            _move_client_xy(hwnd, 4, 4)
             time.sleep(1.4)
             pause_f9_stats = _grab_client_png(hwnd, pause_f9_png, pid=proc.pid)
             print(f"  -> Overlay opened from pause menu: {pause_f9_png} | {pause_f9_stats}", flush=True)
-            _send_vk(hwnd, 0x1B)  # ESC: overlay closes, pause menu must still be up and the game still paused
+
+            _send_vk(hwnd, 0x1B)  # ESC: overlay closes back to still-paused pause menu
+            _move_client_xy(hwnd, 4, 4)
             time.sleep(1.0)
             pause_back_stats = _grab_client_png(hwnd, pause_back_png, pid=proc.pid)
             print(f"  -> Back at pause menu: {pause_back_png} | {pause_back_stats}", flush=True)
@@ -1214,57 +1508,65 @@ def cmd_capture_ingame(args: argparse.Namespace) -> int:
                 "diagChallenge": str(diag_challenge_png),
             }
             (run_dir / "ingame-receipt.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
-            merge_screenshot_manifest(
-                VISUAL_SHOTS_DIR / "manifest.json",
-                [
-                    {
-                        "targetId": "1280x720/ingame_hud_controlbar",
-                        "file": "1280x720/ingame_hud_controlbar.png",
-                        "resolution": "1280x720",
-                        "target": "ingame_hud_controlbar",
-                        "session": "default",
-                        "passed": bool(hud_stats["nonBlank"] and hud_stats["width"] == w and hud_stats["height"] == h),
-                        "pngPath": str(hud_png),
-                        **hud_stats,
-                    },
-                    {
-                        "targetId": "1280x720/ingame_f9_overlay",
-                        "file": "1280x720/ingame_f9_overlay.png",
-                        "resolution": "1280x720",
-                        "target": "ingame_f9_overlay",
-                        "session": "default",
-                        "passed": bool(f9_stats["nonBlank"] and f9_stats["width"] == w and f9_stats["height"] == h),
-                        "pngPath": str(f9_png),
-                        **f9_stats,
-                    },
-                    *[
-                        {
-                            "targetId": f"1280x720/{name}",
-                            "file": f"1280x720/{name}.png",
-                            "resolution": "1280x720",
-                            "target": name,
-                            "session": "default",
-                            "passed": bool(st["nonBlank"] and st["width"] == w and st["height"] == h),
-                            "pngPath": str(path),
-                            **st,
-                        }
-                        for name, path, st in (
-                            ("ingame_pause_menu", pause_png, pause_stats),
-                            ("ingame_pause_menu_aplogicmap", pause_f9_png, pause_f9_stats),
-                            ("ingame_pause_menu_returned", pause_back_png, pause_back_stats),
-                        )
-                    ],
-                ],
-                shots_dir=VISUAL_SHOTS_DIR,
-            )
-            return 0 if (hud_stats["nonBlank"] and f9_stats["nonBlank"] and pause_stats["nonBlank"]
-                         and pause_f9_stats["nonBlank"] and pause_back_stats["nonBlank"]) else 1
+            recs = [
+                {
+                    "targetId": f"{res_str}/{name}",
+                    "file": f"{res_str}/{name}.png",
+                    "resolution": res_str,
+                    "target": name,
+                    "session": "default",
+                    "passed": bool(st["nonBlank"] and st["width"] == w and st["height"] == h),
+                    "pngPath": str(path),
+                    **st,
+                }
+                for name, path, st in (
+                    ("ingame_hud_controlbar", hud_png, hud_stats),
+                    ("ingame_f9_overlay", f9_png, f9_stats),
+                    ("ingame_pause_menu", pause_png, pause_stats),
+                    ("ingame_pause_menu_aplogicmap", pause_f9_png, pause_f9_stats),
+                    ("ingame_pause_menu_returned", pause_back_png, pause_back_stats),
+                )
+            ]
+            ok = all(r["passed"] for r in recs)
+            return ok, recs
     finally:
         _kill_proc_tree(proc)
         review_flag.unlink(missing_ok=True)
-        leftover = _count_running_generals()
-        if leftover:
-            print(f"[VISUAL-AUDIT] WARNING leftover processes: {leftover}", file=sys.stderr)
+
+
+def cmd_capture_ingame(args: argparse.Namespace) -> int:
+    exe = VISUAL_RUNTIME_DIR / "generalszh.exe"
+    if not exe.is_file():
+        raise FileNotFoundError(f"Staged exe missing at {exe}; run 'stage' first")
+
+    if args.resolutions:
+        resolutions = tuple(
+            (int(p.split("x")[0]), int(p.split("x")[1]))
+            for p in args.resolutions.split(",")
+            if p.strip()
+        )
+    elif args.launch_x >= 0 and args.launch_y >= 0:
+        resolutions = ((1280, 720),)
+    else:
+        resolutions = ((1280, 720), (2560, 1440))
+
+    all_recs: list[dict[str, Any]] = []
+    all_ok = True
+    for w, h in resolutions:
+        ok, recs = _capture_ingame_single_res(exe, w, h, args)
+        all_ok = all_ok and ok
+        all_recs.extend(recs)
+
+    leftover = _count_running_generals()
+    if leftover:
+        print(f"[VISUAL-AUDIT] WARNING leftover processes: {leftover}", file=sys.stderr)
+    merge_screenshot_manifest(
+        VISUAL_SHOTS_DIR / "manifest.json",
+        all_recs,
+        shots_dir=VISUAL_SHOTS_DIR,
+        leftover_processes=leftover,
+    )
+    return 0 if (all_ok and not leftover) else 1
 
 
 def _scroll_wheel_at_client_xy(hwnd: int, cx: int, cy: int, delta: int, notches: int = 1) -> None:
@@ -1471,20 +1773,29 @@ def cmd_capture_qol(args: argparse.Namespace) -> int:
         _kill_proc_tree(proc)
         review_flag.unlink(missing_ok=True)
 
-    # 3) Live PlayAudioInBackground startup stability (real audio init, NO -noaudio, bounded)
-    print("[VISUAL-AUDIT] QoL 3/3: Live PlayAudioInBackground startup smoke (real audio enabled) ...", flush=True)
+    # 3) Live PlayAudioInBackground startup stability (zero-volume muted so zero speaker output!)
+    print("[VISUAL-AUDIT] QoL 3/3: Live PlayAudioInBackground startup smoke (muted zero-volume) ...", flush=True)
     run_dir = VISUAL_RUNS_DIR / "qol_audio_bg"
     user_data_dir = run_dir / "UserData"
     _seed_user_data_dir(user_data_dir)
-    (user_data_dir / "Options.ini").write_text("PlayAudioInBackground = yes\n", encoding="utf-8")
+    (user_data_dir / "Options.ini").write_text(
+        "PlayAudioInBackground = yes\n"
+        "MusicVolume = 0\n"
+        "SFXVolume = 0\n"
+        "SFX3DVolume = 0\n"
+        "VoiceVolume = 0\n",
+        encoding="utf-8",
+    )
     review_flag.write_text("hub\n", encoding="ascii")
     proc = None
+    audio_flags = [] if getattr(args, "enable_real_audio", False) else ["-noaudio"]
     try:
         with (run_dir / "stdout.log").open("wb") as out_f, (run_dir / "stderr.log").open("wb") as err_f:
             proc = subprocess.Popen(
                 [
                     str(exe),
                     "-win",
+                    *audio_flags,
                     "-quickstart",
                     "-noshellmap",
                     "-xres",
@@ -1561,28 +1872,37 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pair-specific-camps", action="store_true", default=False)
     s.set_defaults(func=cmd_stage)
 
-    cs = sub.add_parser("capture-shell", help="Capture all 5 shell/menu targets at 800x600 and 1280x720")
+    cs = sub.add_parser("capture-shell", help="Capture all 5 shell/menu targets at 800x600, 1280x720, and 2560x1440")
     cs.add_argument("--targets", default="")
     cs.add_argument("--resolutions", default="")
     cs.add_argument("--session", choices=("default", "pair-camps"), default="default")
     cs.add_argument("--timeout", type=float, default=25.0)
     cs.set_defaults(func=cmd_capture_shell)
 
-    ci = sub.add_parser("capture-ingame", help="Capture in-game HUD/ControlBar + F9 overlay at 1280x720")
+    clt = sub.add_parser("capture-logic-tabs", help="Capture CAMPAIGN, CAMPAIGN (Boss Gate), ITEMS, and HINTS tabs across resolutions")
+    clt.add_argument("--resolutions", default="")
+    clt.add_argument("--session", choices=("default", "pair-camps"), default="default")
+    clt.add_argument("--timeout", type=float, default=25.0)
+    clt.set_defaults(func=cmd_capture_logic_tabs)
+
+    ci = sub.add_parser("capture-ingame", help="Capture in-game HUD/ControlBar, F9 overlay, and ESC Pause Menu at 1280x720 and 2560x1440")
+    ci.add_argument("--resolutions", default="")
     ci.add_argument("--map-x", type=int, default=-1)
     ci.add_argument("--map-y", type=int, default=-1)
-    ci.add_argument("--launch-x", type=int, required=True)
-    ci.add_argument("--launch-y", type=int, required=True)
+    ci.add_argument("--launch-x", type=int, default=-1)
+    ci.add_argument("--launch-y", type=int, default=-1)
     ci.add_argument("--play-x", type=int, default=-1)
     ci.add_argument("--play-y", type=int, default=-1)
+    ci.add_argument("--pause-btn-y800", type=int, default=202)
     ci.add_argument("--load-wait", type=float, default=16.0)
     ci.add_argument("--select-key", choices=("dozer", "cc"), default="dozer")
     ci.set_defaults(func=cmd_capture_ingame)
 
-    cq = sub.add_parser("capture-qol", help="Verify live borderless window, unlocked zoom, and background audio")
+    cq = sub.add_parser("capture-qol", help="Verify live borderless window, unlocked zoom, and background audio flag (muted)")
     cq.add_argument("--launch-x", type=int, default=1060)
     cq.add_argument("--launch-y", type=int, default=676)
     cq.add_argument("--load-wait", type=float, default=18.0)
+    cq.add_argument("--enable-real-audio", action="store_true", default=False)
     cq.set_defaults(func=cmd_capture_qol)
 
     rm = sub.add_parser(

@@ -5826,10 +5826,10 @@ void InGameUI::updateAndDrawWorldAnimations()
 			UnsignedInt width = wad->m_anim->getCurrentFrameWidth();
 			UnsignedInt height = wad->m_anim->getCurrentFrameHeight();
 
-			// scale the width and height given the camera zoom level
+			// scale the width and height given the retail-normalized camera zoom level
 			// TheSuperHackers @todo Rework this with sane values. scaler=1.3 originally came from TheTacticalView::getMaxZoom()
 			constexpr Real scaler = 1.3f;
-			Real zoomScale = scaler / TheTacticalView->getZoom();
+			Real zoomScale = scaler / std::max(0.25f, TheTacticalView->getVisualZoom());
 			width *= zoomScale;
 			height *= zoomScale;
 

@@ -2672,14 +2672,14 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 	if (!obj->getHealthBoxDimensions(healthBoxHeight, healthBoxWidth))
 		return FALSE;
 
-	// scale the health bars according to the zoom
-	Real zoom = TheTacticalView->getZoom();
+	// scale the health bars according to retail-normalized visual zoom
+	Real zoom = std::max(0.25f, TheTacticalView->getVisualZoom());
 	//Real widthScale = 1.3f / zoom;
 	Real widthScale = 1.0f / zoom;
 	//Real heightScale = 0.8f / zoom;
 	Real heightScale = 1.0f;
 
-	healthBoxWidth *= widthScale;
+	healthBoxWidth = std::max(12.0f, healthBoxWidth * widthScale);
 	healthBoxHeight *= heightScale;
 
 	// do this so health bar doesn't get too skinny or fat after scaling
@@ -2869,7 +2869,7 @@ void Drawable::drawAmmo( const IRegion2D *healthBarRegion )
 
 
 #ifdef SCALE_ICONS_WITH_ZOOM_ML
-	Real scale = TheGlobalData->m_ammoPipScaleFactor / CLAMP_ICON_ZOOM_FACTOR( TheTacticalView->getZoom() );
+	Real scale = TheGlobalData->m_ammoPipScaleFactor / CLAMP_ICON_ZOOM_FACTOR( std::max(0.25f, TheTacticalView->getVisualZoom()) );
 #else
 	Real scale = 1.0f;
 #endif
@@ -2937,7 +2937,7 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
 	}
 
 #ifdef SCALE_ICONS_WITH_ZOOM_ML
-	Real scale = TheGlobalData->m_ammoPipScaleFactor / CLAMP_ICON_ZOOM_FACTOR( TheTacticalView->getZoom() );
+	Real scale = TheGlobalData->m_ammoPipScaleFactor / CLAMP_ICON_ZOOM_FACTOR( std::max(0.25f, TheTacticalView->getVisualZoom()) );
 #else
 	Real scale = 1.0f;
 #endif
@@ -3139,7 +3139,7 @@ void Drawable::drawUIText()
 		if ( ! obj->getHealthBoxDimensions(healthBoxHeight, healthBoxWidth))
 			return;
 
-		Real scale = 1.3f/CLAMP_ICON_ZOOM_FACTOR( TheTacticalView->getZoom() );
+		Real scale = 1.3f/CLAMP_ICON_ZOOM_FACTOR( std::max(0.25f, TheTacticalView->getVisualZoom()) );
 		screenCenter.x += (healthBoxWidth * scale * 0.5f) + 10 ;
 
 
@@ -3735,7 +3735,7 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 	if (!image)
 		return;
 
-	Real scale = 1.3f/CLAMP_ICON_ZOOM_FACTOR( TheTacticalView->getZoom() );
+	Real scale = 1.3f/CLAMP_ICON_ZOOM_FACTOR( std::max(0.25f, TheTacticalView->getVisualZoom()) );
 #ifdef SCALE_ICONS_WITH_ZOOM_ML
 	Real objScale = scale * 1.55f;
 #else

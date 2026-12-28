@@ -204,6 +204,7 @@ public:
 	virtual void set3DCameraLookAt(const Coord3D &pos, const Coord3D &dir, Real roll) {} ///< Set the actual camera position and view direction
 
 	virtual Real getZoom() { return m_zoom; }
+	virtual Real getVisualZoom() const;
 	virtual void setZoom(Real z);
 	virtual Real getHeightAboveGround() { return m_heightAboveGround; }
 	virtual Real getDefaultHeightAboveGround() const { return m_defaultHeightAboveGround; }

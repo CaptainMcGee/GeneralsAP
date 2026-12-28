@@ -95,6 +95,24 @@ Real View::getRetailDefaultHeightAboveGround() const
 	return std::max(m_minHeightAboveGround, baseDefaultHeight * m_maxHeightScale);
 }
 
+Real View::getVisualZoom() const
+{
+	// Normalize 2D world-space HUD/icon scaling against the retail default camera height
+	// so raising m_maxCameraHeight (QoL unlocked zoom-out) never inflates health bars or icons.
+	const Real retailRef = (TheGlobalData && TheGlobalData->m_defaultMaxCameraHeight > 1.0f)
+		? TheGlobalData->m_defaultMaxCameraHeight
+		: ViewDefaultMaxHeightAboveTerrain;
+	if (m_currentHeightAboveGround > 1.0f)
+	{
+		return m_currentHeightAboveGround / retailRef;
+	}
+	if (m_maxHeightAboveGround > 1.0f && m_zoom > 0.01f)
+	{
+		return (m_zoom * m_maxHeightAboveGround) / retailRef;
+	}
+	return (m_zoom > 0.01f) ? m_zoom : 1.0f;
+}
+
 void View::refreshCameraHeightLimits()
 {
 	if (TheGlobalData != nullptr)

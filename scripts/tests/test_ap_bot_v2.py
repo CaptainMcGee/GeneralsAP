@@ -178,8 +178,15 @@ class TestApBotV2(unittest.TestCase):
         self.assertEqual(tm.current_push_target_id, 300)
         self.assertTrue(act1["includeSupport"])
 
-        # After 1500 frames with no HP drop, target 300 must be blacklisted and push moves to 400.
+        # In win_sw mode (Wave C1), sticky siege patience waits 2100 frames before blacklisting:
+        # at +1500 frames target 300 remains engaged; at +2100 frames it is blacklisted and push moves to 400.
         ctx["frame"] = 11500
+        act_mid = tm.maybe_push_or_ferry(ctx)
+        self.assertIsNotNone(act_mid)
+        self.assertNotIn(300, tm.ignored_target_ids)
+        self.assertEqual(tm.current_push_target_id, 300)
+
+        ctx["frame"] = 12100
         act2 = tm.maybe_push_or_ferry(ctx)
         self.assertIsNotNone(act2)
         self.assertIn(300, tm.ignored_target_ids)
@@ -281,7 +288,8 @@ class TestApBotV2(unittest.TestCase):
         self.assertIsNotNone(act)
         self.assertEqual(act["template"], "Tank_ChinaTankEmperor")
 
-        # Regroup pullback triggers when ungarrisoned mobile combat drops below 7.
+        # Win-mode regroup pullback triggers below 5 mobile combat units (+900f cooldown);
+        # Hold-mode regroup pullback triggers below 7 mobile combat units (+1800f cooldown).
         tm = TacticsManager(g, m, "air_force", {"Shared_Tanks"}, "win_sw")
         tm.pushing = True
         p_ctx = {
@@ -297,10 +305,24 @@ class TestApBotV2(unittest.TestCase):
             "cc_cnt": 1,
             "note": notes.append,
         }
+        keep_push = tm.maybe_push_or_ferry(p_ctx)
+        self.assertIsNotNone(keep_push)
+        self.assertTrue(tm.pushing)
+
+        p_ctx["frame"] = 20500
+        p_ctx["mobile_combat_cnt"] = 4
         rb = tm.maybe_push_or_ferry(p_ctx)
         self.assertIsNotNone(rb)
         self.assertFalse(tm.pushing)
-        self.assertEqual(tm.regroup_until_frame, 21800)
+        self.assertEqual(tm.regroup_until_frame, 21400)
+
+        tm_hold = TacticsManager(g, m, "air_force", {"Shared_Tanks"}, "hold_combined")
+        tm_hold.pushing = True
+        p_ctx_hold = dict(p_ctx, frame=20000, mobile_combat_cnt=6)
+        rb_hold = tm_hold.maybe_push_or_ferry(p_ctx_hold)
+        self.assertIsNotNone(rb_hold)
+        self.assertFalse(tm_hold.pushing)
+        self.assertEqual(tm_hold.regroup_until_frame, 21800)
 
     def test_mid_map_patrol_and_guards(self) -> None:
         from ap_bot.config import MAP_LANDMARKS, merge_general_config

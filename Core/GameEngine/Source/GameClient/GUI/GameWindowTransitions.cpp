@@ -493,12 +493,12 @@ void GameWindowTransitionsHandler::load()
 	// even when retail INIZH.big supplies WindowTransitions.ini (zero retail INI redistribution).
 	if (TransitionGroup *quitFull = findGroup("QuitFull"))
 	{
-		quitFull->ensureWindowAfter("QuitMenu.wnd:ButtonExit",
-			"QuitMenu.wnd:ButtonAPLogicMap", BUTTON_TRANSITION_FLASH, 7, TRUE);
+		quitFull->ensureWindowAfter("QuitMenu.wnd:ButtonSaveLoad",
+			"QuitMenu.wnd:ButtonAPLogicMap", BUTTON_TRANSITION_FLASH, 4, TRUE);
 	}
 	if (TransitionGroup *quitFullBack = findGroup("QuitFullBack"))
 	{
-		quitFullBack->ensureWindowAfter("QuitMenu.wnd:ButtonExit",
+		quitFullBack->ensureWindowAfter("QuitMenu.wnd:ButtonSaveLoad",
 			"QuitMenu.wnd:ButtonAPLogicMap", TRANSITION_FLASH, 0, FALSE);
 	}
 #endif

@@ -96,15 +96,17 @@ static void ensureAPLogicMapButton( GameWindow *buttonReturnWin )
 	if( parent == nullptr || buttonOptionsWin == nullptr || buttonRestartWin == nullptr )
 		return;
 
-	Int optX, optY, rstX, rstY, retX, retY, retW, retH, parW, parH;
+	Int optX, optY, optW, optH, rstX, rstY, exitX, exitY, retX, retY, parX, parY, parW, parH;
 	buttonOptionsWin->winGetPosition( &optX, &optY );
+	buttonOptionsWin->winGetSize( &optW, &optH );
 	buttonRestartWin->winGetPosition( &rstX, &rstY );
+	buttonExitWin->winGetPosition( &exitX, &exitY );
 	buttonReturnWin->winGetPosition( &retX, &retY );
-	buttonReturnWin->winGetSize( &retW, &retH );
+	parent->winGetPosition( &parX, &parY );
 	parent->winGetSize( &parW, &parH );
 	Int step = rstY - optY;
 	if( step <= 0 )
-		step = retH + 8;
+		step = optH + 8;
 
 	WinInstanceData instData;
 	instData.m_id = buttonAPLogicMap;
@@ -112,8 +114,9 @@ static void ensureAPLogicMapButton( GameWindow *buttonReturnWin )
 	instData.m_decoratedNameString = "QuitMenu.wnd:ButtonAPLogicMap";
 	instData.m_headerTemplateName = buttonReturnWin->winGetInstanceData()->m_headerTemplateName;
 
+	// Place "AP LOGIC MAP" 2nd from the top (directly below SAVE/LOAD, above OPTIONS).
 	GameWindow *btn = TheWindowManager->gogoGadgetPushButton( parent, WIN_STATUS_ENABLED | WIN_STATUS_IMAGE,
-		retX, retY, retW, retH, &instData, buttonReturnWin->winGetFont(), FALSE );
+		optX, optY, optW, optH, &instData, buttonReturnWin->winGetFont(), FALSE );
 	if( btn == nullptr )
 		return;
 
@@ -130,8 +133,14 @@ static void ensureAPLogicMapButton( GameWindow *buttonReturnWin )
 	btn->winSetHiliteTextColors( buttonReturnWin->winGetHiliteTextColor(), buttonReturnWin->winGetHiliteTextBorderColor() );
 	GadgetButtonSetText( btn, UnicodeString( L"AP LOGIC MAP" ) );
 
-	// New button takes "Return to Game"'s slot; Return slides one step down and the panel grows to match.
+	// Shift OPTIONS, RESTART MISSION, EXIT MISSION, and RETURN TO GAME down by one slot,
+	// and shift the pause panel upward by one slot so RETURN TO GAME keeps its stock Y above ControlBar.
+	buttonOptionsWin->winSetPosition( optX, optY + step );
+	buttonRestartWin->winSetPosition( rstX, rstY + step );
+	if( buttonExitWin != nullptr )
+		buttonExitWin->winSetPosition( exitX, exitY + step );
 	buttonReturnWin->winSetPosition( retX, retY + step );
+	parent->winSetPosition( parX, (parY > step + 8) ? (parY - step) : 8 );
 	parent->winSetSize( parW, parH + step );
 	buttonAPLogicMapWin = btn;
 }

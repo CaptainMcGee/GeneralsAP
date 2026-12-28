@@ -1564,7 +1564,7 @@ namespace
 				const Int headingRow = GadgetListBoxAddEntryText(list, UnicodeString(L" "), AP_GROUP_COLOR, -1, 0);
 				GadgetListBoxAddEntryText(list, toUnicode(heading), AP_GROUP_COLOR, headingRow, 1);
 			}
-			const char *status = row.acknowledged ? "SENT" : row.checked ? "SAVED" : "-";
+			const char *status = row.acknowledged ? "  SENT" : row.checked ? "  SAVED" : "   -";
 			const Color statusColor = row.acknowledged ? AP_CHECKED_COLOR : row.checked ? AP_SAVED_COLOR : AP_MUTED_COLOR;
 			UnicodeString text = toUnicode(titleCaseLabel(row.label));
 			const ThingTemplate* unit = TheThingFactory && !row.templateName.isEmpty()

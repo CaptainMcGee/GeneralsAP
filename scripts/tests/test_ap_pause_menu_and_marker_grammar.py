@@ -46,6 +46,14 @@ class PauseMenuApLogicMapButton(unittest.TestCase):
         self.assertIn('L"AP LOGIC MAP"', self.quit)
         full = _func_body(self.quit, "static void initGadgetsFullQuit()")
         self.assertIn("ensureAPLogicMapButton", full)
+        # Button is placed 2nd from top (taking OPTIONS's slot) and shifts OPTIONS/RESTART/EXIT/RETURN down.
+        ensure = _func_body(self.quit, "static void ensureAPLogicMapButton(")
+        self.assertIn("optX, optY, optW, optH", ensure)
+        self.assertIn("buttonOptionsWin->winSetPosition( optX, optY + step );", ensure)
+        self.assertIn("buttonRestartWin->winSetPosition( rstX, rstY + step );", ensure)
+        self.assertIn("buttonExitWin->winSetPosition( exitX, exitY + step );", ensure)
+        self.assertIn("buttonReturnWin->winSetPosition( retX, retY + step );", ensure)
+        self.assertIn("parent->winSetPosition( parX, (parY > step + 8) ? (parY - step) : 8 );", ensure)
         nosave = _func_body(self.quit, "static void initGadgetsNoSaveQuit()")
         self.assertIn("buttonAPLogicMap = NAMEKEY_INVALID", nosave)
         self.assertNotIn("ensureAPLogicMapButton", nosave)
@@ -81,12 +89,24 @@ class PauseMenuApLogicMapButton(unittest.TestCase):
     def test_transition_groups_include_button(self) -> None:
         ini = _read(TRANSITIONS)
         self.assertEqual(ini.count("WinName = QuitMenu.wnd:ButtonAPLogicMap"), 2)
+        # Verify QuitFull cascades SAVE/LOAD -> AP LOGIC MAP -> OPTIONS -> RESTART -> EXIT -> RETURN.
+        qf = ini[ini.index("WindowTransition QuitFull\n") : ini.index("WindowTransition QuitFullBack")]
+        order = [
+            "ButtonSaveLoad",
+            "ButtonAPLogicMap",
+            "ButtonOptions",
+            "ButtonRestart",
+            "ButtonExit",
+            "ButtonReturn",
+        ]
+        positions = [qf.index(f"QuitMenu.wnd:{name}") for name in order]
+        self.assertEqual(positions, sorted(positions))
 
     def test_retail_transition_injection_and_destroy_cleanup(self) -> None:
         cpp = _read(TRANSITIONS_CPP)
         self.assertIn('"QuitFull"', cpp)
         self.assertIn('"QuitFullBack"', cpp)
-        self.assertIn('ensureWindowAfter("QuitMenu.wnd:ButtonExit"', cpp)
+        self.assertIn('ensureWindowAfter("QuitMenu.wnd:ButtonSaveLoad"', cpp)
         self.assertIn('"QuitMenu.wnd:ButtonAPLogicMap"', cpp)
         destroy = _func_body(self.quit, "void destroyQuitMenu()")
         self.assertIn("buttonAPLogicMapWin = nullptr", destroy)
@@ -113,7 +133,12 @@ class CampMarkerGrammar(unittest.TestCase):
         self.assertNotIn("drawText", body)
 
     def test_hard_logic_has_pattern_cue_and_legend_matches(self) -> None:
-        self.assertIn("drawFaceHatch", _func_body(self.view, "static Int drawToken("))
+        tok = _func_body(self.view, "static Int drawToken(")
+        self.assertIn("drawFaceHatch", tok)
+        # White enamel rim must be drawn AFTER fillTierShape(halo) so the black halo never clips/breaks the rim.
+        self.assertLess(tok.index("fillTierShape(cx, cy, rr + halo"), tok.index("outlineTierShape(cx, cy, static_cast<Real>(rr + halo)"))
+        tech = _func_body(self.view, "static void drawTechBuildingMarker(")
+        self.assertLess(tech.index("fillTierShape(cx, cy, tbHalo"), tech.index("outlineTierShape(cx, cy, static_cast<Real>(tbHalo)"))
         self.assertIn('"Defenders"', self.view)
         for label in ("In Logic", "Hard Logic", "Locked", "Done", "Easy", "Med", "Hard", "Base"):
             self.assertIn(f'"{label}"', self.view)
@@ -125,6 +150,36 @@ class CampMarkerGrammar(unittest.TestCase):
     def test_inspector_formation_header_is_per_camp_aware(self) -> None:
         self.assertIn("CHECK%s CLEARED", self.view)
         self.assertIn("activeUnits.size()", self.view)
+
+    def test_map_strip_omits_boss_tab_and_keeps_campaign_boss_gate(self) -> None:
+        self.assertIn("constexpr Int kMapBarCount = 7;", self.view)
+        self.assertIn("China Boss Gate", self.view)
+        self.assertIn("FINAL GOAL & COMBAT READINESS", self.view)
+        self.assertIn("drawBossGateHex(", self.view)
+
+    def test_display_string_clipping_and_map_rect_strip_clamp(self) -> None:
+        clip_body = _func_body(self.view, "static void setClip(")
+        clear_body = _func_body(self.view, "static void clearClip(")
+        self.assertIn("g_view.scratchString->setClipRegion(&clip)", clip_body)
+        self.assertIn("g_view.scratchString->setClipRegion(&full)", clear_body)
+        map_tab = _func_body(self.view, "static void drawMapIntelTab(")
+        self.assertIn("const Int clampB = (std::min)(vp.y + vp.h, mapR.y + mapR.h);", map_tab)
+        self.assertIn("overlapsNeighborCamp", map_tab)
+        dossier = _func_body(self.view, "static void drawUniversalInspectorDossier(")
+        self.assertIn("rowInsideClip", dossier)
+        self.assertIn("hintReserve", dossier)
+        items_tab = _func_body(self.view, "static void drawItemsTab(")
+        self.assertIn("ty >= scrollBox.y && ty + tileH <= scrollBox.y + scrollBox.h", items_tab)
+        self.assertIn("cExtraTotal", items_tab)
+
+    def test_inspector_no_redundant_as_button_and_compact_hover_bar(self) -> None:
+        card = _func_body(self.view, "static void drawInteractiveReadinessCard(")
+        self.assertNotIn('"AS: "', card)
+        self.assertNotIn("HIT_TOGGLE_GENERAL_PICKER", card)
+        dossier = _func_body(self.view, "static void drawUniversalInspectorDossier(")
+        self.assertIn("GameMakeColor(4, 8, 16, 100)", dossier)
+        self.assertIn("sc(34, 24)", dossier)
+        self.assertNotIn("x%d = %d check", self.view)
 
 
 if __name__ == "__main__":
