@@ -27,23 +27,39 @@ def _pick_front_to_back_enemy_structure(
     vis_enemy: list[dict[str, Any]],
     base_anchor: tuple[float, float],
     ignored_ids: set[int] | None = None,
+    sticky_target_id: int | None = None,
 ) -> dict[str, Any] | None:
-    """Select the nearest revealed outer enemy structure so armies peel bases front-to-back."""
+    """Select the nearest revealed outer enemy structure (sticky once engaged to avoid ping-pong)."""
     eligible = _eligible_enemy_structures(vis_enemy)
     if ignored_ids:
         eligible = [s for s in eligible if int(s["objectId"]) not in ignored_ids]
     if not eligible:
         return None
+    if sticky_target_id is not None:
+        for s in eligible:
+            if int(s["objectId"]) == sticky_target_id:
+                return s
 
     def score(s: dict[str, Any]) -> float:
         d = distance(base_anchor[0], base_anchor[1], float(s["x"]), float(s["y"]))
+        hp = float(s.get("hpPct", 100.0))
+        if hp < 98.0 and s.get("shroud") == "clear":
+            d -= 600.0
         if s.get("isRebuildHole") and s.get("shroud") == "clear":
             d -= 350.0
-        elif s.get("isDefense") or s.get("isSuperweapon") or s.get("isProducer"):
-            d -= 220.0
+        elif s.get("isSuperweapon"):
+            d -= 550.0
+        elif s.get("isProducer"):
+            d -= 450.0
+        elif s.get("isDefense"):
+            d -= 300.0
+        if "CommandCenter" in str(s.get("template", "")):
+            d -= 250.0
         if s.get("countsForVictory"):
             d -= 160.0
-        if s.get("shroud") == "fogged":
+        if s.get("shroud") == "clear":
+            d -= 350.0
+        elif s.get("shroud") == "fogged":
             d += 250.0
         return d
 
@@ -83,22 +99,38 @@ class TacticsManager:
         self.ferry_cycles = 0
 
     def maybe_defend_base(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
-        """Box-select ungarrisoned mobile combat units near base and attack-move wave centroid."""
+        """Box-select ungarrisoned mobile combat units near base and attack-move wave centroid.
+
+        While pushing, keep light-wave defense strictly local (1100u) so 1 stray plane/scout
+        never yanks the entire 35-unit siege army back across the map!
+        """
         frame = ctx["frame"]
         centroid = ctx["wave_centroid"]
-        if ctx["wave_u"] <= 0 or centroid is None:
+        wave_u = int(ctx["wave_u"])
+        if wave_u <= 0 or centroid is None:
             return None
         if (frame - self.last_defend_frame) < 180:
             return None
         if ctx["army_cnt"] <= 0:
             return None
+        cc_hp = float(ctx.get("cc_hp_pct", 100.0))
+        if self.pushing and wave_u <= 5 and cc_hp >= 70.0:
+            radius = 1050.0
+            label = "defend_home_local"
+        else:
+            radius = 2200.0
+            label = "defend_base"
+            if self.pushing and (wave_u >= 6 or cc_hp < 70.0):
+                self.pushing = False
+                self.current_push_target_id = None
+                self.regroup_until_frame = frame + 600
         self.last_defend_frame = frame
-        ctx["note"](f"defend_base ({ctx['wave_u']}u) -> ({centroid['x']:.0f},{centroid['y']:.0f})")
+        ctx["note"](f"{label} ({wave_u}u, r={radius:.0f}) -> ({centroid['x']:.0f},{centroid['y']:.0f})")
         return {
             "type": "command",
             "verb": "attack_move",
             "near": {"anchor": "local_cc"},
-            "radius": 2200.0,
+            "radius": radius,
             "combatOnly": True,
             "includeSupport": True,
             "excludeGarrisoned": True,
@@ -168,12 +200,31 @@ class TacticsManager:
             del self.ignored_target_ids[tid]
         return set(self.ignored_target_ids.keys())
 
-    def _pick_push_target(self, ctx: dict[str, Any]) -> tuple[dict[str, Any], int | None, dict[str, Any] | None]:
+    def _pick_push_target(
+        self,
+        ctx: dict[str, Any],
+        *,
+        min_y: float | None = None,
+    ) -> tuple[dict[str, Any], int | None, dict[str, Any] | None]:
         ignored = self._active_ignored_ids(ctx["frame"])
-        target = _pick_front_to_back_enemy_structure(ctx["visible_enemy"], ctx["base_anchor"], ignored_ids=ignored)
+        vis = ctx["visible_enemy"]
+        if min_y is not None:
+            island_vis = [s for s in vis if float(s.get("y", 0.0)) >= min_y]
+            if island_vis:
+                vis = island_vis
+        target = _pick_front_to_back_enemy_structure(
+            vis,
+            ctx["base_anchor"],
+            ignored_ids=ignored,
+            sticky_target_id=self.current_push_target_id,
+        )
         if target is not None:
             return {"x": float(target["x"]), "y": float(target["y"])}, int(target["objectId"]), target
         pts = MAP_LANDMARKS.get(self.map_key, {}).get("enemyPerimeter") or [self.m["enemyCenter"]]
+        if min_y is not None:
+            island_pts = [p for p in pts if float(p[1]) >= min_y]
+            if island_pts:
+                pts = island_pts
         px, py = pts[self.sweep_idx % len(pts)]
         self.sweep_idx += 1
         return {"x": float(px), "y": float(py)}, None, None
@@ -186,13 +237,13 @@ class TacticsManager:
         is_win_mode = self.mode in ("win_no_sw", "win_full", "win_sw")
         on_water = bool(self.m.get("waterBarrier"))
         if on_water:
-            min_army = 10 if is_win_mode else 14
-            min_cost = 12000 if is_win_mode else 15000
-            min_frame = 7200 if is_win_mode else 12600
+            min_army = 8 if is_win_mode else 14
+            min_cost = 10000 if is_win_mode else 15000
+            min_frame = 6300 if is_win_mode else 12600
         elif is_win_mode:
-            min_army = 16
-            min_cost = 16000
-            min_frame = 10800
+            min_army = 14
+            min_cost = 13000
+            min_frame = 9000
         else:
             min_army = 18
             min_cost = 16000
@@ -204,7 +255,7 @@ class TacticsManager:
             self.pushing
             or (
                 frame >= max(min_frame, self.regroup_until_frame)
-                and ctx["wave_u"] == 0
+                and ctx["wave_u"] <= 2
                 and (ungarr_combat >= min_army or mobile_cost >= min_cost)
             )
         )
@@ -215,14 +266,15 @@ class TacticsManager:
         if on_water:
             return self._water_barrier_step(ctx)
 
-        if ctx["wave_u"] > 0:
+        if ctx["wave_u"] > 3:
             return None
-        if ungarr_combat < 7 or self.consecutive_blacklists >= 3:
-            reason = f"army={ungarr_combat}" if ungarr_combat < 7 else f"blacklists={self.consecutive_blacklists}"
+        pullback_floor = 5 if is_win_mode else 7
+        if ungarr_combat < pullback_floor or (self.consecutive_blacklists >= 3 and (not is_win_mode or ungarr_combat < 10)):
+            reason = f"army={ungarr_combat}" if ungarr_combat < pullback_floor else f"blacklists={self.consecutive_blacklists}"
             self.pushing = False
             self.current_push_target_id = None
             self.consecutive_blacklists = 0
-            self.regroup_until_frame = frame + 1800
+            self.regroup_until_frame = frame + (900 if is_win_mode else 1800)
             pos = cc_offset(self.m, 200, 0, anchor_xy=ctx["base_anchor"], use_absolute=(ctx["cc_cnt"] <= 0))
             ctx["note"](f"regroup_pullback ({reason}) until f={self.regroup_until_frame}")
             return {
@@ -249,11 +301,13 @@ class TacticsManager:
             elif cur_hp < self.push_target_best_hp:
                 self.push_target_best_hp = cur_hp
                 self.push_target_started_frame = frame
-            elif (frame - self.push_target_started_frame) >= 1500:
+            elif (frame - self.push_target_started_frame) >= (2100 if is_win_mode else 1500):
                 self.ignored_target_ids[self.current_push_target_id] = frame + 3600
                 self.consecutive_blacklists += 1
                 ctx["note"](f"blacklist_stuck_target tid={self.current_push_target_id} hp={cur_hp:.1f}% streak={self.consecutive_blacklists}")
                 self.current_push_target_id = None
+                if is_win_mode and self.consecutive_blacklists >= 3 and ungarr_combat >= 10:
+                    self.consecutive_blacklists = 0
                 target_gone = True
 
         if target_gone or (frame - self.last_push_frame) >= 450:
@@ -287,7 +341,7 @@ class TacticsManager:
                 "allowEmptySelector": True,
             }
 
-        if ungarr_combat >= 11 and (frame - self.last_reinforce_frame) >= 450:
+        if ungarr_combat >= 8 and (frame - self.last_reinforce_frame) >= 360:
             self.last_reinforce_frame = frame
             pos, _, _ = self._pick_push_target(ctx)
             ctx["note"](f"reinforce_push -> ({pos['x']:.0f},{pos['y']:.0f})")
@@ -347,12 +401,18 @@ class TacticsManager:
         lm = MAP_LANDMARKS.get("superweapon", {})
         bx, by = lm.get("beachheadPos", (1175.0, 1425.0))
         gx, gy = lm.get("glaSneakPos", (960.0, 1520.0))
-        pos, _, _ = self._pick_push_target(ctx)
+        # Always target the Enemy NE Island (y >= 1650) so ferried/air armies never turn back toward mainland Patriots!
+        pos, _, _ = self._pick_push_target(ctx, min_y=1650.0)
+        # Stuck-state watchdog so lost Chinooks/Helixes/Tunnels never freeze ferrying forever.
+        if self.ferry_stage != "idle" and (frame - self.ferry_stage_frame) >= 1200:
+            self.ferry_stage = "idle"
+            self.ferry_stage_frame = frame
+            ctx["note"]("ferry_watchdog_reset -> idle")
 
         # 1. Helicopters cross water directly!
         heli_tmpl = g.get("heli", "")
         if self.faction in ("usa", "china") and heli_tmpl and int(ctx["army_tmpls"].get(heli_tmpl, 0)) >= 2:
-            if (frame - self.last_push_frame) >= 600:
+            if (frame - self.last_push_frame) >= 450:
                 self.last_push_frame = frame
                 ctx["note"](f"heli_push {heli_tmpl} -> ({pos['x']:.0f},{pos['y']:.0f})")
                 return {
@@ -385,14 +445,16 @@ class TacticsManager:
                         "allowMissingTarget": True,
                     }
             if self.ferry_stage == "gla_loading" and (frame - self.ferry_stage_frame) >= 210:
+                # Target the revealed enemy NE island directly when safe/visible; else (1700, 2550) dry shore.
+                sx, sy = (pos["x"], pos["y"]) if pos["y"] >= 1900.0 else (1700.0, 2550.0)
                 self.ferry_stage = "sneak_open"
                 self.ferry_stage_frame = frame
-                ctx["note"](f"sneak_attack -> ({gx:.0f},{gy:.0f})")
+                ctx["note"](f"sneak_attack -> ({sx:.0f},{sy:.0f})")
                 return {
                     "type": "command",
                     "verb": "special_power",
                     "specialPower": "SuperweaponSneakAttack",
-                    "pos": {"x": float(gx), "y": float(gy)},
+                    "pos": {"x": float(sx), "y": float(sy)},
                     "softFailIfUnavailable": True,
                 }
             if self.ferry_stage == "sneak_open" and (frame - self.ferry_stage_frame) >= 180:
@@ -413,8 +475,8 @@ class TacticsManager:
                 return {
                     "type": "command",
                     "verb": "attack_move",
-                    "near": {"x": float(gx), "y": float(gy)},
-                    "radius": 900.0,
+                    "near": {"x": 1700.0, "y": 2550.0},
+                    "radius": 1400.0,
                     "combatOnly": True,
                     "excludeGarrisoned": True,
                     "pos": pos,

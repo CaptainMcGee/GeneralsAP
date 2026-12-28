@@ -35,6 +35,7 @@ class AirAndPowersManager:
         self.last_science_frame = -9999
         self.attempted_sciences: set[str] = set()
         self.scan_idx = 0
+        self.current_power_target_id: int | None = None
 
     def maybe_purchase_science(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
         """Spend earned General Promotion points on practical Rank 1-5 sciences (earned mode only)."""
@@ -202,9 +203,14 @@ class AirAndPowersManager:
             if sp not in ready:
                 continue
             is_sw = ("ParticleUplinkCannon" in sp or "NeutronMissile" in sp or "ScudStorm" in sp)
-            target = _pick_priority_enemy_structure(vis_enemy, is_superweapon=is_sw)
+            target = _pick_priority_enemy_structure(
+                vis_enemy,
+                is_superweapon=is_sw,
+                sticky_target_id=self.current_power_target_id,
+            )
             if target is None:
                 return None
+            self.current_power_target_id = int(target["objectId"]) if "objectId" in target else None
             tx, ty = float(target["x"]), float(target["y"])
             self.last_power_frame = frame
             ctx["note"](f"fire {sp} -> {target['template']} ({tx:.0f},{ty:.0f}, {target['shroud']})")
@@ -222,7 +228,9 @@ class AirAndPowersManager:
         if self.faction not in ("usa", "china"):
             return None
         frame = ctx["frame"]
-        if (frame - self.last_jet_strike_frame) < 750:
+        is_win_mode = self.mode in ("win_no_sw", "win_full", "win_sw")
+        strike_gap = 450 if is_win_mode else 750
+        if (frame - self.last_jet_strike_frame) < strike_gap:
             return None
         army = ctx["army_tmpls"]
         jet_tmpl = self.g.get("jet", "")
@@ -236,9 +244,15 @@ class AirAndPowersManager:
             pos = {"x": float(centroid["x"]), "y": float(centroid["y"])}
             label = f"wave({pos['x']:.0f},{pos['y']:.0f})"
         else:
-            target = _pick_priority_enemy_structure(ctx["visible_enemy"])
+            target = _pick_priority_enemy_structure(
+                ctx["visible_enemy"],
+                is_superweapon=is_win_mode,
+                sticky_target_id=self.current_power_target_id,
+                min_y=(1650.0 if self.map_key == "superweapon" else None),
+            )
             if target is None:
                 return None
+            self.current_power_target_id = int(target["objectId"]) if "objectId" in target else None
             pos = {"x": float(target["x"]), "y": float(target["y"])}
             label = f"{target['template']}"
 
@@ -257,6 +271,8 @@ class AirAndPowersManager:
 def _pick_priority_enemy_structure(
     vis_enemy: list[dict[str, Any]],
     is_superweapon: bool = False,
+    sticky_target_id: int | None = None,
+    min_y: float | None = None,
 ) -> dict[str, Any] | None:
     eligible = [
         s for s in vis_enemy
@@ -269,8 +285,20 @@ def _pick_priority_enemy_structure(
             or s.get("isRebuildHole")
         )
     ]
+    if min_y is not None:
+        island_eligible = [s for s in eligible if float(s.get("y", 0.0)) >= min_y]
+        if island_eligible:
+            eligible = island_eligible
     if not eligible:
         return None
+    if sticky_target_id is not None:
+        for s in eligible:
+            if int(s.get("objectId", -1)) == sticky_target_id and (
+                s.get("isSuperweapon")
+                or "CommandCenter" in str(s.get("template", ""))
+                or s.get("isProducer")
+            ):
+                return s
 
     def rank(s: dict[str, Any]) -> tuple[int, int, float]:
         shroud_rank = 0 if s.get("shroud") == "clear" else 1

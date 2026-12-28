@@ -2825,12 +2825,26 @@ class SweepHardenedEconomyManager(_BaseBotEconomyManager):
                 (need_home_supply and frame >= 1200 and builder_cnt >= 2)
                 or (
                     supply_done
-                    and builder_cnt >= 5
+                    and builder_cnt >= 2
                     and (rax_cnt == 0 or ("Shared_WarFactoriesArmsDealers" in self.groups and fac_cnt == 0))
                 )
             )
         )
-        can_build_struct = (idle_builders > 0 and ((frame - self.last_build_frame) >= build_gap)) or gla_borrow_missing_core
+        # In Win mode, also borrow a busy Dozer if core Barracks/Factory was destroyed mid-game.
+        usa_china_borrow_missing_core = (
+            self.faction in ("usa", "china")
+            and (not is_hold_only)
+            and idle_builders == 0
+            and builder_cnt >= 1
+            and frame >= 2400
+            and (frame - self.last_build_frame) >= 480
+            and (rax_cnt == 0 or ("Shared_WarFactoriesArmsDealers" in self.groups and fac_cnt == 0))
+        )
+        can_build_struct = (
+            (idle_builders > 0 and ((frame - self.last_build_frame) >= build_gap))
+            or gla_borrow_missing_core
+            or usa_china_borrow_missing_core
+        )
         supply_retry_gap = 450 if builder_cnt > 0 else 240
         harv_tmpl = g.get("harvester", "")
         harv_cost = int(g.get("harvesterCost", 0))
@@ -2879,7 +2893,8 @@ class SweepHardenedEconomyManager(_BaseBotEconomyManager):
                     "y": round(ay + float(eff_pos.get("dy", 0.0)), 1),
                 }
             req_idle = not (
-                gla_borrow_missing_core and tag in ("supply_main", "rax_1", "fac_1")
+                (gla_borrow_missing_core or usa_china_borrow_missing_core)
+                and tag in ("supply_main", "rax_1", "fac_1")
             )
             act: dict[str, Any] = {
                 "type": "build",
@@ -3121,6 +3136,18 @@ class SweepHardenedEconomyManager(_BaseBotEconomyManager):
             )
         ):
             save_reserve = g["supplyCost"]
+        elif (
+            no_blocking_emerg
+            and self.mode == "win_sw"
+            and "Shared_Superweapons" in self.groups
+            and strat_done
+            and sw_cnt < 1
+            and wave_u <= 2
+            and cc_hp_pct >= 75.0
+            and effective_defenders >= 6
+            and (alt_done or "Shared_AltMoneyBuildings" not in self.groups or cash >= 2500 or supply_cnt >= 2)
+        ):
+            save_reserve = g["superweaponCost"]
         elif no_blocking_emerg and not is_hold_only and core_defenses_up and safe_to_save:
             strat_req_g = "Shared_BaseDefenses" if self.faction == "china" else "Shared_StrategyBuildings"
             target_alt = 1 if self.faction == "china" else 3
@@ -3213,10 +3240,12 @@ class SweepHardenedEconomyManager(_BaseBotEconomyManager):
         ):
             return emit_struct(g["strategy"], _bot_cc_offset(m, -140, -140), g["strategyCost"], "strat_1", tag="strat_1")
 
-        # 8. Second War Factory / Arms Dealer
+        # 8. Second War Factory / Arms Dealer (wait for sw_1 in win_sw mode so SW isn't delayed!)
+        sw_pending = self.mode == "win_sw" and "Shared_Superweapons" in self.groups and strat_done and sw_cnt < 1
         if (
             can_build_struct
             and not is_hold_only
+            and not sw_pending
             and "Shared_WarFactoriesArmsDealers" in self.groups
             and fac_done
             and fac_cnt == 1
@@ -3234,10 +3263,11 @@ class SweepHardenedEconomyManager(_BaseBotEconomyManager):
             if alt_cnt < target_alt and cash >= g["altMoneyCost"] + pad:
                 return emit_struct(g["altMoney"], self._next_alt_offset(alt_cnt), g["altMoneyCost"], f"alt_{alt_cnt + 1}")
 
-        # 10. Superweapon
-        if can_build_struct and "Shared_Superweapons" in self.groups and strat_done and wave_u == 0:
+        # 10. Superweapon (allow under light trickle wave_u <= 2 in win_sw mode & rebuild promptly if lost!)
+        sw_wave_ok = (wave_u <= 2) if self.mode == "win_sw" else (wave_u == 0)
+        if can_build_struct and "Shared_Superweapons" in self.groups and strat_done and sw_wave_ok:
             sw_target = 2 if g["key"] == "superweapon" else 1
-            pad = 150 if sw_cnt == 0 else 700
+            pad = 100 if sw_cnt == 0 else 550
             if sw_cnt < sw_target and cash >= g["superweaponCost"] + pad:
                 return emit_struct(
                     g["superweapon"],
@@ -3408,6 +3438,9 @@ class SweepHardenedDefenseManager(_BaseBotDefenseManager):
 
         if self.mode in ("def_only", "def_rpg"):
             aa_goal, sec_goal = 7, 3
+        elif self.mode in ("win_no_sw", "win_full", "win_sw"):
+            # Cap Win-tier static defense drain so cash funds mobile siege army, tech & SWs.
+            aa_goal, sec_goal = (2, 2) if self.faction == "gla" else (3, 2)
         else:
             aa_goal = 4 if self.faction == "usa" else (5 if frame < 9000 else 6)
             sec_goal = 3

@@ -1804,6 +1804,11 @@ bool APTestFixture::executeBuildAction(const ArchipelagoJson::JsonValue& action,
 
 		if (producer == nullptr)
 		{
+			if (!expectBlocked && optBool(action, "softFailOnQueue", false))
+			{
+				detail = "soft-skipped unit queue (no local producer) for " + tmplName;
+				return true;
+			}
 			detail = "no local production building found for unit " + tmplName;
 			return false;
 		}

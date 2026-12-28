@@ -43,6 +43,9 @@ class DefenseManager:
 
         if self.mode in ("def_only", "def_rpg"):
             aa_goal, sec_goal = 7, 3
+        elif self.mode in ("win_no_sw", "win_full", "win_sw"):
+            # Cap static defense drain in Win tier so cash funds mobile siege army, tech & SWs.
+            aa_goal, sec_goal = 3, 2
         else:
             aa_goal = 5 if frame < 9000 else 6
             sec_goal = 2 if frame < 10800 else 3
@@ -110,6 +113,10 @@ class DefenseManager:
         enemy = self.m["enemyCenter"]
         base_to_enemy = max(distance(anchor[0], anchor[1], enemy[0], enemy[1]), 1.0)
 
+        is_win_mode = self.mode in ("win_no_sw", "win_full", "win_sw")
+        if is_win_mode and ctx["wave_u"] >= 4 and ctx["garrisoned_inf_cnt"] >= 3:
+            return None
+        garr_cooldown = 1500 if is_win_mode else 600
         for b in ctx["garrisonable"]:
             if b.get("owner") != "local":
                 continue
@@ -122,7 +129,7 @@ class DefenseManager:
                 continue
             if b.get("isTunnel") and int(b.get("count", 0)) >= 5:
                 continue
-            if (frame - self.last_garrison_frame.get(bid, -9999)) < 600:
+            if (frame - self.last_garrison_frame.get(bid, -9999)) < garr_cooldown:
                 continue
             tmpl = g["rocket"] if has_rocket else g["rifle"]
             want = min(open_slots, ctx["ungarrisoned_inf"], 3 if b.get("isTunnel") else open_slots)
@@ -141,6 +148,8 @@ class DefenseManager:
                 "allowMissingTarget": True,
             }
 
+        if is_win_mode and ctx.get("pushing"):
+            return None
         choke_candidates = []
         for b in ctx["garrisonable"]:
             if b.get("owner") != "neutral":

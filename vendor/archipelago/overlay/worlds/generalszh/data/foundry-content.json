@@ -35376,7 +35376,7 @@
       "schemaVersion": 2
     }
   },
-  "bundleHash": "e7227aff5a82af3d40b8d6321251d60d9b6d276e80652e07872a2e882d469e6f",
+  "bundleHash": "127d3387be721595d66c8cf476bb0718dc87711914709ee1257d66d05fa5d782",
   "camps": [
     {
       "center": {
@@ -35491,8 +35491,8 @@
     {
       "center": {
         "radius": 165,
-        "x": 971,
-        "y": 171
+        "x": 1031,
+        "y": 131
       },
       "clusterClass": "anti_rocket_infantry",
       "clusterId": "af_md_screen_e2",
@@ -37782,8 +37782,8 @@
     {
       "center": {
         "radius": 165,
-        "x": 1538,
-        "y": 918
+        "x": 1587,
+        "y": 950
       },
       "clusterClass": "anti_rifle_infantry",
       "clusterId": "sw_ranger_guard_e1",
@@ -40663,7 +40663,7 @@
       "center": {
         "radius": 165,
         "x": 131,
-        "y": 1051
+        "y": 1131
       },
       "clusterClass": "anti_rocket_infantry",
       "clusterId": "nk_th_outpost_e4",

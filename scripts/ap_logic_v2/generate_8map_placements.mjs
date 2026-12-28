@@ -81,7 +81,7 @@ const MAP_SPECS = [
     mapId: 'GC_AirGeneral', mapKey: 'air_force', mapSlot: 0, prefRe: /^AirF_/i, exclusionThreshold: 480.0,
     camps: [
       { id: 'af_ranger_patrol_e1', name: 'Air Force Ranger Patrol', clusterIndex: 0, tier: 'easy', pos: { x: 291, y: 1731 }, weaknesses: ['anti_rifle_infantry'], groups: [['AirF_AmericaInfantryRanger', [], 8]] },
-      { id: 'af_md_screen_e2', name: 'Missile Defender Screen', clusterIndex: 1, tier: 'easy', pos: { x: 971, y: 171 }, weaknesses: ['anti_rocket_infantry'], groups: [['AirF_AmericaInfantryMissileDefender', [], 6]] },
+      { id: 'af_md_screen_e2', name: 'Missile Defender Screen', clusterIndex: 1, tier: 'easy', pos: { x: 1031, y: 131 }, weaknesses: ['anti_rocket_infantry'], groups: [['AirF_AmericaInfantryMissileDefender', [], 6]] },
       { id: 'af_md_humvee_m1', name: 'Missile & Humvee Picket', clusterIndex: 2, tier: 'medium', pos: { x: 851, y: 1611 }, weaknesses: ['anti_rocket_infantry', 'anti_light_vehicle'], groups: [['AirF_AmericaInfantryMissileDefender', [], 4], ['AirF_AmericaVehicleHumvee', [], 4]] },
       { id: 'af_comanche_flight_m2', name: 'Stealth Comanche Flight', clusterIndex: 3, tier: 'medium', pos: { x: 1491, y: 1011 }, weaknesses: ['anti_air'], groups: [['AirF_AmericaVehicleComanche', [], 5]] },
       { id: 'af_comanche_avenger_h1', name: 'Avenger Air Wing', clusterIndex: 4, tier: 'hard', pos: { x: 651, y: 2251 }, weaknesses: ['anti_air', 'anti_tank'], groups: [['AirF_AmericaVehicleComanche', ['Upgrade_AmericaCountermeasures'], 5], ['AirF_AmericaTankAvenger', [], 3]] },
@@ -115,7 +115,7 @@ const MAP_SPECS = [
     mapId: 'GC_SuperWeaponsGeneral', mapKey: 'superweapon', mapSlot: 2, prefRe: /^SupW_/i, exclusionThreshold: 280.0,
     camps: [
       // v3 Superweapons layout: 3E + 3M on Mainland (y <= 1340), 1M + 3H on NW Island (>= 420u from GLA Sneak Safe Zone (280,2560)), 0 on Central Island (b001), 0 on NE Enemy Base Island.
-      { id: 'sw_ranger_guard_e1', name: 'Perimeter Ranger Watch', clusterIndex: 0, tier: 'easy', mainlandOnly: true, pos: { x: 1538, y: 918 }, weaknesses: ['anti_rifle_infantry'], groups: [['AmericaInfantryRanger', [], 8]] },
+      { id: 'sw_ranger_guard_e1', name: 'Perimeter Ranger Watch', clusterIndex: 0, tier: 'easy', mainlandOnly: true, pos: { x: 1587, y: 950 }, weaknesses: ['anti_rifle_infantry'], groups: [['AmericaInfantryRanger', [], 8]] },
       { id: 'sw_md_checkpoint_e2', name: 'Missile Defender Post', clusterIndex: 1, tier: 'easy', mainlandOnly: true, pos: { x: 138, y: 258 }, weaknesses: ['anti_rocket_infantry'], groups: [['AmericaInfantryMissileDefender', [], 6]] },
       { id: 'sw_humvee_patrol_m1', name: 'Security Humvee Sweep', clusterIndex: 2, tier: 'medium', mainlandOnly: true, pos: { x: 1610, y: 1230 }, weaknesses: ['anti_light_vehicle'], groups: [['AmericaVehicleHumvee', [], 6]] },
       { id: 'sw_comanche_screen_m2', name: 'Gunship Coastal Screen', clusterIndex: 3, tier: 'medium', mainlandOnly: true, pos: { x: 2198, y: 498 }, weaknesses: ['anti_air'], groups: [['AmericaVehicleComanche', [], 5]] },
@@ -154,7 +154,7 @@ const MAP_SPECS = [
       { id: 'nk_overlord_helix_h1', name: 'Nuclear Overlord & Helix Wing', clusterIndex: 4, tier: 'hard', pos: { x: 1491, y: 2771 }, weaknesses: ['anti_elite', 'anti_air'], groups: [['Nuke_ChinaTankOverlord', ['Upgrade_ChinaOverlordPropagandaTower'], 4], ['ChinaVehicleHelix', [], 3]] },
       { id: 'nk_nukecannon_guard_h2', name: 'Nuke Cannon Battery Guard', clusterIndex: 5, tier: 'hard', pos: { x: 1411, y: 2171 }, weaknesses: ['anti_elite', 'anti_tank'], groups: [['ChinaVehicleNukeLauncher', [], 3], ['Nuke_ChinaTankOverlord', ['Upgrade_ChinaOverlordPropagandaTower'], 3]] },
       { id: 'nk_redguard_flank_e3', name: 'Perimeter Red Guard Flank', clusterIndex: 6, tier: 'easy', pos: { x: 1091, y: 1691 }, weaknesses: ['anti_rifle_infantry'], groups: [['Nuke_ChinaInfantryRedguard', [], 6]] },
-      { id: 'nk_th_outpost_e4', name: 'Nuclear Tank Hunter Outpost', clusterIndex: 7, tier: 'easy', pos: { x: 131, y: 1051 }, weaknesses: ['anti_rocket_infantry'], groups: [['Nuke_ChinaInfantryTankHunter', [], 5], ['Nuke_ChinaInfantryRedguard', [], 2]] },
+      { id: 'nk_th_outpost_e4', name: 'Nuclear Tank Hunter Outpost', clusterIndex: 7, tier: 'easy', pos: { x: 131, y: 1131 }, weaknesses: ['anti_rocket_infantry'], groups: [['Nuke_ChinaInfantryTankHunter', [], 5], ['Nuke_ChinaInfantryRedguard', [], 2]] },
       { id: 'nk_gattling_bm_m3', name: 'Gattling & BattleMaster Screen', clusterIndex: 8, tier: 'medium', pos: { x: 1571, y: 1211 }, weaknesses: ['anti_light_vehicle', 'anti_tank'], groups: [['Nuke_ChinaTankGattling', [], 4], ['Nuke_ChinaTankBattleMaster', [], 3]] },
       { id: 'nk_mig_screen_m4', name: 'Tactical MiG Interceptor Wing', clusterIndex: 9, tier: 'medium', pos: { x: 931, y: 2451 }, weaknesses: ['anti_air', 'anti_tank'], groups: [['Nuke_ChinaJetMIG', [], 4], ['Nuke_ChinaTankBattleMaster', [], 3]] },
       { id: 'nk_overlord_dragon_h3', name: 'Nuclear Overlord & Napalm Guard', clusterIndex: 10, tier: 'hard', pos: { x: 1851, y: 611 }, weaknesses: ['anti_elite', 'anti_tank'], groups: [['Nuke_ChinaTankOverlord', ['Upgrade_ChinaOverlordPropagandaTower'], 4], ['Nuke_ChinaTankDragon', ['Upgrade_ChinaBlackNapalm'], 4]] },
