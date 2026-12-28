@@ -162,21 +162,20 @@ NON_LETHAL_OR_SUICIDE_KEYWORDS = (
 # Tiered starting-cash floors (`standard` preset).
 # Retail Normal starts at $13,000; AP `initial_cash` overrides lower starting banks and auto-promotes
 # the needed Progressive Starting Money copies into progression!
-# v2.1 Final Calibration (2026-12-21, grounded in 864-run v2.1 matrix + 16 boundary runs):
-# - Raised tank 5000/5500 -> 6000/7000 (0 player-side Oil Derricks, CapFree=$0, worst ap-floor cliff:
-#   China 11/18 -> 1/18, GLA 3/18 -> 0/18, peak waves 24-124u).
-# - Raised air_force 6000/7000 -> 6500/7500 (0.33m Wave 1 rush, $20.5k peak wave, GLA 7/18 -> 0/18).
-# - Raised laser & toxin 5500/6500 -> 6000/7000 (GLA 2/18 -> 0/18 on both; laser has only 1 player-side Oil).
-# - Kept nuke/stealth at 6000/7000 (4 player-side Oils), superweapon at 6500/7500 (17/18 USA/CN, 12/18 GLA),
-#   and boss at 7500/8500 (preserves max_required_cash and 31-location tight pool fit).
+# v2.2 Pre-Playtest Calibration (2026-12-28, grounded in 189-run v3 + 189-run Wave C1 matrices):
+# - laser 6000/7000 -> 6500/7500 (5/27 v3, 3/27 c1, 14.0-14.3m avg loss, $9.4k med peak wave, 1 player-side Oil).
+# - stealth 6000/7000 -> 6500/7500 + SecondaryIncome Win (non-tight) (2/27 v3, 0/27 c1, >=15m late attrition).
+# - nuke 6000/7000 -> 6000/7500 + BaseDefenses Win (Hold stays BaseDefenses-exempt; 27/27 v3 & 25/27 c1 home supply dry).
+# - superweapon 6500/7500 -> 6000/7500 (25/27 v3, 23/27 c1 turtle outlier, 4 Oils; Win stays $7500 + WaterCross + SecondaryIncome).
+# - toxin (6000/7000), air_force (6500/7500), tank (6000/7000), boss (7500/8500) unchanged (max_required_cash == 8500).
 MAP_CASH_FLOORS: dict[str, dict[str, int]] = {
     "tank": {"opening": 3500, "hold": 6000, "win": 7000},
     "air_force": {"opening": 3500, "hold": 6500, "win": 7500},
-    "laser": {"opening": 3500, "hold": 6000, "win": 7000},
-    "stealth": {"opening": 3500, "hold": 6000, "win": 7000},
+    "laser": {"opening": 3500, "hold": 6500, "win": 7500},
+    "stealth": {"opening": 3500, "hold": 6500, "win": 7500},
     "toxin": {"opening": 3500, "hold": 6000, "win": 7000},
-    "nuke": {"opening": 3500, "hold": 6000, "win": 7000},
-    "superweapon": {"opening": 3500, "hold": 6500, "win": 7500},
+    "nuke": {"opening": 3500, "hold": 6000, "win": 7500},
+    "superweapon": {"opening": 3500, "hold": 6000, "win": 7500},
     "boss": {"opening": 3500, "hold": 7500, "win": 8500},
 }
 # Verified player-side Oil Derrick counts within 1500u of baseAnchor (from 864-run v2.1 telemetry).
@@ -841,8 +840,13 @@ def explain_mission(world, bundle: dict, map_key: str, route: Route, state) -> d
         miss_win.append("AntiArmor_Hold")
     if map_key in ("stealth", "toxin") and not kit_win["hasMobileDetect"]:
         miss_win.append("MobileDetect")
-    if map_key == "nuke" and not (kit_win["hasSecondaryIncome"] or "strike_air" in pillars or "superweapon" in pillars):
-        miss_win.append("SecondaryIncome|StrikeAir|Superweapon")
+    if map_key == "stealth" and comfort != "tight" and not kit_win["hasSecondaryIncome"]:
+        miss_win.append("SecondaryIncome")
+    if map_key == "nuke":
+        if not (kit_win["hasSecondaryIncome"] or "strike_air" in pillars or "superweapon" in pillars):
+            miss_win.append("SecondaryIncome|StrikeAir|Superweapon")
+        if comfort != "tight" and not kit_win["hasBaseDefenses"]:
+            miss_win.append("BaseDefenses")
     if map_key == "superweapon":
         if not kit_win["hasWaterCross"]:
             miss_win.append("WaterCross")

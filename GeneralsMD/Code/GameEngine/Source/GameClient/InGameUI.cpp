@@ -2207,6 +2207,7 @@ void InGameUI::reset()
 
 	clearFloatingText();
 	clearWorldAnimations();
+	clearAPToasts();
 	resetIdleWorker();
 	// clear hint lists
 	for( i = 0; i < MAX_MOVE_HINTS; i++ )
@@ -2285,6 +2286,169 @@ void InGameUI::freeCustomUiResources()
 	m_gameTimeFrameString = nullptr;
 
 	m_playerInfoList.clear();
+	clearAPToasts();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Dedicated AP toast pill stack (separate from MAX_UI_MESSAGES so the 6-line HUD log stays clean). */
+//-------------------------------------------------------------------------------------------------
+static UnsignedInt64 apToastNowMs()
+{
+#if defined(_WIN32)
+	return static_cast<UnsignedInt64>(::GetTickCount64());
+#else
+	return TheGameLogic ? static_cast<UnsignedInt64>(TheGameLogic->getFrame()) * 33ULL : 0ULL;
+#endif
+}
+
+void InGameUI::clearAPToasts()
+{
+	if (TheDisplayStringManager)
+	{
+		for (auto& entry : m_apToasts)
+		{
+			if (entry.tagString)
+				TheDisplayStringManager->freeDisplayString(entry.tagString);
+			if (entry.textString)
+				TheDisplayStringManager->freeDisplayString(entry.textString);
+			entry.tagString = nullptr;
+			entry.textString = nullptr;
+		}
+	}
+	m_apToasts.clear();
+}
+
+void InGameUI::showAPToast( APToastCategory category, const UnicodeString& tag, const UnicodeString& text, UnsignedInt durationMs )
+{
+	if (!TheDisplay || !TheDisplayStringManager || !TheFontLibrary)
+		return;
+	if (tag.isEmpty() && text.isEmpty())
+		return;
+
+	while (m_apToasts.size() >= MAX_AP_TOASTS)
+	{
+		APToastEntry old = m_apToasts.front();
+		m_apToasts.pop_front();
+		if (old.tagString) TheDisplayStringManager->freeDisplayString(old.tagString);
+		if (old.textString) TheDisplayStringManager->freeDisplayString(old.textString);
+	}
+
+	APToastEntry entry;
+	entry.category = category;
+	entry.tagString = TheDisplayStringManager->newDisplayString();
+	entry.textString = TheDisplayStringManager->newDisplayString();
+	entry.createdMs = apToastNowMs();
+	entry.expiresMs = entry.createdMs + (durationMs > 500u ? durationMs : 500u);
+
+	GameFont* boldFont = TheFontLibrary->getFont(m_messageFont,
+		TheGlobalLanguageData ? TheGlobalLanguageData->adjustFontSize(10) : 10, TRUE);
+	GameFont* bodyFont = TheFontLibrary->getFont(m_messageFont,
+		TheGlobalLanguageData ? TheGlobalLanguageData->adjustFontSize(10) : 10, FALSE);
+	if (entry.tagString)
+	{
+		if (boldFont) entry.tagString->setFont(boldFont);
+		entry.tagString->setText(tag);
+	}
+	if (entry.textString)
+	{
+		if (bodyFont) entry.textString->setFont(bodyFont);
+		entry.textString->setText(text);
+	}
+	m_apToasts.push_back(entry);
+}
+
+void InGameUI::drawAPToasts()
+{
+	if (m_apToasts.empty() || !TheDisplay || !TheGameLogic || !TheGameLogic->isInGame() || TheGameLogic->isInShellGame())
+		return;
+
+	const UnsignedInt64 now = apToastNowMs();
+	for (auto it = m_apToasts.begin(); it != m_apToasts.end(); )
+	{
+		if (now >= it->expiresMs)
+		{
+			if (TheDisplayStringManager)
+			{
+				if (it->tagString) TheDisplayStringManager->freeDisplayString(it->tagString);
+				if (it->textString) TheDisplayStringManager->freeDisplayString(it->textString);
+			}
+			it = m_apToasts.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+	if (m_apToasts.empty())
+		return;
+
+	const Int dispW = TheDisplay->getWidth();
+	Int y = 42;
+	const Int pillH = 26;
+	const Int padX = 12;
+	const Int gapY = 6;
+	const Int accentW = 4;
+
+	for (const auto& entry : m_apToasts)
+	{
+		const UnsignedInt64 remaining = (entry.expiresMs > now) ? (entry.expiresMs - now) : 0ULL;
+		const UnsignedByte alpha = (remaining < 700ULL)
+			? static_cast<UnsignedByte>((remaining * 235ULL) / 700ULL)
+			: 235;
+		const UnsignedByte bgAlpha = (remaining < 700ULL)
+			? static_cast<UnsignedByte>((remaining * 210ULL) / 700ULL)
+			: 210;
+
+		Color accentColor;
+		Color bgColor;
+		switch (entry.category)
+		{
+		case AP_TOAST_MEDAL:
+			accentColor = GameMakeColor(246, 200, 74, alpha);
+			bgColor = GameMakeColor(26, 22, 12, bgAlpha);
+			break;
+		case AP_TOAST_FILLER_CASH:
+		case AP_TOAST_FILLER_XP:
+			accentColor = GameMakeColor(64, 212, 240, alpha);
+			bgColor = GameMakeColor(10, 24, 30, bgAlpha);
+			break;
+		case AP_TOAST_TRAP_PROD:
+		case AP_TOAST_TRAP_RADAR:
+			accentColor = GameMakeColor(240, 78, 78, alpha);
+			bgColor = GameMakeColor(32, 12, 12, bgAlpha);
+			break;
+		case AP_TOAST_ITEM:
+		default:
+			accentColor = GameMakeColor(66, 232, 138, alpha);
+			bgColor = GameMakeColor(12, 26, 19, bgAlpha);
+			break;
+		}
+
+		Int tagW = 0, tagH = 0, textW = 0, textH = 0;
+		if (entry.tagString) entry.tagString->getSize(&tagW, &tagH);
+		if (entry.textString) entry.textString->getSize(&textW, &textH);
+
+		const Int pillW = accentW + padX + tagW + (tagW > 0 && textW > 0 ? 8 : 0) + textW + padX;
+		const Int x = (dispW - pillW) / 2;
+
+		TheDisplay->drawFillRect(x, y, pillW, pillH, bgColor);
+		TheDisplay->drawFillRect(x, y, accentW, pillH, accentColor);
+		TheDisplay->drawOpenRect(x, y, pillW, pillH, 1.0f, accentColor);
+
+		const Color dropColor = GameMakeColor(0, 0, 0, alpha);
+		const Color textColor = GameMakeColor(238, 244, 248, alpha);
+		Int cx = x + accentW + padX;
+		if (entry.tagString && tagW > 0)
+		{
+			entry.tagString->draw(cx, y + (pillH - tagH) / 2, accentColor, dropColor);
+			cx += tagW + 8;
+		}
+		if (entry.textString && textW > 0)
+		{
+			entry.textString->draw(cx, y + (pillH - textH) / 2, textColor, dropColor);
+		}
+		y += pillH + gapY;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3810,6 +3974,8 @@ void InGameUI::postWindowDraw()
 //-------------------------------------------------------------------------------------------------
 void InGameUI::postDraw()
 {
+
+	drawAPToasts();
 
 	// render our display strings for the messages if on
 	if( m_messagesOn )

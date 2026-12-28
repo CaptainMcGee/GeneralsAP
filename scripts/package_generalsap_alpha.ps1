@@ -964,9 +964,65 @@ This overlay package is valid only for harness or overlay inspection. For releas
     }
     @"
 @echo off
+setlocal
 pushd "%~dp0"
+if "%GENERALSAP_SKIP_PREFLIGHT%"=="1" goto :launch
+if not exist "generalszh.exe" (
+    echo [ERROR] generalszh.exe was not found in "%~dp0".
+    echo Copy the contents of payload\Game\ onto a writable clone of retail Zero Hour 1.04.
+    if not defined GENERALSAP_NONINTERACTIVE pause
+    popd
+    exit /b 1
+)
+if not exist "zlib1.dll" (
+    echo [ERROR] zlib1.dll was not found in "%~dp0".
+    echo Re-copy the full contents of payload\Game\ into your Zero Hour clone folder.
+    if not defined GENERALSAP_NONINTERACTIVE pause
+    popd
+    exit /b 1
+)
+if not exist "WindowZH.big" (
+    echo [ERROR] Retail Zero Hour archive WindowZH.big was not found in "%~dp0".
+    echo GeneralsAP is an overlay, not a standalone game. Copy payload\Game\ onto a writable clone of your legal Zero Hour 1.04 install.
+    if not defined GENERALSAP_NONINTERACTIVE pause
+    popd
+    exit /b 1
+)
+if not exist "INIZH.big" (
+    if not exist "Data\INI\INIZH.big" (
+        echo [ERROR] Retail Zero Hour archive INIZH.big was not found in "%~dp0".
+        echo Copy payload\Game\ onto a complete retail Command ^& Conquer: Generals - Zero Hour 1.04 clone.
+        if not defined GENERALSAP_NONINTERACTIVE pause
+        popd
+        exit /b 1
+    )
+)
+if not exist "Window\Menus\MainMenu.wnd" (
+    echo [ERROR] Prepared Window\Menus\MainMenu.wnd was not found.
+    echo Run first-time setup from payload\Bridge\: GeneralsAPBridge.exe --prepare-player-clone "%~dp0."
+    if not defined GENERALSAP_NONINTERACTIVE pause
+    popd
+    exit /b 1
+)
+set "_VCDLL=%SystemRoot%\System32\vcruntime140.dll"
+if exist "%SystemRoot%\SysWOW64\cmd.exe" set "_VCDLL=%SystemRoot%\SysWOW64\vcruntime140.dll"
+if not exist "%_VCDLL%" (
+    echo [ERROR] Microsoft Visual C++ 2015-2022 Redistributable ^(x86^) is missing.
+    echo 32-bit generalszh.exe requires the x86 redistributable even on 64-bit Windows:
+    echo   https://aka.ms/vs/17/release/vc_redist.x86.exe
+    if not defined GENERALSAP_NONINTERACTIVE pause
+    popd
+    exit /b 1
+)
+dotnet --list-runtimes 2>nul | findstr /I "Microsoft.NETCore.App 8." >nul
+if errorlevel 1 (
+    echo [NOTE] .NET 8 Runtime ^(x64^) was not detected on PATH.
+    echo GeneralsAPBridge.exe requires .NET 8 x64: https://dotnet.microsoft.com/en-us/download/dotnet/8.0
+)
+:launch
 $runLaunchLine
 popd
+endlocal
 "@ | Set-Content -LiteralPath (Join-Path $gameRoot "Run-GeneralsAP.cmd") -Encoding ASCII
     $copiedFiles.Add("Run-GeneralsAP.cmd") | Out-Null
 

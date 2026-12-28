@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace GeneralsAP.Bridge;
 
@@ -17,8 +19,15 @@ internal static class PlayerCloneSetup
         if (root.StartsWith(@"\\", StringComparison.Ordinal) || Path.GetPathRoot(root) == root || !Directory.Exists(root))
             throw new ArgumentException("The existing clone must be below the drive root.");
         EnsurePlainPath(root);
+        WarnIfUnderProgramFiles(root);
         foreach (string page in Pages)
-            ReadFile(Path.Combine(root, "Window", "Menus", page));
+        {
+            string pagePath = Path.Combine(root, "Window", "Menus", page);
+            if (!EnsurePlainPath(pagePath) || !File.Exists(pagePath))
+                throw new FileNotFoundException(
+                    $"Required clone file is missing: {pagePath}. Copy the contents of payload\\Game\\ into your Zero Hour clone folder first.");
+            ReadFile(pagePath);
+        }
         string data = Path.Combine(root, "Data", "Archipelago");
         string fixture = Path.Combine(data, "APShellReviewFixture.json");
         if (EnsurePlainPath(fixture))
@@ -30,6 +39,15 @@ internal static class PlayerCloneSetup
         using JsonDocument recipe = JsonDocument.Parse(ReadFile(Path.Combine(setup, "main_menu_patch_recipe.json")));
         using JsonDocument strings = JsonDocument.Parse(ReadFile(Path.Combine(setup, "ap_shell_strings.json")));
         string stockWindow = Path.Combine(root, "WindowZH.big");
+        if (!EnsurePlainPath(stockWindow) || !File.Exists(stockWindow))
+        {
+            bool hasBaseGenerals = EnsurePlainPath(Path.Combine(root, "Window.big")) && File.Exists(Path.Combine(root, "Window.big"));
+            string detail = hasBaseGenerals
+                ? "This folder appears to contain base Generals (Window.big) rather than Zero Hour (WindowZH.big)."
+                : "WindowZH.big was not found in this folder.";
+            throw new FileNotFoundException(
+                $"{detail} Copy a complete retail Command & Conquer: Generals - Zero Hour (1.04-compatible) installation into '{root}' first.");
+        }
         Dictionary<string, CloneBigMember> windows = CloneBigMember.Index(stockWindow);
         if (!windows.TryGetValue(MainMenu, out CloneBigMember? menu))
             throw new InvalidDataException("WindowZH.big does not contain Window/Menus/MainMenu.wnd.");
@@ -99,6 +117,176 @@ internal static class PlayerCloneSetup
             throw new IOException("Only part of the clone matches the prepared files. Existing files were preserved.");
         Publish(root, outputs);
         Console.WriteLine($"Prepared the local menu and {stockStrings.Count} locale string tables.");
+    }
+
+    private static void WarnIfUnderProgramFiles(string root)
+    {
+        string[] protectedRoots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        ];
+        foreach (string pf in protectedRoots)
+        {
+            if (string.IsNullOrWhiteSpace(pf)) continue;
+            string normPf = Path.TrimEndingDirectorySeparator(Path.GetFullPath(pf));
+            if (root.Equals(normPf, StringComparison.OrdinalIgnoreCase)
+                || root.StartsWith(normPf + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine(
+                    $"WARNING: '{root}' is inside Program Files. Clone Zero Hour to a writable folder such as C:\\Games\\GeneralsAP to avoid Windows permission/UAC issues.");
+                break;
+            }
+        }
+    }
+
+    public static int CheckSetup(string? cloneRoot)
+    {
+        int failures = 0;
+        Console.WriteLine("=== GeneralsAP First-Run Setup Check ===");
+
+        // 1. .NET 8 Runtime (x64)
+        bool dotnetOk = Environment.Version.Major >= 8 && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+        if (dotnetOk)
+        {
+            Console.WriteLine($"[PASS] .NET Runtime: {Environment.Version} ({RuntimeInformation.ProcessArchitecture})");
+        }
+        else
+        {
+            Console.WriteLine($"[FAIL] .NET Runtime: {Environment.Version} ({RuntimeInformation.ProcessArchitecture}). Install Microsoft .NET 8 Desktop/Runtime (x64): https://dotnet.microsoft.com/en-us/download/dotnet/8.0");
+            failures++;
+        }
+
+        // 2. Visual C++ 2015-2022 Redistributable (x86) — required by 32-bit generalszh.exe
+        if (OperatingSystem.IsWindows())
+        {
+            string sysRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string vcDir = Environment.Is64BitOperatingSystem
+                ? Path.Combine(sysRoot, "SysWOW64")
+                : Path.Combine(sysRoot, "System32");
+            bool vcRuntime = File.Exists(Path.Combine(vcDir, "vcruntime140.dll"));
+            bool msvcp = File.Exists(Path.Combine(vcDir, "msvcp140.dll"));
+            bool regInstalled = false;
+            try
+            {
+                using RegistryKey? key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x86")
+                    ?? Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x86");
+                if (key?.GetValue("Installed") is int inst && inst == 1)
+                    regInstalled = true;
+            }
+            catch
+            {
+                // Registry read may be restricted; DLL checks remain authoritative.
+            }
+            if (vcRuntime && msvcp)
+            {
+                Console.WriteLine($"[PASS] Visual C++ 2015-2022 Redistributable (x86): found in {vcDir}{(regInstalled ? " (registered)" : "")}");
+            }
+            else
+            {
+                Console.WriteLine($"[FAIL] Visual C++ 2015-2022 Redistributable (x86) missing in {vcDir}. Required for 32-bit generalszh.exe even on 64-bit Windows: https://aka.ms/vs/17/release/vc_redist.x86.exe");
+                failures++;
+            }
+        }
+        else
+        {
+            Console.WriteLine("[WARN] Non-Windows OS detected; skipping Win32 VC++ x86 redistributable check.");
+        }
+
+        // 3. Optional Zero Hour 1.04 clone validation
+        if (!string.IsNullOrWhiteSpace(cloneRoot))
+        {
+            if (!Path.IsPathFullyQualified(cloneRoot))
+            {
+                Console.WriteLine($"[FAIL] Clone path must be absolute: {cloneRoot}");
+                return 1;
+            }
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cloneRoot));
+            if (!Directory.Exists(root))
+            {
+                Console.WriteLine($"[FAIL] Clone folder does not exist: {root}");
+                return 1;
+            }
+            WarnIfUnderProgramFiles(root);
+            Console.WriteLine($"Checking clone: {root}");
+
+            string[] requiredArchives = ["WindowZH.big", "INIZH.big", "MapsZH.big", "TexturesZH.big", "AudioZH.big"];
+            List<string> missingArchives = [];
+            foreach (string arch in requiredArchives)
+            {
+                string p = Path.Combine(root, arch);
+                if (!File.Exists(p))
+                    missingArchives.Add(arch);
+            }
+            if (missingArchives.Count == 0)
+            {
+                Console.WriteLine("[PASS] Retail Zero Hour 1.04 core archives present (WindowZH/INIZH/MapsZH/TexturesZH/AudioZH.big).");
+            }
+            else
+            {
+                bool hasBase = File.Exists(Path.Combine(root, "Window.big"));
+                string hint = hasBase
+                    ? " (Found base Generals Window.big; be sure to clone Zero Hour, not base Generals.)"
+                    : "";
+                Console.WriteLine($"[FAIL] Missing retail Zero Hour archive(s): {string.Join(", ", missingArchives)}{hint}");
+                failures++;
+            }
+
+            foreach (string bin in new[] { "generalszh.exe", "zlib1.dll" })
+            {
+                if (File.Exists(Path.Combine(root, bin)))
+                    Console.WriteLine($"[PASS] Overlay file present: {bin}");
+                else
+                {
+                    Console.WriteLine($"[FAIL] Missing overlay file: {bin}. Copy payload\\Game\\ into '{root}'.");
+                    failures++;
+                }
+            }
+
+            List<string> missingPages = Pages.Where(p => !File.Exists(Path.Combine(root, "Window", "Menus", p))).ToList();
+            if (missingPages.Count == 0)
+                Console.WriteLine("[PASS] Archipelago menu pages present.");
+            else
+            {
+                Console.WriteLine($"[FAIL] Missing AP menu page(s): {string.Join(", ", missingPages)}. Copy payload\\Game\\ into '{root}'.");
+                failures++;
+            }
+
+            string mainMenu = Path.Combine(root, "Window", "Menus", "MainMenu.wnd");
+            if (File.Exists(mainMenu))
+                Console.WriteLine("[PASS] Prepared Window\\Menus\\MainMenu.wnd present.");
+            else
+            {
+                Console.WriteLine($"[FAIL] Prepared Window\\Menus\\MainMenu.wnd missing. Run: GeneralsAPBridge.exe --prepare-player-clone \"{root}\"");
+                failures++;
+            }
+
+            bool hasLocaleCsf = false;
+            string dataDir = Path.Combine(root, "Data");
+            if (Directory.Exists(dataDir))
+            {
+                foreach (string sub in Directory.EnumerateDirectories(dataDir))
+                {
+                    if (File.Exists(Path.Combine(sub, "Generals.csf")))
+                    {
+                        hasLocaleCsf = true;
+                        break;
+                    }
+                }
+            }
+            if (hasLocaleCsf)
+                Console.WriteLine("[PASS] Prepared Data\\<locale>\\Generals.csf present.");
+            else
+            {
+                Console.WriteLine($"[FAIL] Prepared Data\\<locale>\\Generals.csf missing. Run: GeneralsAPBridge.exe --prepare-player-clone \"{root}\"");
+                failures++;
+            }
+        }
+
+        Console.WriteLine(failures == 0
+            ? "SETUP_CHECK_OK: All checked prerequisites passed."
+            : $"SETUP_CHECK_FAILED: {failures} issue(s) need attention above.");
+        return failures == 0 ? 0 : 1;
     }
 
     internal static bool EnsurePlainPath(string path)

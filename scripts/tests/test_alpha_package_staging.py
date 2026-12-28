@@ -365,6 +365,44 @@ class AlphaPackageStagingTests(unittest.TestCase):
         self.assertIn('test-fixture symbol', rejected.stderr)
         self.assertEqual(pkg_zip.read_bytes(), good_zip_bytes)
 
+    def test_run_generalsap_cmd_preflight_checks_fail_with_plain_english(self):
+        result = self.package('0.1.0-preflight')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        cmd_src = self.output / 'GeneralsAP-0.1.0-preflight' / 'payload/Game/Run-GeneralsAP.cmd'
+        self.assertTrue(cmd_src.is_file())
+
+        env = dict(__import__('os').environ)
+        env['GENERALSAP_NONINTERACTIVE'] = '1'
+        cmd_dir = self.root / 'cmd_test'
+        cmd_dir.mkdir()
+        cmd_dst = cmd_dir / 'Run-GeneralsAP.cmd'
+        shutil.copyfile(cmd_src, cmd_dst)
+
+        # 1) Missing generalszh.exe
+        r1 = subprocess.run(['cmd.exe', '/c', str(cmd_dst)], cwd=str(cmd_dir), env=env,
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertIn('generalszh.exe', r1.stdout)
+
+        # 2) Missing WindowZH.big (retail Zero Hour archive)
+        (cmd_dir / 'generalszh.exe').write_text('dummy', encoding='ascii')
+        (cmd_dir / 'zlib1.dll').write_text('dummy', encoding='ascii')
+        r2 = subprocess.run(['cmd.exe', '/c', str(cmd_dst)], cwd=str(cmd_dir), env=env,
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn('WindowZH.big', r2.stdout)
+
+        # 3) Missing MainMenu.wnd -> instructs --prepare-player-clone
+        (cmd_dir / 'WindowZH.big').write_text('dummy', encoding='ascii')
+        (cmd_dir / 'INIZH.big').write_text('dummy', encoding='ascii')
+        r3 = subprocess.run(['cmd.exe', '/c', str(cmd_dst)], cwd=str(cmd_dir), env=env,
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn('--prepare-player-clone', r3.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

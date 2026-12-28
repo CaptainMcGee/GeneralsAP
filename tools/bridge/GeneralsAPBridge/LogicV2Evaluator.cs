@@ -957,8 +957,13 @@ internal sealed class LogicV2Evaluator
         if (mapKey != "boss" && pillars.Count == 0) ev.MissingWin.Add("BaseBreaker(>=1)");
         if (mapKey == "air_force" && !kitWin.HasAntiArmorHold) ev.MissingWin.Add("AntiArmor_Hold");
         if (mapKey is "stealth" or "toxin" && !kitWin.HasMobileDetect) ev.MissingWin.Add("MobileDetect");
-        if (mapKey == "nuke" && !(kitWin.HasSecondaryIncome || pillars.Contains("strike_air") || pillars.Contains("superweapon")))
-            ev.MissingWin.Add("SecondaryIncome|StrikeAir|Superweapon");
+        if (mapKey == "stealth" && comfort != "tight" && !kitWin.HasSecondaryIncome) ev.MissingWin.Add("SecondaryIncome");
+        if (mapKey == "nuke")
+        {
+            if (!(kitWin.HasSecondaryIncome || pillars.Contains("strike_air") || pillars.Contains("superweapon")))
+                ev.MissingWin.Add("SecondaryIncome|StrikeAir|Superweapon");
+            if (comfort != "tight" && !kitWin.HasBaseDefenses) ev.MissingWin.Add("BaseDefenses");
+        }
         if (mapKey == "superweapon")
         {
             if (!kitWin.HasWaterCross) ev.MissingWin.Add("WaterCross");

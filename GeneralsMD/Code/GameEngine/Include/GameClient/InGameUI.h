@@ -378,6 +378,16 @@ public:  // ********************************************************************
 	void clearPopupMessageData();
 
 	// interface for messages to the user
+	enum APToastCategory
+	{
+		AP_TOAST_ITEM = 0,
+		AP_TOAST_MEDAL,
+		AP_TOAST_FILLER_CASH,
+		AP_TOAST_FILLER_XP,
+		AP_TOAST_TRAP_PROD,
+		AP_TOAST_TRAP_RADAR
+	};
+	virtual void showAPToast( APToastCategory category, const UnicodeString& tag, const UnicodeString& text, UnsignedInt durationMs = 4500 ); ///< non-cluttering AP toast pill
 	// srj sez: passing as const-ref screws up varargs for some reason. dunno why. just pass by value.
 	virtual void messageColor( const RGBColor *rgbColor, UnicodeString format, ... );	///< display a colored message to the user
 	virtual void messageNoFormat( const UnicodeString& message ); ///< display a message to the user
@@ -667,7 +677,16 @@ protected:
 		UnsignedInt timestamp;									///< logic frame message was created on
 		Color color;														///< color to render this in
 	};
-	enum { MAX_UI_MESSAGES = 6 };
+	enum { MAX_UI_MESSAGES = 6, MAX_AP_TOASTS = 3 };
+
+	struct APToastEntry
+	{
+		APToastCategory category;
+		DisplayString *tagString;
+		DisplayString *textString;
+		UnsignedInt64 createdMs;
+		UnsignedInt64 expiresMs;
+	};
 
 	struct MilitarySubtitleData
 	{
@@ -710,6 +729,8 @@ protected:
 
 	void addMessageText( const UnicodeString& formattedMessage, const RGBColor *rgbColor = nullptr );  ///< internal workhorse for adding plain text for messages
 	void removeMessageAtIndex( Int i );				///< remove the message at index i
+	void clearAPToasts();
+	void drawAPToasts();
 
 	void updateFloatingText();						///< Update function to move our floating text
 	void drawFloatingText();							///< Draw all our floating text
@@ -866,6 +887,7 @@ protected:
 	UIMessage										m_uiMessages[ MAX_UI_MESSAGES ];/**< messages to display to the user, the
 																						array is organized with newer messages at
 																						index 0, and increasing to older ones */
+	std::list<APToastEntry>			m_apToasts;
 	// superweapon timer data
 	SuperweaponMap							m_superweapons[MAX_PLAYER_COUNT];
 	Coord2D											m_superweaponPosition;

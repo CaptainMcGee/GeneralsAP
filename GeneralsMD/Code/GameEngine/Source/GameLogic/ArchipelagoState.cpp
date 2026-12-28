@@ -62,6 +62,8 @@
 #include "GameClient/View.h"
 #include "GameNetwork/GameInfo.h"
 #include "Common/Money.h"
+#include "Common/Radar.h"
+#include "Common/OptionPreferences.h"
 
 #include <algorithm>
 #include <cstring>
@@ -400,6 +402,9 @@ static void expandUnlockAcrossFactionGenerals(const AsciiString &templateName, B
 ArchipelagoState::ArchipelagoState( void ) :
 	m_initialized(FALSE),
 	m_usingImplicitDefaultStarter(FALSE),
+	m_evaCuesEnabled(TRUE),
+	m_evaCuesLoaded(FALSE),
+	m_lastEvaCueFrame(0),
 	m_bridgePollCountdown(0),
 	m_lastImportedBridgeHash(0),
 	m_lastImportedSessionNonce(AsciiString::TheEmptyString),
@@ -1881,9 +1886,16 @@ void ArchipelagoState::updateSequentialTraps()
 	m_trapLastFrame=frame;
 	if(++m_trapPendingFrames<LOGICFRAMES_PER_SECOND)return;
 	m_trapPendingFrames=0;
+	const Int prevActive = APSequentialTraps::active(m_traps);
 	// Commit time and phase before effects become visible to consumers. Failed
 	// writes freeze progress/effects until the ordinary writer retry succeeds.
-	if(APSequentialTraps::advance(m_trapPolicy,m_traps,LOGICFRAMES_PER_SECOND))saveToFile();
+	if(APSequentialTraps::advance(m_trapPolicy,m_traps,LOGICFRAMES_PER_SECOND))
+	{
+		saveToFile();
+		const Int nextActive = APSequentialTraps::active(m_traps);
+		if (nextActive != prevActive && nextActive >= 0)
+			notifyTrapActivated(nextActive, m_trapPolicy.duration, m_trapPolicy.slowdown);
+	}
 }
 
 Bool ArchipelagoState::supportRewardsReady( const Player *player ) const
@@ -3212,6 +3224,8 @@ void ArchipelagoState::reconcileFillerRewards( void )
 		if (cashToAdd > 0)
 		{
 			player->getMoney()->deposit((UnsignedInt)cashToAdd, FALSE, FALSE);
+			const Int crateCount = (m_fillerPolicy.cashCrateAmount > 0) ? (cashToAdd / m_fillerPolicy.cashCrateAmount) : 1;
+			notifyFillerCrate(TRUE, cashToAdd, crateCount);
 			DEBUG_LOG(("[Archipelago] Applied filler cash crate(s): +$%d", cashToAdd));
 		}
 	}
@@ -3229,6 +3243,7 @@ void ArchipelagoState::reconcileFillerRewards( void )
 		}
 		if (xpCratesApplied > 0)
 		{
+			notifyFillerCrate(FALSE, xpCratesApplied * m_fillerPolicy.xpCrateAmount, xpCratesApplied);
 			DEBUG_LOG(("[Archipelago] Applied filler XP crate(s): +%d XP (%d crates)",
 				xpCratesApplied * m_fillerPolicy.xpCrateAmount, xpCratesApplied));
 		}
@@ -3499,20 +3514,109 @@ void ArchipelagoState::loadFromFile( void )
 	DEBUG_LOG(("[Archipelago] Loaded state from %s", m_saveFilePath.str()));
 }
 
-void ArchipelagoState::notifyUnlock( const AsciiString &itemName )
+void ArchipelagoState::pingLocalBaseRadar( Int radarEventType, Real durationSec )
+{
+	if (!TheRadar || !ThePlayerList || !TheGameLogic)
+		return;
+	Player* local = ThePlayerList->getLocalPlayer();
+	if (!local)
+		return;
+	Object* anchor = nullptr;
+	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+	{
+		if (obj->getControllingPlayer() != local)
+			continue;
+		if (!obj->isKindOf(KINDOF_STRUCTURE) || obj->isEffectivelyDead())
+			continue;
+		if (obj->isKindOf(KINDOF_COMMANDCENTER))
+		{
+			anchor = obj;
+			break;
+		}
+		if (!anchor)
+			anchor = obj;
+	}
+	if (!anchor)
+		return;
+	Coord3D pos = *anchor->getPosition();
+	TheRadar->createEvent(&pos, static_cast<RadarEventType>(radarEventType), durationSec);
+}
+
+void ArchipelagoState::playAPEvacue( Int evaMessage )
+{
+	if (!TheEva)
+		return;
+	if (!m_evaCuesLoaded)
+	{
+		OptionPreferences prefs;
+		m_evaCuesEnabled = prefs.getBool("ArchipelagoEvaCues", TRUE);
+		m_evaCuesLoaded = TRUE;
+	}
+	if (!m_evaCuesEnabled)
+		return;
+	const UnsignedInt frame = TheGameLogic ? TheGameLogic->getFrame() : 0u;
+	if (m_lastEvaCueFrame != 0u && frame >= m_lastEvaCueFrame && (frame - m_lastEvaCueFrame) < (LOGICFRAMES_PER_SECOND * 3u))
+		return;
+	m_lastEvaCueFrame = frame;
+	TheEva->setShouldPlay(static_cast<EvaMessage>(evaMessage));
+}
+
+void ArchipelagoState::notifyUnlock( const AsciiString &itemName, Bool isMedal )
 {
 	if (TheInGameUI)
 	{
+		UnicodeString tag;
+		tag.set(isMedal ? L"[AP MEDAL]" : L"[AP ITEM]");
 		UnicodeString msg;
-		msg.format(L"[UNLOCKED] %hs", itemName.str());
-		RGBColor green = { 0.15f, 1.0f, 0.45f };
-		// Always use messageNoFormat so a '%' in an AP item name can never act as a format specifier.
-		TheInGameUI->messageNoFormat(&green, msg);
+		msg.format(L"%hs", itemName.str());
+		TheInGameUI->showAPToast(isMedal ? InGameUI::AP_TOAST_MEDAL : InGameUI::AP_TOAST_ITEM, tag, msg, isMedal ? 5500u : 4500u);
 	}
-	if (TheEva)
+	pingLocalBaseRadar(RADAR_EVENT_UPGRADE, 4.5f);
+	playAPEvacue(isMedal ? EVA_GeneralLevelUp : EVA_UpgradeComplete);
+}
+
+void ArchipelagoState::notifyFillerCrate( Bool isCash, Int totalAmount, Int crateCount )
+{
+	if (TheInGameUI)
 	{
-		TheEva->setShouldPlay(EVA_UpgradeComplete);
+		UnicodeString tag;
+		tag.set(L"[AP CRATE]");
+		UnicodeString msg;
+		if (isCash)
+		{
+			if (crateCount > 1)
+				msg.format(L"+$%d Supply Drop (%dx)", totalAmount, crateCount);
+			else
+				msg.format(L"+$%d Supply Drop", totalAmount);
+		}
+		else
+		{
+			if (crateCount > 1)
+				msg.format(L"+%d General XP (%dx)", totalAmount, crateCount);
+			else
+				msg.format(L"+%d General XP", totalAmount);
+		}
+		TheInGameUI->showAPToast(isCash ? InGameUI::AP_TOAST_FILLER_CASH : InGameUI::AP_TOAST_FILLER_XP, tag, msg, 4000u);
 	}
+	pingLocalBaseRadar(RADAR_EVENT_INFORMATION, 4.0f);
+	playAPEvacue(EVA_BeaconDetected);
+}
+
+void ArchipelagoState::notifyTrapActivated( Int trapKind, Int durationSeconds, Int slowdownPercent )
+{
+	if (TheInGameUI)
+	{
+		UnicodeString tag;
+		tag.set(L"[AP TRAP]");
+		UnicodeString msg;
+		if (trapKind == 0)
+			msg.format(L"Production Delay (-%d%% for %ds)", slowdownPercent, durationSeconds);
+		else
+			msg.format(L"Radar Interference (%ds)", durationSeconds);
+		TheInGameUI->showAPToast(trapKind == 0 ? InGameUI::AP_TOAST_TRAP_PROD : InGameUI::AP_TOAST_TRAP_RADAR, tag, msg, 6000u);
+	}
+	pingLocalBaseRadar(RADAR_EVENT_INFILTRATION, 6.0f);
+	playAPEvacue(EVA_BuildingSabotaged);
 }
 
 void ArchipelagoState::dumpDebugState( void ) const
@@ -4178,9 +4282,15 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 			if (sequence <= previousWatermark || sequence > m_lastAppliedReceivedItemSequence) continue;
 			// Older typed receipts need not contain display metadata. Ownership was
 			// validated above; a missing optional label must never crash delivery.
+			// Skip filler & trap receipts here: fillers announce coalesced on delivery in
+			// reconcileFillerRewards(), and traps announce on activation in updateSequentialTraps()
+			// to avoid duplicate spam or spoiling hidden sequential trap timers.
+			const std::string kind = ArchipelagoProgress::isString(item.get("kind"))
+				? ArchipelagoProgress::stringField(item, "kind") : "";
+			if (kind == "filler" || kind == "trap") continue;
 			const std::string name = ArchipelagoProgress::isString(item.get("itemName"))
 				? ArchipelagoProgress::stringField(item, "itemName") : "";
-			if (!name.empty()) notifyUnlock(name.c_str());
+			if (!name.empty()) notifyUnlock(name.c_str(), FALSE);
 		}
 	for (std::set<AsciiString>::const_iterator it = m_receivedVictoryMedals.begin(); it != m_receivedVictoryMedals.end(); ++it)
 		if (previousMedals.find(*it) == previousMedals.end())
@@ -4196,7 +4306,7 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 			else if (it->compareNoCase("boss") == 0) label = "Boss";
 			AsciiString notice;
 			notice.format("%s Medal", label);
-			notifyUnlock(notice);
+			notifyUnlock(notice, TRUE);
 		}
 	if (appliedAll)
 		m_lastImportedBridgeHash = hash;

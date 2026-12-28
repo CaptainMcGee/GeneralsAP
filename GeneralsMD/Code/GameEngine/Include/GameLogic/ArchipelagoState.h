@@ -197,7 +197,11 @@ public:
 
 	Bool saveToFile( Bool explicitReset = FALSE );
 	void loadFromFile( void );
-	void notifyUnlock( const AsciiString &itemName );
+	void notifyUnlock( const AsciiString &itemName, Bool isMedal = FALSE );
+	void notifyFillerCrate( Bool isCash, Int totalAmount, Int crateCount );
+	void notifyTrapActivated( Int trapKind, Int durationSeconds, Int slowdownPercent );
+	void pingLocalBaseRadar( Int radarEventType, Real durationSec );
+	void playAPEvacue( Int evaMessage );
 	void dumpDebugState( void ) const;
 	AsciiString getSaveFilePath( void ) const;
 	AsciiString getBridgeDirectoryPath( void ) const;
@@ -303,6 +307,9 @@ private:
 	AsciiString m_promotionMode;
 	Bool m_initialized;
 	Bool m_usingImplicitDefaultStarter;
+	Bool m_evaCuesEnabled;
+	Bool m_evaCuesLoaded;
+	UnsignedInt m_lastEvaCueFrame;
 	AsciiString m_saveFilePath;
 	AsciiString m_bridgeDirectoryPath;
 	AsciiString m_bridgeInboundFilePath;

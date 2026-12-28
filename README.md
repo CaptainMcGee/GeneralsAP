@@ -73,6 +73,31 @@ Command & Conquer Generals: Zero Hour:
 2. Once `GeneralsAPBridge` verifies slot data and connects, launch `C:\Games\GeneralsAP\Run-GeneralsAP.cmd` (which passes `-win -userDataDir ".\UserData\"`).
 3. Click **Archipelago** on the Main Menu to view **Mission Intel**, **Check Tracker**, and connection status, or press **`F9`** during any Challenge mission to open the interactive Logic Map overlay (`PING` / `JUMP`).
 
+### First-Time Player Troubleshooting & Companion Tools
+
+- **Verify prerequisites in one command**:
+  ```powershell
+  .\GeneralsAPBridge.exe --check-setup "C:\Games\GeneralsAP"
+  ```
+  Checks `.NET 8 Runtime (x64)`, `Visual C++ 2015–2022 Redistributable (x86)` (required by 32-bit `generalszh.exe` even on 64-bit Windows), retail Zero Hour `1.04` archives (`WindowZH.big`, `INIZH.big`, `MapsZH.big`, `TexturesZH.big`, `AudioZH.big`), and prepared menu/locale files.
+- **Missing `.NET 8 x64` Runtime**: Install the **x64** build of [.NET 8 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (the x86 build will not run `GeneralsAPBridge.exe`).
+- **Missing `vcruntime140.dll` / `MSVCP140.dll` on game launch**: Install the **x86** build of [Microsoft Visual C++ 2015–2022 Redistributable (`vc_redist.x86.exe`)](https://aka.ms/vs/17/release/vc_redist.x86.exe).
+- **Clone location & permissions**: Keep your clone outside `Program Files` (e.g., `C:\Games\GeneralsAP`) so `UserData\`, saves, and `--prepare-player-clone` never hit Windows UAC denials.
+- **Base Generals vs. Zero Hour**: If `--prepare-player-clone` or `Run-GeneralsAP.cmd` reports missing `WindowZH.big` (or finds `Window.big`), you cloned base *Generals* instead of *Zero Hour*.
+- **Curated YAML Presets & Pre-Generation Overflow Check**:
+  ```powershell
+  .\GeneralsAPBridge.exe --list-presets
+  .\GeneralsAPBridge.exe --generate-yaml standard-7camp --player GeneralsPlayer --out GeneralsPlayer.yaml
+  .\GeneralsAPBridge.exe --check-yaml GeneralsPlayer.yaml
+  ```
+  Included presets: `casual-3gen`, `standard-7camp`, `all9-pair-chaos`, and `boss-rush`.
+- **Auto-Generated PopTracker Pack**:
+  ```powershell
+  python scripts\archipelago_export_poptracker_pack.py --zip build\poptracker\generalsap_zh.zip
+  ```
+  Exports a ready-to-load PopTracker pack (8 PNG maps, 8 Victory pins, 82 v3 camps, 46 Tech Buildings, items, layouts, and Lua autotracking mappings) directly from `map_geometry.json` and `foundry-content.json`.
+- **Optional EVA Audio Cue Toggle**: Set `ArchipelagoEvaCues = no` in `UserData\Options.ini` if you prefer silent toast/radar-ping notifications for incoming AP items, filler crates, and traps.
+
 ---
 
 ## Developer Build & Headless Verification

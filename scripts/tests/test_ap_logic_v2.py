@@ -106,14 +106,39 @@ class ApLogicV2Tests(unittest.TestCase):
         self.assertTrue(self.v2.hold_access(world, self.bundle, "tank", route, s_hold))
         self.assertFalse(self.v2.win_access(world, self.bundle, "tank", route, s_hold))
 
-        # Win extends Hold with BaseBreaker (Artillery) + MobileDetect (RadarVan) for Stealth
-        s_win = FakeState([
+        # Win extends Hold with BaseBreaker (Artillery) + MobileDetect (RadarVan) + SecondaryIncome (non-tight) for Stealth
+        s_win_no_eco = FakeState([
             "Shared War Factories and Arms Dealers", "Shared Tanks", "Shared Machine Gun Vehicles",
             "Shared Strategy Buildings", "Shared Artillery", "Shared Miscellaneous Vehicles",
             "Upgrade Radar", "Shared Base Defenses",
         ])
-        self.assertTrue(self.v2.win_access(world, self.bundle, "tank", route, s_win))
+        self.assertTrue(self.v2.win_access(world, self.bundle, "tank", route, s_win_no_eco))
+        self.assertFalse(self.v2.win_access(world, self.bundle, "stealth", route, s_win_no_eco))
+        self.assertIn("SecondaryIncome", self.v2.explain_mission(world, self.bundle, "stealth", route, s_win_no_eco)["missing"]["win"])
+        s_win = FakeState([
+            "Shared War Factories and Arms Dealers", "Shared Tanks", "Shared Machine Gun Vehicles",
+            "Shared Strategy Buildings", "Shared Artillery", "Shared Miscellaneous Vehicles",
+            "Upgrade Radar", "Shared Base Defenses", "Income Buildings",
+        ])
         self.assertTrue(self.v2.win_access(world, self.bundle, "stealth", route, s_win))
+        # Stealth Win exempts SecondaryIncome in tight comfort
+        w_tight = FakeWorld(self.bundle, cash=-1, comfort=1)
+        self.assertTrue(self.v2.win_access(w_tight, self.bundle, "stealth", route, s_win_no_eco))
+        # Nuke Hold stays BaseDefenses-exempt in standard, while Nuke Win requires BaseDefenses
+        nuke_no_def = FakeState([
+            "Shared War Factories and Arms Dealers", "Shared Tanks", "Shared Machine Gun Vehicles",
+            "Shared Strategy Buildings", "Shared Artillery", "Income Buildings",
+        ])
+        self.assertTrue(self.v2.hold_access(world, self.bundle, "nuke", route, nuke_no_def))
+        self.assertFalse(self.v2.win_access(world, self.bundle, "nuke", route, nuke_no_def))
+        self.assertIn("BaseDefenses", self.v2.explain_mission(world, self.bundle, "nuke", route, nuke_no_def)["missing"]["win"])
+        self.assertTrue(self.v2.win_access(w_tight, self.bundle, "nuke", route, nuke_no_def))
+        self.assertTrue(self.v2.win_access(world, self.bundle, "nuke", route, s_win))
+        # Verify v2.2 calibrated cash floors
+        self.assertEqual((self.v2.cash_floor("laser", "hold", "standard"), self.v2.cash_floor("laser", "win", "standard")), (6500, 7500))
+        self.assertEqual((self.v2.cash_floor("stealth", "hold", "standard"), self.v2.cash_floor("stealth", "win", "standard")), (6500, 7500))
+        self.assertEqual((self.v2.cash_floor("nuke", "hold", "standard"), self.v2.cash_floor("nuke", "win", "standard")), (6000, 7500))
+        self.assertEqual((self.v2.cash_floor("superweapon", "hold", "standard"), self.v2.cash_floor("superweapon", "win", "standard")), (6000, 7500))
 
     def test_anti_elite_hard_camp_unlocks_with_real_counters(self):
         world = FakeWorld(self.bundle, cash=-1)

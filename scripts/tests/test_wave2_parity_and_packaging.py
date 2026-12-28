@@ -426,8 +426,8 @@ class Wave2TrackBParityAndPackagingTests(unittest.TestCase):
                 "Playable General: toxin": 1,
                 "Playable General: air_force": 1,
                 "Mission Entry: laser": 1,
-                # $4,000 + 4*$500 = $6,000: meets laser Hold cash floor ($6,000), below laser Win cash floor ($7,000)!
-                "Progressive Starting Money": 4,
+                # $4,000 + 5*$500 = $6,500: meets v2.2 laser Hold cash floor ($6,500), below laser Win cash floor ($7,500)!
+                "Progressive Starting Money": 5,
                 "Shared Base Defenses": 1,
                 "Shared Airfields": 1,
                 "Shared War Factories and Arms Dealers": 1,

@@ -33,6 +33,38 @@ internal static partial class Program
                 PlayerCloneSetup.Prepare(args[1]);
                 return 0;
             }
+            if (args.Length > 0 && args[0] == "--check-setup")
+            {
+                if (args.Length > 2)
+                    throw new ArgumentException("Usage: --check-setup [absolute clone root]");
+                return PlayerCloneSetup.CheckSetup(args.Length == 2 ? args[1] : null);
+            }
+            if (args.Length > 0 && args[0] == "--list-presets")
+            {
+                bool asJson = args.Skip(1).Any(a => a == "--json");
+                return YamlPresetHelper.RunListPresets(asJson);
+            }
+            if (args.Length > 0 && args[0] == "--generate-yaml")
+            {
+                if (args.Length < 2)
+                    throw new ArgumentException("Usage: --generate-yaml <preset> [--player <name>] [--out <path>]");
+                string presetId = args[1];
+                string playerName = "GeneralsPlayer";
+                string? outPath = null;
+                for (int i = 2; i < args.Length; i++)
+                {
+                    if (args[i] == "--player" && i + 1 < args.Length) playerName = args[++i];
+                    else if (args[i] == "--out" && i + 1 < args.Length) outPath = args[++i];
+                    else throw new ArgumentException($"Unknown --generate-yaml argument: {args[i]}");
+                }
+                return YamlPresetHelper.RunGenerateYaml(presetId, playerName, outPath);
+            }
+            if (args.Length > 0 && args[0] == "--check-yaml")
+            {
+                if (args.Length != 2)
+                    throw new ArgumentException("Usage: --check-yaml <path to yaml>");
+                return YamlPresetHelper.RunCheckYaml(args[1]);
+            }
             if (args.Length > 0 && args[0] == "--eval-logic-batch")
             {
                 if (args.Length != 2)
@@ -986,6 +1018,10 @@ internal sealed class BridgeArgs
     public const string HelpText =
         "GeneralsAPBridge\n" +
         "  --prepare-player-clone <absolute clone root>  Prepare the local menu and locale string tables\n" +
+        "  --check-setup [absolute clone root]           Verify .NET 8 x64, VC++ x86, and Zero Hour 1.04 clone\n" +
+        "  --list-presets [--json]                       List curated GeneralsAP YAML presets with pool estimates\n" +
+        "  --generate-yaml <preset> [--player <name>] [--out <path>]  Generate a curated AP 0.6.7 YAML\n" +
+        "  --check-yaml <path>                           Check a GeneralsAP YAML for poolOverflowWarning\n" +
         "  --archipelago-dir <path>  UserData/Archipelago directory\n" +
         "  --slot-data <path>        Seed-Slot-Data.json received from AP/generator\n" +
         "  --connect <host:port>     Connect to Archipelago server and use live slot_data\n" +
