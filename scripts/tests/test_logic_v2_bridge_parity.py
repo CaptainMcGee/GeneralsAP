@@ -788,6 +788,57 @@ def main() -> int:
             }
         )
 
+    # 8) Coalition Union Boss parity across partial rosters, comfort modes, and medal gating
+    coal_base_items = {
+        "Shared War Factories and Arms Dealers": 1,
+        "Shared Base Defenses": 1,
+        "Shared Strategy Buildings": 1,
+        "Shared Airfields": 1,
+        "Shared Planes": 1,
+        "Shared Helicopters": 1,
+        "Shared Rocket Infantry": 1,
+        "Shared Artillery": 1,
+        "Shared Tanks": 1,
+        "Shared Machine Gun Vehicles": 1,
+        "Income Buildings": 1,
+        "Superweapon Buildings": 1,
+        "Scout Drones": 1,
+        "Upgrade Radar": 1,
+    }
+    for gen_set, has_all_medals, comfort in (
+        ([0], True, "standard"),
+        ([0, 6], True, "standard"),
+        ([0, 6], False, "tight"),
+        ([0, 3, 6], True, "comfortable"),
+        (list(range(9)), True, "standard"),
+    ):
+        c_items = dict(coal_base_items)
+        if has_all_medals:
+            c_items.update({m: 1 for m in medal_items})
+        else:
+            for m in list(medal_items)[:4]:
+                c_items[m] = 1
+        cases.append(
+            {
+                "unitUnlockMode": "grouped",
+                "promotionMode": "earned",
+                "comfort": comfort,
+                "scope": _make_scope_dict("all_nine" if len(gen_set) == 9 else "one_per_faction", "grouped", "shared"),
+                "initialCash": 8500 if comfort != "comfortable" else 9000,
+                "cashStep": 500,
+                "cashCap": 10000,
+                "cashRewardsEnabled": True,
+                "hasMissionEntry": False,
+                "entryMode": "shared",
+                "enabledGenerals": gen_set,
+                "items": c_items,
+                "missionQueries": [],
+                "campQueries": [],
+                "techQueries": [],
+                "coalitionBossQueries": [{"comfort": comfort}],
+            }
+        )
+
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
         json.dump({"cases": cases}, tf)
         tmp_path = tf.name
@@ -910,6 +961,36 @@ def main() -> int:
                             f"map={tq['mapKey']} tier={tq['safetyTier']} y={tq['y']} isl={tq['islandRestricted']} "
                             f"gens={tq['activeGenerals']}\n"
                             f"  PY={py_ok} CS={cs_ok}"
+                        )
+            for bi, bq in enumerate(case.get("coalitionBossQueries", ())):
+                py_b = lv2.explain_coalition_boss(
+                    world, bundle, state,
+                    routes=tuple(_make_route(gk) for gk in [rp.GENERAL_KEYS[i] for i in case["enabledGenerals"]]),
+                    comfort_override=bq.get("comfort"),
+                )
+                cs_b = cres["coalitionBoss"][bi]
+                py_miss_o = list(py_b["missing"]["opening"])
+                py_miss_h = list(py_b["missing"]["hold"])
+                py_miss_w = list(py_b["missing"]["win"])
+                if (
+                    bool(py_b["legal"]) != bool(cs_b["legal"])
+                    or bool(py_b["entryAllowed"]) != bool(cs_b["entryAllowed"])
+                    or bool(py_b["opening"]) != bool(cs_b["opening"])
+                    or bool(py_b["hold"]) != bool(cs_b["hold"])
+                    or bool(py_b["win"]) != bool(cs_b["win"])
+                    or list(py_b["unlockedGenerals"]) != list(cs_b["unlockedGenerals"])
+                    or list(py_b["pillars"]) != list(cs_b["pillars"])
+                    or int(py_b["holdEconomyCredit"]) != int(cs_b["holdEconomyCredit"])
+                    or int(py_b["winEconomyCredit"]) != int(cs_b["winEconomyCredit"])
+                    or py_miss_o != list(cs_b["missingOpening"])
+                    or py_miss_h != list(cs_b["missingHold"])
+                    or py_miss_w != list(cs_b["missingWin"])
+                    or dict(py_b["attribution"]) != dict(cs_b["attribution"])
+                ):
+                    if len(mismatches) < 25:
+                        mismatches.append(
+                            f"COALITION_BOSS case={ci} q={bi} gens={case['enabledGenerals']} comfort={bq.get('comfort')}\n"
+                            f"  PY: {py_b}\n  CS: {cs_b}"
                         )
     finally:
         rp.selected_policy = orig_selected_policy

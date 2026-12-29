@@ -108,8 +108,8 @@ def load_verified_8map_bundle() -> dict:
                     )
 
     tech_buildings = bundle.get("techBuildings", [])
-    assert len(tech_buildings) == 46, f"Expected 46 authored Tech Buildings, got {len(tech_buildings)}"
-    assert sum(1 for tb in tech_buildings if tb["mapKey"] == "boss") == 9, "Expected 9 Boss Tech Buildings"
+    assert len(tech_buildings) == 37, f"Expected 37 authored Tech Buildings, got {len(tech_buildings)}"
+    assert sum(1 for tb in tech_buildings if tb["mapKey"] == "boss") == 0, "Expected 0 Boss Tech Buildings (Pure Finale Mode)"
 
     # Verify seeded non-conflicting selection across 6..9 camps/main-map (0 on Boss)
     for count in (6, 7, 8, 9):
@@ -386,7 +386,7 @@ def main(argv: list[str] | None = None) -> None:
         if label == "one_per_faction_grouped_default_7":
             active_camps = sum(len(m["clusters"]) for m in slot_data["maps"].values())
             assert active_camps == 49, f"Default 7/main-map expected 49 camps (0 on Boss), got {active_camps}"
-            assert len(slot_data["maps"]["boss"]["capturedBuildings"]) == 9, "Boss must retain 9 Tech Buildings!"
+            assert len(slot_data["maps"]["boss"]["capturedBuildings"]) == 0, "Boss must have 0 AP Tech Buildings (Pure Finale Mode)!"
             assert pool_rep["campCheckGranularity"] == "per_unit"
             assert "Progressive Production" in pool_rep["counts"]
             assert "Vehicle Discount" in pool_rep["counts"]

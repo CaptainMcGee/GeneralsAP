@@ -230,7 +230,8 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	m_visionSpiedMask (PLAYERMASK_NONE),
 	m_numTriggerAreasActive(0),
 	m_apFreeAddonOwner(-1),
-	m_apFreeAddonChoice(0)
+	m_apFreeAddonChoice(0),
+	m_apBossBuffApplied(FALSE)
 {
 #if defined(RTS_DEBUG)
 	m_hasDiedAlready = false;
@@ -4299,7 +4300,7 @@ void Object::xfer( Xfer *xfer )
 #endif
 
 #else
-	const XferVersion currentVersion = 12;
+	const XferVersion currentVersion = 13;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -4775,6 +4776,11 @@ void Object::xfer( Xfer *xfer )
 	}
 	else if (xfer->getXferMode() == XFER_LOAD)
 		setAPFreeAddonChoice(-1, 0);
+
+	if (version >= 13)
+		xfer->xferBool(&m_apBossBuffApplied);
+	else if (xfer->getXferMode() == XFER_LOAD)
+		m_apBossBuffApplied = FALSE;
 
 }
 

@@ -50,6 +50,7 @@
 #include "Common/SpecialPower.h"
 
 #include "GameClient/Anim2D.h"
+#include "GameClient/APLogicMapView.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Diplomacy.h"
@@ -2401,6 +2402,7 @@ void InGameUI::drawAPToasts()
 
 		Color accentColor;
 		Color bgColor;
+		Bool isPrismUnlock = FALSE;
 		switch (entry.category)
 		{
 		case AP_TOAST_MEDAL:
@@ -2417,6 +2419,23 @@ void InGameUI::drawAPToasts()
 			accentColor = GameMakeColor(240, 78, 78, alpha);
 			bgColor = GameMakeColor(32, 12, 12, bgAlpha);
 			break;
+		case AP_TOAST_BOSS_UNLOCK:
+			isPrismUnlock = TRUE;
+			accentColor = GameMakeColor(214, 186, 128, alpha);
+			bgColor = GameMakeColor(14, 14, 20, bgAlpha);
+			break;
+		case AP_TOAST_BOSS_SEAL_BROKEN:
+			accentColor = GameMakeColor(128, 232, 168, alpha);
+			bgColor = GameMakeColor(14, 22, 18, bgAlpha);
+			break;
+		case AP_TOAST_BOSS_REBUILD:
+			accentColor = GameMakeColor(250, 178, 66, alpha);
+			bgColor = GameMakeColor(32, 20, 10, bgAlpha);
+			break;
+		case AP_TOAST_BOSS_SEAL_RESTORED:
+			accentColor = GameMakeColor(228, 106, 96, alpha);
+			bgColor = GameMakeColor(30, 12, 14, bgAlpha);
+			break;
 		case AP_TOAST_ITEM:
 		default:
 			accentColor = GameMakeColor(66, 232, 138, alpha);
@@ -2428,26 +2447,48 @@ void InGameUI::drawAPToasts()
 		if (entry.tagString) entry.tagString->getSize(&tagW, &tagH);
 		if (entry.textString) entry.textString->getSize(&textW, &textH);
 
-		const Int pillW = accentW + padX + tagW + (tagW > 0 && textW > 0 ? 8 : 0) + textW + padX;
+		const Int effPadX = isPrismUnlock ? (padX + 6) : padX;
+		const Int effAccentW = isPrismUnlock ? 6 : accentW;
+		const Int effPillH = isPrismUnlock ? (pillH + 4) : pillH;
+		const Int pillW = effAccentW + effPadX + tagW + (tagW > 0 && textW > 0 ? 8 : 0) + textW + effPadX;
 		const Int x = (dispW - pillW) / 2;
 
-		TheDisplay->drawFillRect(x, y, pillW, pillH, bgColor);
-		TheDisplay->drawFillRect(x, y, accentW, pillH, accentColor);
-		TheDisplay->drawOpenRect(x, y, pillW, pillH, 1.0f, accentColor);
+		TheDisplay->drawFillRect(x, y, pillW, effPillH, bgColor);
+		if (isPrismUnlock)
+		{
+			const Color prism[4] = {
+				GameMakeColor(102, 162, 218, alpha),
+				GameMakeColor(216, 104, 98, alpha),
+				GameMakeColor(218, 184, 96, alpha),
+				GameMakeColor(148, 136, 214, alpha),
+			};
+			const Int segH = max(1, effPillH / 4);
+			for (Int si = 0; si < 4; ++si)
+			{
+				const Int sy = y + si * segH;
+				const Int sh = (si == 3) ? (y + effPillH - sy) : segH;
+				TheDisplay->drawFillRect(x, sy, effAccentW, sh, prism[si]);
+			}
+		}
+		else
+		{
+			TheDisplay->drawFillRect(x, y, effAccentW, effPillH, accentColor);
+		}
+		TheDisplay->drawOpenRect(x, y, pillW, effPillH, 1.0f, accentColor);
 
 		const Color dropColor = GameMakeColor(0, 0, 0, alpha);
 		const Color textColor = GameMakeColor(238, 244, 248, alpha);
-		Int cx = x + accentW + padX;
+		Int cx = x + effAccentW + effPadX;
 		if (entry.tagString && tagW > 0)
 		{
-			entry.tagString->draw(cx, y + (pillH - tagH) / 2, accentColor, dropColor);
+			entry.tagString->draw(cx, y + (effPillH - tagH) / 2, accentColor, dropColor);
 			cx += tagW + 8;
 		}
 		if (entry.textString && textW > 0)
 		{
-			entry.textString->draw(cx, y + (pillH - textH) / 2, textColor, dropColor);
+			entry.textString->draw(cx, y + (effPillH - textH) / 2, textColor, dropColor);
 		}
-		y += pillH + gapY;
+		y += effPillH + gapY;
 	}
 }
 
@@ -4046,6 +4087,7 @@ void InGameUI::postDraw()
 //	Int superweaponCount = 0;
 		Int startX = (Int)(m_superweaponPosition.x * TheDisplay->getWidth());
 		Int startY = (Int)(m_superweaponPosition.y * TheDisplay->getHeight());
+		const Bool hideSwTimersForOverlay = IsAPLogicMapOverlayVisible();
 
 		Int bottomMargin = (Int)( (Real)TheTacticalView->getHeight() * 0.82f );
 
@@ -4066,7 +4108,7 @@ void InGameUI::postDraw()
 					if (info && !info->m_hiddenByScript && !info->m_hiddenByScience)
 					{
 						//enforce bottom margin of tactical view
-						if ( startY >= bottomMargin)
+						if ( !hideSwTimersForOverlay && startY >= bottomMargin)
 						{
 							UnicodeString ellipsis;
 							ellipsis.format(L"...");
@@ -4170,7 +4212,7 @@ void InGameUI::postDraw()
                 }
 
                 // draw the text
-                if ( !m_superweaponHiddenByScript && !marginExceeded )
+                if ( !m_superweaponHiddenByScript && !hideSwTimersForOverlay && !marginExceeded )
                 {
                   // Similarly, only checking timers is not truly indicative of readiness.
  								  Bool changeBolding = (readySecs != info->m_timestamp) || (isReady != info->m_ready) || info->m_forceUpdateText;

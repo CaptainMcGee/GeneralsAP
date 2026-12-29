@@ -431,6 +431,11 @@ function Clear-ArchipelagoRuntimeOverlayTargets {
         "Data\INI\CommandMapDebug.ini",
         "Data\INI\CommandMapDebug",
         "Data\INI\CommandMapDemo",
+        "Data\INI\PlayerTemplate\zz_APCoalitionPlayerTemplate.ini",
+        "Data\INI\ControlBarScheme\zz_APCoalitionControlBarScheme.ini",
+        "Data\INI\CommandButton\zz_APCoalitionCommandButtons.ini",
+        "Data\INI\CommandSet\zz_APCoalitionCommandSets.ini",
+        "Data\INI\Object\zz_APCoalitionObjects.ini",
         "MappedImages\HandCreated\zz_ArchipelagoLock.ini",
         "MappedImages\HandCreated\HandCreatedMappedImages.INI",
         "MappedImages\TextureSize_512\HandCreatedMappedImages.INI"

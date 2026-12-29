@@ -67,7 +67,7 @@ class PopTrackerExporterTests(unittest.TestCase):
                         self.assertLessEqual(ml["y"], 512)
             self.assertEqual(victory_count, 8)
             self.assertEqual(camp_count, 82)
-            self.assertEqual(tech_count, 46)
+            self.assertEqual(tech_count, 37)
 
             # Verify zero duplicate location IDs in Lua mapping
             loc_lua = (out_dir / "scripts/autotracking/location_mapping.lua").read_text(encoding="utf-8")

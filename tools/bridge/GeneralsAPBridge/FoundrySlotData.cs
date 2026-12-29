@@ -193,7 +193,7 @@ internal static partial class Program
             }
             else
             {
-                Require(capturedBuildings.Count > 0, "techBuildingChecksEnabled requires capturedBuildings");
+                Require(capturedBuildings.Count > 0 || mapIndex == 7, "techBuildingChecksEnabled requires capturedBuildings");
                 HashSet<string> bKeys = new(StringComparer.Ordinal);
                 foreach (var cbNode in capturedBuildings)
                 {

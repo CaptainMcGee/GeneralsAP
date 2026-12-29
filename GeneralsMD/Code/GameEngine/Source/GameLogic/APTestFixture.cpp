@@ -21,6 +21,7 @@
 #if defined(ARCHIPELAGO_ENABLE_TEST_FIXTURE)
 
 #include "GameLogic/APTestFixture.h"
+#include "GameLogic/APBossEncounter.h"
 
 #include "Common/ActionManager.h"
 #include "Common/AudioSettings.h"
@@ -327,6 +328,7 @@ namespace
 			case 6: return AsciiString("FactionGLAToxinGeneral");
 			case 7: return AsciiString("FactionGLADemolitionGeneral");
 			case 8: return AsciiString("FactionGLAStealthGeneral");
+			case 9: return AsciiString("FactionAPCoalition");
 			default: break;
 		}
 		return AsciiString::TheEmptyString;
@@ -362,6 +364,8 @@ namespace
 				return 7;
 			if (s == "8" || s == "stealth" || s == "slth" || s == "factionglastealthgeneral")
 				return 8;
+			if (s == "9" || s == "coalition" || s == "ap_coalition" || s == "factionapcoalition")
+				return 9;
 		}
 		return -1;
 	}
@@ -774,9 +778,9 @@ bool APTestFixture::loadScenarioFile(std::string& outError)
 	m_mapSpec = optString(m_scenarioDoc, "map", "GC_TankGeneral");
 	m_resolvedMapPath = resolveChallengeMapSpecToRelativeMapPath(m_mapSpec);
 	m_playerGeneralIndex = parsePlayerGeneralSpec(m_scenarioDoc.get("playerGeneral"));
-	if (m_playerGeneralIndex < 0 || m_playerGeneralIndex >= 9)
+	if (m_playerGeneralIndex < 0 || m_playerGeneralIndex > 9)
 	{
-		outError = "invalid playerGeneral (expected 0..8 or canonical general name)";
+		outError = "invalid playerGeneral (expected 0..9 or canonical general name / coalition)";
 		return false;
 	}
 
@@ -970,22 +974,31 @@ Bool APTestFixture::prepareInitialMissionLaunch()
 	const AsciiString requestedTemplateName = getPlayerTemplateNameForApGeneral(m_playerGeneralIndex);
 	const GeneralPersona* generals = TheChallengeGenerals->getChallengeGenerals();
 	const GeneralPersona* playerPersona = nullptr;
-	for (Int i = 0; i < NUM_GENERALS; ++i)
+	Int templateNum = -1;
+	if (m_playerGeneralIndex == 9)
 	{
-		if (generals[i].getPlayerTemplateName().compareNoCase(requestedTemplateName) == 0)
+		// Coalition launches directly into GC_ChinaBoss without a ChallengeMenu GeneralPersona.
+		templateNum = ThePlayerTemplateStore->getTemplateNumByName(requestedTemplateName);
+		playerPersona = &generals[0];
+	}
+	else
+	{
+		for (Int i = 0; i < NUM_GENERALS; ++i)
 		{
-			playerPersona = &generals[i];
-			break;
+			if (generals[i].getPlayerTemplateName().compareNoCase(requestedTemplateName) == 0)
+			{
+				playerPersona = &generals[i];
+				break;
+			}
 		}
+		if (playerPersona == nullptr)
+		{
+			failScenario("Missing GeneralPersona for template " + std::string(requestedTemplateName.str()), "launch_error");
+			return FALSE;
+		}
+		templateNum = ThePlayerTemplateStore->getTemplateNumByName(playerPersona->getPlayerTemplateName());
 	}
-	if (playerPersona == nullptr)
-	{
-		failScenario("Missing GeneralPersona for template " + std::string(requestedTemplateName.str()), "launch_error");
-		return FALSE;
-	}
-
-	const Int templateNum = ThePlayerTemplateStore->getTemplateNumByName(playerPersona->getPlayerTemplateName());
-	const PlayerTemplate* playerTemplate = ThePlayerTemplateStore->getNthPlayerTemplate(templateNum);
+	const PlayerTemplate* playerTemplate = (templateNum >= 0) ? ThePlayerTemplateStore->getNthPlayerTemplate(templateNum) : nullptr;
 	if (playerTemplate == nullptr)
 	{
 		failScenario("Missing PlayerTemplate for " + std::string(requestedTemplateName.str()), "launch_error");
@@ -4122,7 +4135,14 @@ bool APTestFixture::executeSpawnUnitAction(const ArchipelagoJson::JsonValue& act
 		{
 			TheAI->pathfinder()->addObjectToPathfindMap(obj);
 			ownerPlayer->onStructureCreated(nullptr, obj);
-			ownerPlayer->onStructureConstructionComplete(nullptr, obj, FALSE);
+			if (optBool(action, "underConstruction", false))
+			{
+				obj->setStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_UNDER_CONSTRUCTION));
+			}
+			else
+			{
+				ownerPlayer->onStructureConstructionComplete(nullptr, obj, FALSE);
+			}
 			for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)
 			{
 				if (CreateModuleInterface* create = (*m)->getCreate())
@@ -6869,6 +6889,36 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 	}
 	spawnedUnitsArr << ']';
 
+	std::ostringstream bossEncounterJson;
+	if (TheAPBossEncounter)
+	{
+		const APBossEncounterLogic::TierProfile bt = TheAPBossEncounter->getCurrentTier();
+		bossEncounterJson << "{\"active\":" << (TheAPBossEncounter->isActive() ? "true" : "false")
+			<< ",\"activeSeals\":" << TheAPBossEncounter->getActiveSealCount()
+			<< ",\"tierName\":" << jsonQuote(bt.tierName)
+			<< ",\"hpMult\":" << bt.hpMult
+			<< ",\"vetLevel\":" << bt.vetLevel
+			<< ",\"damageScalar\":" << bt.damageScalar
+			<< ",\"buffedUnitCount\":" << TheAPBossEncounter->getBuffedUnitCount()
+			<< ",\"activeRevealCount\":" << TheAPBossEncounter->getActiveRevealCount()
+			<< ",\"seals\":[";
+		for (Int si = 0; si < APBossEncounterLogic::BOSS_SEAL_COUNT; ++si)
+		{
+			const APBossSealRuntime& seal = TheAPBossEncounter->getSeal(si);
+			if (si > 0) bossEncounterJson << ",";
+			bossEncounterJson << "{\"slot\":" << si
+				<< ",\"status\":" << static_cast<Int>(seal.status)
+				<< ",\"scouted\":" << (seal.scoutedByPlayer ? "true" : "false")
+				<< ",\"revealActive\":" << (seal.shroudRevealActive ? "true" : "false")
+				<< "}";
+		}
+		bossEncounterJson << "]}";
+	}
+	else
+	{
+		bossEncounterJson << "null";
+	}
+
 	std::ostringstream out;
 	out << std::fixed << std::setprecision(1)
 		<< "\"cash\":" << cash
@@ -6912,6 +6962,7 @@ std::string APTestFixture::buildTelemetryJsonFields(bool includeWallClockMs) con
 		<< ",\"readySpecialPowers\":" << readySpArr.str()
 		<< ",\"specialPowerTimers\":" << spTimersArr.str()
 		<< ",\"neutralTechBuildings\":" << techBuildingsArr.str()
+		<< ",\"bossEncounter\":" << bossEncounterJson.str()
 		<< ",\"garrisonableBuildings\":" << garrisonableArr.str()
 		<< ",\"localDamagedStructures\":" << damagedStructuresArr.str()
 		<< ",\"visibleEnemyStructures\":" << visibleEnemyStructuresArr.str()

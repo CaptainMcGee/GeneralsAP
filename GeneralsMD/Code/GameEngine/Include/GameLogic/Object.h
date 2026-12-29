@@ -853,6 +853,14 @@ private:
 	// Kept at the end so existing object field offsets are unchanged.
 	Int m_apFreeAddonOwner;
 	Int m_apFreeAddonChoice;
+	Bool m_apBossBuffApplied;
+
+public:
+	Bool isAPBossBuffApplied() const { return m_apBossBuffApplied; }
+	void markAPBossBuffApplied() { m_apBossBuffApplied = TRUE; }
+	void setAPBossBuffApplied(Bool v) { m_apBossBuffApplied = v; }
+
+private:
 
 };
 

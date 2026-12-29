@@ -322,6 +322,8 @@ def build_pack_files(
     techs_by_map: dict[str, list[dict]] = {mk: [] for mk in MAP_ORDER}
     for tb in bundle.get("techBuildings", []):
         mk = tb["mapKey"]
+        if mk == "boss":
+            continue
         if mk in techs_by_map:
             techs_by_map[mk].append(tb)
 
@@ -375,7 +377,7 @@ def build_pack_files(
                 "map_locations": [{"map": f"map_{mk}", "x": cpx, "y": cpy}],
             })
 
-        # Neutral Tech Buildings (46 total across all 8 maps)
+        # Neutral Tech Buildings (37 total across 7 main maps; Boss is Pure Finale Mode)
         for tb in sorted(techs_by_map[mk], key=lambda t: int(t["apLocationId"])):
             tx, ty = float(tb["x"]), float(tb["y"])
             tpx, tpy = world_to_pixel(tx, ty, ww, wh, tex_size)

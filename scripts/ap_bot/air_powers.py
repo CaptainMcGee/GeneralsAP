@@ -31,11 +31,14 @@ class AirAndPowersManager:
         self.last_aircraft_frame = -9999
         self.last_scan_frame = -9999
         self.last_power_frame = -9999
+        self.last_sw_frame = -9999
         self.last_jet_strike_frame = -9999
         self.last_science_frame = -9999
         self.attempted_sciences: set[str] = set()
         self.scan_idx = 0
+        self.airfield_retry_idx = 0
         self.current_power_target_id: int | None = None
+        self.current_sw_target_id: int | None = None
 
     def maybe_purchase_science(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
         """Spend earned General Promotion points on practical Rank 1-5 sciences (earned mode only)."""
@@ -73,7 +76,7 @@ class AirAndPowersManager:
             return None
         if ctx["idle_builders"] <= 0 or int(ctx["done_structs"].get(g["supply"], 0)) < 1:
             return None
-        if not ctx["has_core_defenses"] and "Shared_BaseDefenses" in self.groups and g.get("siege") != g.get("heli"):
+        if not ctx["has_core_defenses"] and "Shared_BaseDefenses" in self.groups and g.get("siege") != g.get("heli") and not self.m.get("waterBarrier"):
             return None
         frame = ctx["frame"]
         if (frame - self.last_airfield_frame) < 420:
@@ -86,7 +89,7 @@ class AirAndPowersManager:
         if air_cnt == 0 and not fac_up:
             return None
         spendable = max(0, ctx["cash"] - int(ctx.get("emergency_reserve", 0)) - int(ctx.get("save_reserve", 0)))
-        if air_cnt == 0 and g.get("siege") != g.get("heli") and ctx["army_cnt"] < 10 and spendable < g["airfieldCost"] + 1200:
+        if air_cnt == 0 and not self.m.get("waterBarrier") and g.get("siege") != g.get("heli") and ctx["army_cnt"] < 10 and spendable < g["airfieldCost"] + 1200:
             return None
         if air_cnt == 1 and (frame < 7200 or spendable < g["airfieldCost"] + 1500):
             return None
@@ -95,7 +98,17 @@ class AirAndPowersManager:
         self.last_airfield_frame = frame
         ctx["cash"] -= g["airfieldCost"]
         ctx["idle_builders"] = max(0, ctx["idle_builders"] - 1)
-        off = cc_offset(self.m, -100 - (air_cnt * 130), 220 + (air_cnt * 60), anchor_xy=ctx["base_anchor"], use_absolute=(ctx["cc_cnt"] <= 0))
+        air_ring = [
+            (-100, 220),
+            (-230, 280),
+            (60, 290),
+            (-280, -140),
+            (-160, -280),
+            (-360, 120),
+        ]
+        fwd, rgt = air_ring[(air_cnt + self.airfield_retry_idx) % len(air_ring)]
+        self.airfield_retry_idx += 1
+        off = cc_offset(self.m, fwd, rgt, anchor_xy=ctx["base_anchor"], use_absolute=(ctx["cc_cnt"] <= 0))
         ctx["note"](f"build airfield #{air_cnt + 1} ({g['airfield']})")
         return {
             "type": "build",
@@ -190,10 +203,12 @@ class AirAndPowersManager:
         return None
 
     def maybe_fire_offensive_power(self, ctx: dict[str, Any]) -> dict[str, Any] | None:
-        """Fire unlocked, ready Superweapons & General Powers ONLY on revealed enemy structures (no force)."""
+        """Fire unlocked, ready Superweapons & General Powers ONLY on revealed enemy structures (no force).
+
+        Superweapons bypass the minor-power cooldown so a ready Particle Cannon, Nuke, or SCUD Storm
+        never waits behind a Cluster Mines / Artillery Barrage call.
+        """
         frame = ctx["frame"]
-        if (frame - self.last_power_frame) < 240:
-            return None
         ready = ctx["ready_powers"]
         vis_enemy = ctx["visible_enemy"]
         if not ready or not vis_enemy:
@@ -203,16 +218,29 @@ class AirAndPowersManager:
             if sp not in ready:
                 continue
             is_sw = ("ParticleUplinkCannon" in sp or "NeutronMissile" in sp or "ScudStorm" in sp)
+            if is_sw:
+                if (frame - self.last_sw_frame) < 90:
+                    continue
+                sticky = self.current_sw_target_id
+            else:
+                if (frame - self.last_power_frame) < 240:
+                    continue
+                sticky = self.current_power_target_id
             target = _pick_priority_enemy_structure(
                 vis_enemy,
                 is_superweapon=is_sw,
-                sticky_target_id=self.current_power_target_id,
+                sticky_target_id=sticky,
             )
             if target is None:
                 return None
-            self.current_power_target_id = int(target["objectId"]) if "objectId" in target else None
+            tid = int(target["objectId"]) if "objectId" in target else None
+            if is_sw:
+                self.current_sw_target_id = tid
+                self.last_sw_frame = frame
+            else:
+                self.current_power_target_id = tid
+                self.last_power_frame = frame
             tx, ty = float(target["x"]), float(target["y"])
-            self.last_power_frame = frame
             ctx["note"](f"fire {sp} -> {target['template']} ({tx:.0f},{ty:.0f}, {target['shroud']})")
             return {
                 "type": "command",

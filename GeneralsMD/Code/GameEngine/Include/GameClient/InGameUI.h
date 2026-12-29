@@ -385,7 +385,11 @@ public:  // ********************************************************************
 		AP_TOAST_FILLER_CASH,
 		AP_TOAST_FILLER_XP,
 		AP_TOAST_TRAP_PROD,
-		AP_TOAST_TRAP_RADAR
+		AP_TOAST_TRAP_RADAR,
+		AP_TOAST_BOSS_UNLOCK,
+		AP_TOAST_BOSS_SEAL_BROKEN,
+		AP_TOAST_BOSS_REBUILD,
+		AP_TOAST_BOSS_SEAL_RESTORED
 	};
 	virtual void showAPToast( APToastCategory category, const UnicodeString& tag, const UnicodeString& text, UnsignedInt durationMs = 4500 ); ///< non-cluttering AP toast pill
 	// srj sez: passing as const-ref screws up varargs for some reason. dunno why. just pass by value.

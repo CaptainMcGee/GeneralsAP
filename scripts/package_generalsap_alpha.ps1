@@ -38,6 +38,9 @@ param(
     [switch]$PlayerRelease,
     [switch]$Overwrite,
     [switch]$EnableQoLLaunchFlags,
+    [switch]$IncludePopTracker,
+    [switch]$SkipPopTracker,
+    [string]$PopTrackerPython = "python",
     [switch]$NoZip
 )
 
@@ -650,6 +653,7 @@ function New-StagedAlphaPackage {
     $bridgeRoot = Join-Path $payloadRoot "Bridge"
     $apworldRoot = Join-Path $payloadRoot "APWorld"
     $docsRoot = Join-Path $payloadRoot "Docs"
+    $popTrackerRoot = Join-Path $payloadRoot "PopTracker"
 
     New-Item -ItemType Directory -Force -Path $gameRoot, $bridgeRoot, $apworldRoot, $docsRoot | Out-Null
 
@@ -692,13 +696,37 @@ function New-StagedAlphaPackage {
             -CopiedFiles $copiedFiles
     }
 
+    foreach ($coalRel in @(
+        "Data\INI\PlayerTemplate\zz_APCoalitionPlayerTemplate.ini",
+        "Data\INI\ControlBarScheme\zz_APCoalitionControlBarScheme.ini",
+        "Data\INI\CommandButton\zz_APCoalitionCommandButtons.ini",
+        "Data\INI\CommandSet\zz_APCoalitionCommandSets.ini",
+        "Data\INI\Object\zz_APCoalitionObjects.ini"
+    )) {
+        $coalSrc = Join-Path $RuntimeDir $coalRel
+        if (-not (Test-Path -LiteralPath $coalSrc -PathType Leaf)) {
+            $coalSrc = Join-Path $repoRoot ("Data\Archipelago\runtime_profiles\archipelago-current\" + $coalRel)
+        }
+        if (Test-Path -LiteralPath $coalSrc -PathType Leaf) {
+            $coalDst = Join-Path $gameRoot $coalRel
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $coalDst) | Out-Null
+            Copy-Item -LiteralPath $coalSrc -Destination $coalDst -Force
+            $copiedFiles.Add(($coalRel -replace '\\', '/')) | Out-Null
+        }
+    }
+
     foreach ($requiredPath in @(
         "generalszh.exe",
         "zlib1.dll",
         "Data/INI/Archipelago.ini",
         "Data/INI/ArchipelagoChallengeUnitProtection.ini",
         "Data/INI/UnlockableChecksDemo.ini",
-        "Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini"
+        "Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini",
+        "Data/INI/PlayerTemplate/zz_APCoalitionPlayerTemplate.ini",
+        "Data/INI/ControlBarScheme/zz_APCoalitionControlBarScheme.ini",
+        "Data/INI/CommandButton/zz_APCoalitionCommandButtons.ini",
+        "Data/INI/CommandSet/zz_APCoalitionCommandSets.ini",
+        "Data/INI/Object/zz_APCoalitionObjects.ini"
     )) {
         if (-not $copiedFiles.Contains($requiredPath)) {
             throw "Prepared runtime missing required package overlay file: $requiredPath"
@@ -1098,6 +1126,28 @@ $bridgeInstructions
 The game and bridge share the selected clone's UserData\Archipelago directory.
 "@ | Set-Content -LiteralPath (Join-Path $docsRoot "BRIDGE-SETUP.txt") -Encoding UTF8
 
+    $popTrackerBundled = $false
+    if (($playerSetupEnabled -or $IncludePopTracker) -and -not $SkipPopTracker) {
+        $exporterPath = Join-Path $repoRoot "scripts\archipelago_export_poptracker_pack.py"
+        if (Test-Path -LiteralPath $exporterPath -PathType Leaf) {
+            $bundleForTracker = if ($FoundryBundlePath -and (Test-Path -LiteralPath $FoundryBundlePath -PathType Leaf)) {
+                $FoundryBundlePath
+            } else {
+                Join-Path $repoRoot "vendor\archipelago\overlay\worlds\generalszh\data\foundry-content.json"
+            }
+            if (-not (Test-Path -LiteralPath $bundleForTracker -PathType Leaf)) {
+                throw "PopTracker export bundle not found: $bundleForTracker"
+            }
+            New-Item -ItemType Directory -Force -Path $popTrackerRoot | Out-Null
+            $popTrackerZip = Join-Path $popTrackerRoot "GeneralsAP-PopTracker.zip"
+            & $PopTrackerPython $exporterPath --bundle $bundleForTracker --zip $popTrackerZip | Out-Host
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $popTrackerZip -PathType Leaf)) {
+                throw "PopTracker pack export failed (exit $LASTEXITCODE): $popTrackerZip"
+            }
+            $popTrackerBundled = $true
+        }
+    }
+
     $manifest = [ordered]@{
         packageVersion = $PackageVersion
         releaseChannel = "alpha"
@@ -1121,6 +1171,7 @@ The game and bridge share the selected clone's UserData\Archipelago directory.
             forbiddenRetailExtensions = @(".big")
             bridgePath = $bridgeManifestPath
             apworldPayload = if ($contentBound) { "apworld" } else { "folder" }
+            popTrackerPath = if ($popTrackerBundled) { "payload/PopTracker/GeneralsAP-PopTracker.zip" } else { $null }
         }
     }
     if ($contentBound) {

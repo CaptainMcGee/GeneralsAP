@@ -36,5 +36,16 @@
     <Compile Include="../../../tools/bridge/GeneralsAPBridge/SequentialTraps.cs" Link="SequentialTraps.cs" />
     <Compile Include="../../../tools/bridge/GeneralsAPBridge/IndividualCatalog.g.cs" Link="IndividualCatalog.g.cs" />
     <Compile Include="../../../tools/bridge/GeneralsAPBridge/SharedCatalog.g.cs" Link="SharedCatalog.g.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/ExpandedRewardsDelivery.cs" Link="ExpandedRewardsDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/FillerDelivery.cs" Link="FillerDelivery.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/LogicV2Catalog.g.cs" Link="LogicV2Catalog.g.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/LogicV2Evaluator.cs" Link="LogicV2Evaluator.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/LogicMapBridge.cs" Link="LogicMapBridge.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PlayerCloneArchives.cs" Link="PlayerCloneArchives.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PlayerCloneMenu.cs" Link="PlayerCloneMenu.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/PlayerCloneSetup.cs" Link="PlayerCloneSetup.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/YamlPresetHelper.cs" Link="YamlPresetHelper.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/WebUi/CompanionDashboardHtml.cs" Link="WebUi/CompanionDashboardHtml.cs" />
+    <Compile Include="../../../tools/bridge/GeneralsAPBridge/WebUi/CompanionWebServer.cs" Link="WebUi/CompanionWebServer.cs" />
   </ItemGroup>
 </Project>

@@ -229,7 +229,7 @@ namespace FoundrySlotValidation
                 if (!capturedBuildings.arrayValue.empty())
                     return fail("future location families are not enabled");
             } else {
-                if (capturedBuildings.arrayValue.empty())
+                if (capturedBuildings.arrayValue.empty() && slot != 7)
                     return fail("techBuildingChecksEnabled requires capturedBuildings");
                 std::set<std::string> bKeys;
                 for (const auto& cb : capturedBuildings.arrayValue) {

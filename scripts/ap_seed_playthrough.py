@@ -59,8 +59,48 @@ DEFAULT_FOUNDRY_BUNDLE = (
 DEFAULT_OUT_DIR = REPO_ROOT / "build" / "headless-fixture" / "runs" / "phase3_seed_playthrough"
 DEFAULT_SEED = 20261222
 SLOT_NAME = "GeneralsPlaytest"
+SLOT_PLAYER1 = "Player1"
+SLOT_PLAYER2 = "Player2"
 GAME_NAME = "Command & Conquer Generals: Zero Hour"
 BOSS_RUNTIME_KEY = "mission.boss.victory"
+DEFAULT_MULTIWORLD_2SLOT_PLAYERS: dict[str, dict[str, Any]] = {
+    SLOT_PLAYER1: {
+        "reward_mode": "permanent",
+        "initial_cash": 5000,
+        "unlock_preset": "default",
+        "unit_unlock_mode": "grouped",
+        "starting_generals_usa": "air_force",
+        "starting_generals_china": "tank",
+        "starting_generals_gla": "toxin",
+        "general_promotions": "shuffled_optional",
+        "camps_per_mission": 7,
+        "pair_specific_camps": False,
+        "camp_check_granularity": "per_camp",
+        "mission_entry_mode": "shared",
+        "medals_required_for_boss": 4,
+        "tech_building_capture_checks": True,
+        "per_general_victories": False,
+        "trap_percent": 0,
+    },
+    SLOT_PLAYER2: {
+        "reward_mode": "permanent",
+        "initial_cash": 7500,
+        "unlock_preset": "default",
+        "unit_unlock_mode": "grouped",
+        "starting_generals_usa": "laser",
+        "starting_generals_china": "nuke",
+        "starting_generals_gla": "stealth",
+        "general_promotions": "shuffled_optional",
+        "camps_per_mission": 7,
+        "pair_specific_camps": False,
+        "camp_check_granularity": "per_camp",
+        "mission_entry_mode": "shared",
+        "medals_required_for_boss": 4,
+        "tech_building_capture_checks": True,
+        "per_general_victories": False,
+        "trap_percent": 0,
+    },
+}
 MAIN_MAP_ORDER = ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin")
 CAPTURE_INFANTRY_BY_GENERAL = {
     "air_force": "AirF_AmericaInfantryRanger",
@@ -294,29 +334,42 @@ def _wait_for_port(port: int, proc: subprocess.Popen[str], log_path: Path, timeo
     raise TimeoutError(f"MultiServer did not listen on {port} within {timeout}s:\n{txt}")
 
 
-def _start_ap_server(ap_worktree: Path, zip_path: Path, log_path: Path) -> tuple[subprocess.Popen[str], str, Any]:
-    port = _find_free_port()
+def _start_ap_server(
+    ap_worktree: Path,
+    zip_path: Path,
+    log_path: Path,
+    *,
+    port: int | None = None,
+    savefile: Path | None = None,
+    enable_console: bool = False,
+) -> tuple[subprocess.Popen[str], str, Any]:
+    listen_port = int(port) if port is not None else _find_free_port()
     env = os.environ.copy()
     env["SKIP_REQUIREMENTS_UPDATE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
-    log_handle = log_path.open("w", encoding="utf-8")
+    log_handle = log_path.open("a" if (savefile is not None and log_path.exists()) else "w", encoding="utf-8")
+    cmd = [
+        sys.executable,
+        "-u",
+        str(ap_worktree / "MultiServer.py"),
+        str(zip_path),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(listen_port),
+        "--loglevel",
+        "info",
+    ]
+    if savefile is not None:
+        savefile.parent.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["--savefile", str(savefile)])
+    else:
+        cmd.append("--disable_save")
     proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-u",
-            str(ap_worktree / "MultiServer.py"),
-            str(zip_path),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--disable_save",
-            "--loglevel",
-            "info",
-        ],
+        cmd,
         cwd=str(ap_worktree),
         env=env,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if enable_console else subprocess.DEVNULL,
         stdout=log_handle,
         stderr=subprocess.STDOUT,
         text=True,
@@ -324,15 +377,37 @@ def _start_ap_server(ap_worktree: Path, zip_path: Path, log_path: Path) -> tuple
         startupinfo=_hidden_startupinfo(),
     )
     try:
-        _wait_for_port(port, proc, log_path)
+        _wait_for_port(listen_port, proc, log_path)
     except Exception:
         _terminate_tree(proc)
         log_handle.close()
         raise
-    return proc, f"ws://127.0.0.1:{port}", log_handle
+    return proc, f"ws://127.0.0.1:{listen_port}", log_handle
 
 
-def _run_bridge_once(bridge_dll: Path, archipelago_dir: Path, server_url: str, *extra: str) -> None:
+def _stop_ap_server_gracefully(proc: subprocess.Popen[str], *, save_first: bool = False) -> None:
+    if proc.poll() is not None:
+        return
+    if proc.stdin is not None:
+        try:
+            if save_first:
+                proc.stdin.write("/save\n")
+            proc.stdin.write("/exit\n")
+            proc.stdin.flush()
+            proc.wait(timeout=15)
+            return
+        except Exception:
+            pass
+    _terminate_tree(proc)
+
+
+def _run_bridge_once(
+    bridge_dll: Path,
+    archipelago_dir: Path,
+    server_url: str,
+    *extra: str,
+    slot_name: str = SLOT_NAME,
+) -> None:
     cmd = [
         "dotnet",
         str(bridge_dll),
@@ -340,7 +415,7 @@ def _run_bridge_once(bridge_dll: Path, archipelago_dir: Path, server_url: str, *
         "--connect",
         server_url,
         "--slot-name",
-        SLOT_NAME,
+        slot_name,
         "--archipelago-dir",
         str(archipelago_dir),
         "--poll-interval",
@@ -371,7 +446,11 @@ def _network_item_id(network_item: Any) -> int | None:
     return None
 
 
-async def _query_server_state_async(server_url: str) -> dict[str, Any]:
+async def _query_server_state_async(
+    server_url: str,
+    *,
+    slot_name: str = SLOT_NAME,
+) -> dict[str, Any]:
     import websockets
 
     async with websockets.connect(server_url) as ws:
@@ -400,8 +479,8 @@ async def _query_server_state_async(server_url: str) -> dict[str, Any]:
                         "cmd": "Connect",
                         "password": None,
                         "game": GAME_NAME,
-                        "name": SLOT_NAME,
-                        "uuid": "generalsap-phase3-observer",
+                        "name": slot_name,
+                        "uuid": f"generalsap-phase3-observer-{slot_name}",
                         "version": {"major": 0, "minor": 6, "build": 7, "class": "Version"},
                         "items_handling": 0b111,
                         "tags": ["GeneralsAPPhase3Observer"],
@@ -1488,10 +1567,665 @@ MODE_CONFIGS: dict[str, dict[str, Any]] = {
 }
 
 
+def build_multiworld_2slot_player_yamls(
+    content_mode: str = "combat_lab_v2",
+    *,
+    p1_name: str = SLOT_PLAYER1,
+    p2_name: str = SLOT_PLAYER2,
+    p1_overrides: dict[str, Any] | None = None,
+    p2_overrides: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Build complementary 2-player AP 0.6.7 YAML documents for GeneralsAP."""
+    if p1_name == p2_name:
+        raise ValueError(f"2-slot multiworld requires distinct player names, both were {p1_name!r}")
+    p1_opts = dict(DEFAULT_MULTIWORLD_2SLOT_PLAYERS[SLOT_PLAYER1])
+    p1_opts["content_mode"] = content_mode
+    if p1_overrides:
+        p1_opts.update(p1_overrides)
+
+    p2_opts = dict(DEFAULT_MULTIWORLD_2SLOT_PLAYERS[SLOT_PLAYER2])
+    p2_opts["content_mode"] = content_mode
+    if p2_overrides:
+        p2_opts.update(p2_overrides)
+
+    return {
+        p1_name: {
+            "name": p1_name,
+            "game": GAME_NAME,
+            "description": "GeneralsAP 2-slot multiworld verification — Player 1 (USA Air / China Tank / GLA Toxin)",
+            GAME_NAME: p1_opts,
+        },
+        p2_name: {
+            "name": p2_name,
+            "game": GAME_NAME,
+            "description": "GeneralsAP 2-slot multiworld verification — Player 2 (USA Laser / China Nuke / GLA Stealth)",
+            GAME_NAME: p2_opts,
+        },
+    }
+
+
+def _yaml_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value)
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"' if (":" in text or "#" in text or text != text.strip() or text == "") else text
+
+
+def render_player_yaml_text(yaml_doc: dict[str, Any], indent: int = 0) -> str:
+    """Serialize an AP player YAML mapping deterministically without external PyYAML."""
+    lines: list[str] = []
+    pad = " " * indent
+    for key, value in yaml_doc.items():
+        rendered_key = _yaml_scalar(str(key))
+        if isinstance(value, dict):
+            lines.append(f"{pad}{rendered_key}:")
+            if value:
+                lines.append(render_player_yaml_text(value, indent + 2))
+        elif isinstance(value, (list, tuple)):
+            if not value:
+                lines.append(f"{pad}{rendered_key}: []")
+            else:
+                lines.append(f"{pad}{rendered_key}:")
+                for item in value:
+                    lines.append(f"{pad}  - {_yaml_scalar(item)}")
+        else:
+            lines.append(f"{pad}{rendered_key}: {_yaml_scalar(value)}")
+    return "\n".join(lines) + ("\n" if indent == 0 else "")
+
+
+def verify_slot_data_isolation(
+    slot_data_p1: dict[str, Any],
+    slot_data_p2: dict[str, Any],
+    *,
+    expected_p1_name: str = SLOT_PLAYER1,
+    expected_p2_name: str = SLOT_PLAYER2,
+) -> dict[str, Any]:
+    """Assert two slots in one multiworld have isolated slot_data payloads."""
+    name1 = str(slot_data_p1.get("slotName") or "")
+    name2 = str(slot_data_p2.get("slotName") or "")
+    if name1 != expected_p1_name:
+        raise AssertionError(f"Player 1 slotName mismatch: expected {expected_p1_name!r}, got {name1!r}")
+    if name2 != expected_p2_name:
+        raise AssertionError(f"Player 2 slotName mismatch: expected {expected_p2_name!r}, got {name2!r}")
+
+    seed1 = slot_data_p1.get("seedId")
+    seed2 = slot_data_p2.get("seedId")
+    if seed1 is not None and seed2 is not None and str(seed1) != str(seed2):
+        raise AssertionError(f"Players must share the same multiworld seedId: {seed1!r} != {seed2!r}")
+
+    nonce1 = slot_data_p1.get("sessionNonce")
+    nonce2 = slot_data_p2.get("sessionNonce")
+    if nonce1 is not None and nonce2 is not None and str(nonce1) == str(nonce2):
+        raise AssertionError(f"Players must have distinct sessionNonce values, both were {nonce1!r}")
+
+    starters1 = list(slot_data_p1.get("starterGenerals") or [])
+    starters2 = list(slot_data_p2.get("starterGenerals") or [])
+    if starters1 and starters2 and starters1 == starters2:
+        raise AssertionError(f"Expected complementary distinct starterGenerals, both got {starters1}")
+
+    return {
+        "seedId": seed1,
+        "player1Slot": name1,
+        "player2Slot": name2,
+        "player1Starters": starters1,
+        "player2Starters": starters2,
+        "distinctNonces": (nonce1 != nonce2) if (nonce1 is not None and nonce2 is not None) else None,
+    }
+
+
+def extract_cross_slot_targets_from_spoiler(
+    spoiler_text: str,
+    *,
+    sender_slot: str,
+    receiver_slot: str,
+) -> list[dict[str, str]]:
+    """Extract location->item pairs owned by sender_slot whose item belongs to receiver_slot."""
+    in_locations = False
+    targets: list[dict[str, str]] = []
+    sender_tag = f"({sender_slot}): "
+    receiver_tag = f"({receiver_slot})"
+    for raw_line in spoiler_text.splitlines():
+        line = raw_line.strip()
+        if line == "Locations:":
+            in_locations = True
+            continue
+        if in_locations and line.startswith(("Shops:", "Playthrough:", "Paths:")):
+            break
+        if not in_locations or sender_tag not in line:
+            continue
+        lhs, _, rhs = line.partition(sender_tag)
+        rhs = rhs.strip()
+        if not rhs.endswith(receiver_tag):
+            continue
+        item_name = rhs[:-len(receiver_tag)].strip()
+        loc_name = lhs.strip()
+        if loc_name and item_name:
+            targets.append({
+                "locationName": loc_name,
+                "itemName": item_name,
+                "senderSlot": sender_slot,
+                "receiverSlot": receiver_slot,
+            })
+    return targets
+
+
+def _item_identity_key(item: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return (item.get("sequence"), item.get("apItemId"), item.get("kind"))
+
+
+def verify_cross_slot_item_transfer(
+    before_items: list[dict[str, Any]],
+    after_items: list[dict[str, Any]],
+    *,
+    sender_slot: str,
+    receiver_slot: str,
+    expected_location_id: int | None = None,
+    expected_item_name: str | None = None,
+) -> dict[str, Any]:
+    """Assert that a check submitted by sender_slot delivered item(s) cleanly to receiver_slot."""
+    before_keys = [_item_identity_key(i) for i in before_items]
+    after_keys = [_item_identity_key(i) for i in after_items]
+    if len(after_keys) != len(set(after_keys)):
+        raise AssertionError(f"Duplicate item identities detected on {receiver_slot} after cross-slot transfer")
+    if after_keys[:len(before_keys)] != before_keys:
+        raise AssertionError(
+            f"Existing item history mutated on {receiver_slot} during cross-slot transfer from {sender_slot}"
+        )
+
+    new_items = after_items[len(before_items):]
+    if not new_items:
+        raise AssertionError(
+            f"No new items arrived on {receiver_slot} after check sent by {sender_slot}"
+        )
+
+    matched: dict[str, Any] | None = None
+    for item in new_items:
+        loc_match = expected_location_id is None
+        if not loc_match:
+            src_loc = item.get("sourceLocationId", item.get("locationId"))
+            loc_match = src_loc is not None and int(src_loc) == int(expected_location_id)
+        name_match = expected_item_name is None
+        if not name_match:
+            iname = str(item.get("name") or item.get("itemName") or "")
+            name_match = iname == expected_item_name
+        if loc_match and name_match:
+            matched = item
+            break
+
+    if matched is None:
+        raise AssertionError(
+            f"Cross-slot transfer from {sender_slot} to {receiver_slot} did not match expected "
+            f"(locationId={expected_location_id}, itemName={expected_item_name!r}). New items: {new_items}"
+        )
+
+    return {
+        "senderSlot": sender_slot,
+        "receiverSlot": receiver_slot,
+        "newItemCount": len(new_items),
+        "matchedItem": matched,
+    }
+
+
+def verify_reconnect_recovery(
+    pre_locs: set[int] | list[int],
+    post_locs: set[int] | list[int],
+    pre_items: list[dict[str, Any]],
+    post_items: list[dict[str, Any]],
+    *,
+    slot_name: str,
+) -> dict[str, Any]:
+    """Assert zero lost checks and zero duplicate items after MultiServer restart/reconnect."""
+    pre_loc_set = {int(x) for x in pre_locs}
+    post_loc_set = {int(x) for x in post_locs}
+    lost_locs = sorted(pre_loc_set - post_loc_set)
+    if lost_locs:
+        raise AssertionError(f"Reconnect lost checked locations on {slot_name}: {lost_locs}")
+
+    pre_keys = [_item_identity_key(i) for i in pre_items]
+    post_keys = [_item_identity_key(i) for i in post_items]
+    seen: set[tuple[Any, Any, Any]] = set()
+    dups: list[tuple[Any, Any, Any]] = []
+    for k in post_keys:
+        if k in seen:
+            dups.append(k)
+        seen.add(k)
+    if dups:
+        raise AssertionError(f"Reconnect produced duplicate items on {slot_name}: {dups}")
+
+    if post_keys[:len(pre_keys)] != pre_keys:
+        raise AssertionError(
+            f"Reconnect item prefix mismatch on {slot_name}: "
+            f"pre={len(pre_keys)} post={len(post_keys)}"
+        )
+
+    return {
+        "slotName": slot_name,
+        "preservedChecks": len(pre_loc_set),
+        "newChecksAfterReconnect": len(post_loc_set - pre_loc_set),
+        "preservedItems": len(pre_keys),
+        "newItemsAfterReconnect": len(post_keys) - len(pre_keys),
+        "duplicateItemKeys": len(dups),
+    }
+
+
+def _generate_multiworld_2slot_zip(
+    ap_worktree: Path,
+    out_dir: Path,
+    seed: int,
+    content_mode: str,
+    *,
+    p1_overrides: dict[str, Any] | None = None,
+    p2_overrides: dict[str, Any] | None = None,
+) -> tuple[Path, Path | None, list[str]]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    yamls = build_multiworld_2slot_player_yamls(
+        content_mode,
+        p1_overrides=p1_overrides,
+        p2_overrides=p2_overrides,
+    )
+    for player_name, doc in yamls.items():
+        (out_dir / f"{player_name}.yaml").write_text(render_player_yaml_text(doc), encoding="utf-8")
+
+    p1_opts = dict(yamls[SLOT_PLAYER1][GAME_NAME])
+    p2_opts = dict(yamls[SLOT_PLAYER2][GAME_NAME])
+    code = f"""
+import json, logging, sys, warnings
+from argparse import Namespace
+
+sys.path.insert(0, {str(ap_worktree)!r})
+captured_warnings = []
+
+class _WarningCapture(logging.Handler):
+    def emit(self, record):
+        if record.levelno >= logging.WARNING:
+            captured_warnings.append(self.format(record))
+
+root_logger = logging.getLogger()
+root_logger.setLevel(logging.WARNING)
+cap_handler = _WarningCapture()
+root_logger.addHandler(cap_handler)
+
+from BaseClasses import PlandoOptions
+from Main import main as generate_multiworld
+from worlds.AutoWorld import AutoWorldRegister
+from worlds.generalszh import constants
+
+game = constants.GAME_NAME
+world_type = AutoWorldRegister.world_types[game]
+args = Namespace()
+args.multi = 2
+args.outputpath = {str(out_dir)!r}
+args.outputname = f"Phase3_MW2_{seed}"
+args.race = False
+args.plando = PlandoOptions.from_option_string("")
+args.game = {{1: game, 2: game}}
+args.name = {{1: {SLOT_PLAYER1!r}, 2: {SLOT_PLAYER2!r}}}
+args.sprite = {{1: "", 2: ""}}
+args.sprite_pool = {{1: [], 2: []}}
+args.csv_output = False
+args.skip_output = False
+args.spoiler_only = False
+args.spoiler = 3
+args.skip_prog_balancing = True
+
+for option_name, option in world_type.options_dataclass.type_hints.items():
+    setattr(args, option_name, {{
+        1: option.from_any(option.default),
+        2: option.from_any(option.default),
+    }})
+
+opts_by_slot = {{1: {p1_opts!r}, 2: {p2_opts!r}}}
+for slot_id, opts in opts_by_slot.items():
+    for k, v in opts.items():
+        getattr(args, k)[slot_id] = world_type.options_dataclass.type_hints[k].from_any(v)
+
+with warnings.catch_warnings(record=True) as wrec:
+    warnings.simplefilter("always")
+    generate_multiworld(args, seed={seed})
+    for w in wrec:
+        captured_warnings.append(str(w.message))
+print("AP_WARNINGS_JSON:" + json.dumps(captured_warnings))
+print("PHASE3_MW2_ZIP_READY")
+"""
+    env = os.environ.copy()
+    env["SKIP_REQUIREMENTS_UPDATE"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(ap_worktree),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=240,
+        creationflags=NO_WINDOW_FLAGS,
+        startupinfo=_hidden_startupinfo(),
+    )
+    if res.returncode != 0 or "PHASE3_MW2_ZIP_READY" not in res.stdout:
+        raise RuntimeError(
+            f"2-slot multiworld seed generation failed rc={res.returncode}\n"
+            f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        )
+    zips = sorted(out_dir.glob("AP_*.zip"), key=lambda p: p.stat().st_mtime)
+    if not zips:
+        raise FileNotFoundError(f"No AP_*.zip produced in {out_dir}")
+    spoilers = sorted(out_dir.glob("*Spoiler*.txt"), key=lambda p: p.stat().st_mtime)
+    captured: list[str] = []
+    for line in res.stdout.splitlines():
+        if line.startswith("AP_WARNINGS_JSON:"):
+            captured = json.loads(line[len("AP_WARNINGS_JSON:"):])
+            break
+    return zips[-1], (spoilers[-1] if spoilers else None), captured
+
+
+def _run_slot_mission_for_location(
+    *,
+    label: str,
+    slot_name: str,
+    target_loc_id: int | None,
+    runtime_dir: Path,
+    bridge_dll: Path,
+    server_url: str,
+    user_data_dir: Path,
+    scenarios_dir: Path,
+    runs_dir: Path,
+) -> tuple[dict[str, Any], list[int], int]:
+    """Run one headless mission on slot_name that clears target_loc_id (or first legal mission)."""
+    arch_dir = user_data_dir / "Archipelago"
+    logic = _load_json(arch_dir / "Logic-Map-State.json")
+    slot_data_doc = _load_json(arch_dir / "Seed-Slot-Data.json")
+    sess_now = _load_json(arch_dir / "BridgeSession.json")
+    status_now = _load_json(arch_dir / "Bridge-Status.json")
+    completed_locs = {int(x) for x in sess_now.get("completedLocations") or []}
+    completed_locs.update(int(x) for x in status_now.get("acknowledgedLocations") or [])
+
+    plan = _choose_next_mission(
+        logic,
+        slot_data=slot_data_doc,
+        completed_locs=completed_locs,
+        include_tech_buildings=True,
+    )
+    if plan is None:
+        raise RuntimeError(f"[{label}] No legal mission available for {slot_name}")
+
+    sc_doc, expected_keys, expected_loc_ids = _build_mission_scenario(label, plan)
+    sc_path = scenarios_dir / f"{label}.json"
+    sc_path.write_text(json.dumps(sc_doc, indent=2) + "\n", encoding="utf-8")
+    receipt_run = fixture.run_scenario(
+        scenario_path=sc_path,
+        runtime_dir=runtime_dir,
+        out_dir=runs_dir / label,
+        timeout_sec=max(180.0, 25.0 * max(1, len(expected_keys))),
+        user_data_dir=user_data_dir,
+    )
+    if not receipt_run["passed"]:
+        summary = receipt_run.get("summary") or {}
+        raise RuntimeError(
+            f"[{label}] Headless mission failed for {slot_name}: {summary.get('failureReason')} "
+            f"(windows={receipt_run['observedTopLevelWindows']})"
+        )
+    _run_bridge_once(bridge_dll, arch_dir, server_url, slot_name=slot_name)
+    status_after = _load_json(arch_dir / "Bridge-Status.json")
+    ack_set = {int(x) for x in status_after.get("acknowledgedLocations") or []}
+    missing_ack = sorted(set(expected_loc_ids) - ack_set)
+    if missing_ack:
+        raise AssertionError(f"[{label}] MultiServer did not ack {slot_name} locations: {missing_ack}")
+    if target_loc_id is not None and int(target_loc_id) not in ack_set:
+        _log(f"[{label}] note: preferred spoiler target {target_loc_id} not in first sphere; cleared {expected_loc_ids}")
+    return receipt_run, expected_loc_ids, int(receipt_run["observedTopLevelWindows"])
+
+
+def run_multiworld_2slot(
+    *,
+    seed: int,
+    content_mode: str,
+    out_dir: Path,
+    runtime_dir: Path,
+    bridge_dll: Path,
+    ap_worktree_src: Path,
+    foundry_bundle: Path,
+) -> dict[str, Any]:
+    """Run a 2-slot multiworld cross-slot item transfer & MultiServer restart/reconnect check."""
+    t_start = time.monotonic()
+    out_dir = out_dir.resolve()
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    runtime_exe = runtime_dir / "generalszh.exe"
+    if not runtime_exe.is_file():
+        raise FileNotFoundError(f"Headless runtime exe missing: {runtime_exe}")
+    if not bridge_dll.is_file():
+        raise FileNotFoundError(f"Release Bridge DLL missing: {bridge_dll}")
+
+    staged_wt = out_dir / "ap-worktree"
+    zips_dir = out_dir / "multidata"
+    savefile_path = out_dir / "multiworld.apsave"
+    server_log = out_dir / "ap-server.log"
+    scenarios_dir = out_dir / "scenarios"
+    runs_dir = out_dir / "runs"
+    scenarios_dir.mkdir(parents=True, exist_ok=True)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+
+    ud_p1 = out_dir / "UserData_Player1"
+    ud_p2 = out_dir / "UserData_Player2"
+    arch_p1 = ud_p1 / "Archipelago"
+    arch_p2 = ud_p2 / "Archipelago"
+    for d in (arch_p1, ud_p1 / "Save", arch_p2, ud_p2 / "Save"):
+        d.mkdir(parents=True, exist_ok=True)
+
+    _log(f"[multiworld_2slot] staging disposable AP worktree with {foundry_bundle.name}")
+    _stage_ap_worktree(ap_worktree_src, foundry_bundle, staged_wt)
+
+    _log(f"[multiworld_2slot] generating 2-player AP 0.6.7 seed {seed} ({SLOT_PLAYER1} + {SLOT_PLAYER2})")
+    zip_path, spoiler_path, ap_warnings = _generate_multiworld_2slot_zip(
+        staged_wt, zips_dir, seed, content_mode,
+    )
+    spoiler_text = spoiler_path.read_text(encoding="utf-8", errors="replace") if spoiler_path else ""
+    p1_to_p2_targets = extract_cross_slot_targets_from_spoiler(
+        spoiler_text, sender_slot=SLOT_PLAYER1, receiver_slot=SLOT_PLAYER2,
+    )
+    p2_to_p1_targets = extract_cross_slot_targets_from_spoiler(
+        spoiler_text, sender_slot=SLOT_PLAYER2, receiver_slot=SLOT_PLAYER1,
+    )
+    _log(
+        f"[multiworld_2slot] spoiler cross-slot counts: "
+        f"{SLOT_PLAYER1}->{SLOT_PLAYER2}={len(p1_to_p2_targets)}, "
+        f"{SLOT_PLAYER2}->{SLOT_PLAYER1}={len(p2_to_p1_targets)}"
+    )
+
+    server_port = _find_free_port()
+    server_proc: subprocess.Popen[str] | None = None
+    server_log_handle: Any = None
+    max_windows = 0
+
+    try:
+        server_proc, server_url, server_log_handle = _start_ap_server(
+            staged_wt,
+            zip_path,
+            server_log,
+            port=server_port,
+            savefile=savefile_path,
+            enable_console=True,
+        )
+        _log(f"[multiworld_2slot] started persistent MultiServer.py at {server_url} (savefile={savefile_path.name})")
+
+        # Initial Bridge sync for both slots
+        _run_bridge_once(bridge_dll, arch_p1, server_url, "--reset-session", slot_name=SLOT_PLAYER1)
+        _run_bridge_once(bridge_dll, arch_p2, server_url, "--reset-session", slot_name=SLOT_PLAYER2)
+
+        sd_p1 = _load_json(arch_p1 / "Seed-Slot-Data.json")
+        sd_p2 = _load_json(arch_p2 / "Seed-Slot-Data.json")
+        isolation = verify_slot_data_isolation(sd_p1, sd_p2)
+        _log(f"[multiworld_2slot] slot isolation PASS: {isolation}")
+
+        # Player1 sends checks -> verify Player2 receives cross-slot items
+        p2_items_before = list((_load_json(arch_p2 / "BridgeSession.json")).get("receivedItems") or [])
+        _, p1_cleared, w1 = _run_slot_mission_for_location(
+            label="mw2_p1_turn1",
+            slot_name=SLOT_PLAYER1,
+            target_loc_id=None,
+            runtime_dir=runtime_dir,
+            bridge_dll=bridge_dll,
+            server_url=server_url,
+            user_data_dir=ud_p1,
+            scenarios_dir=scenarios_dir,
+            runs_dir=runs_dir,
+        )
+        max_windows = max(max_windows, w1)
+        _run_bridge_once(bridge_dll, arch_p2, server_url, slot_name=SLOT_PLAYER2)
+        p2_items_after = list((_load_json(arch_p2 / "BridgeSession.json")).get("receivedItems") or [])
+        p1_to_p2_xfer = verify_cross_slot_item_transfer(
+            p2_items_before,
+            p2_items_after,
+            sender_slot=SLOT_PLAYER1,
+            receiver_slot=SLOT_PLAYER2,
+        )
+        _log(
+            f"[multiworld_2slot] cross-slot {SLOT_PLAYER1}->{SLOT_PLAYER2} PASS: "
+            f"+{p1_to_p2_xfer['newItemCount']} item(s) after {len(p1_cleared)} check(s)"
+        )
+
+        # Player2 sends checks -> verify Player1 receives cross-slot items
+        p1_items_before = list((_load_json(arch_p1 / "BridgeSession.json")).get("receivedItems") or [])
+        _, p2_cleared, w2 = _run_slot_mission_for_location(
+            label="mw2_p2_turn1",
+            slot_name=SLOT_PLAYER2,
+            target_loc_id=None,
+            runtime_dir=runtime_dir,
+            bridge_dll=bridge_dll,
+            server_url=server_url,
+            user_data_dir=ud_p2,
+            scenarios_dir=scenarios_dir,
+            runs_dir=runs_dir,
+        )
+        max_windows = max(max_windows, w2)
+        _run_bridge_once(bridge_dll, arch_p1, server_url, slot_name=SLOT_PLAYER1)
+        p1_items_after = list((_load_json(arch_p1 / "BridgeSession.json")).get("receivedItems") or [])
+        p2_to_p1_xfer = verify_cross_slot_item_transfer(
+            p1_items_before,
+            p1_items_after,
+            sender_slot=SLOT_PLAYER2,
+            receiver_slot=SLOT_PLAYER1,
+        )
+        _log(
+            f"[multiworld_2slot] cross-slot {SLOT_PLAYER2}->{SLOT_PLAYER1} PASS: "
+            f"+{p2_to_p1_xfer['newItemCount']} item(s) after {len(p2_cleared)} check(s)"
+        )
+
+        # Capture pre-restart snapshots for both slots
+        pre_p1_sess = _load_json(arch_p1 / "BridgeSession.json")
+        pre_p2_sess = _load_json(arch_p2 / "BridgeSession.json")
+        pre_p1_locs = {int(x) for x in pre_p1_sess.get("completedLocations") or []}
+        pre_p2_locs = {int(x) for x in pre_p2_sess.get("completedLocations") or []}
+        pre_p1_items = list(pre_p1_sess.get("receivedItems") or [])
+        pre_p2_items = list(pre_p2_sess.get("receivedItems") or [])
+
+        # Forced mid-session MultiServer restart with saved state
+        _log("[multiworld_2slot] forcing mid-session MultiServer.py save + restart...")
+        _stop_ap_server_gracefully(server_proc, save_first=True)
+        server_log_handle.close()
+        server_log_handle = None
+        if not savefile_path.is_file():
+            alt_save = zip_path.with_suffix(".apsave")
+            if alt_save.is_file():
+                savefile_path = alt_save
+            else:
+                apsaves = sorted(zips_dir.glob("*.apsave"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if apsaves:
+                    savefile_path = apsaves[0]
+        if not savefile_path.is_file():
+            raise RuntimeError(f"Expected MultiServer savefile missing after shutdown: {savefile_path}")
+
+        server_proc, server_url, server_log_handle = _start_ap_server(
+            staged_wt,
+            zip_path,
+            server_log,
+            port=server_port,
+            savefile=savefile_path,
+            enable_console=True,
+        )
+        _log(f"[multiworld_2slot] restarted MultiServer.py at {server_url} from {savefile_path.name}")
+
+        # Reconnect BOTH existing profiles and verify zero lost checks & zero duplicate items
+        _run_bridge_once(bridge_dll, arch_p1, server_url, slot_name=SLOT_PLAYER1)
+        _run_bridge_once(bridge_dll, arch_p2, server_url, slot_name=SLOT_PLAYER2)
+
+        post_p1_sess = _load_json(arch_p1 / "BridgeSession.json")
+        post_p2_sess = _load_json(arch_p2 / "BridgeSession.json")
+        rec_p1 = verify_reconnect_recovery(
+            pre_p1_locs,
+            post_p1_sess.get("completedLocations") or [],
+            pre_p1_items,
+            post_p1_sess.get("receivedItems") or [],
+            slot_name=SLOT_PLAYER1,
+        )
+        rec_p2 = verify_reconnect_recovery(
+            pre_p2_locs,
+            post_p2_sess.get("completedLocations") or [],
+            pre_p2_items,
+            post_p2_sess.get("receivedItems") or [],
+            slot_name=SLOT_PLAYER2,
+        )
+        _log(f"[multiworld_2slot] reconnect recovery PASS: P1={rec_p1}, P2={rec_p2}")
+
+        # Confirm server WebSocket state matches both reconnected Bridge profiles
+        obs_p1 = asyncio.run(_query_server_state_async(server_url, slot_name=SLOT_PLAYER1))
+        obs_p2 = asyncio.run(_query_server_state_async(server_url, slot_name=SLOT_PLAYER2))
+        if not pre_p1_locs.issubset(set(obs_p1["checkedLocations"])):
+            raise AssertionError(f"Server lost Player1 checks after restart: {sorted(pre_p1_locs - set(obs_p1['checkedLocations']))}")
+        if not pre_p2_locs.issubset(set(obs_p2["checkedLocations"])):
+            raise AssertionError(f"Server lost Player2 checks after restart: {sorted(pre_p2_locs - set(obs_p2['checkedLocations']))}")
+
+        receipt = {
+            "passed": max_windows == 0,
+            "mode": "multiworld_2slot",
+            "seed": seed,
+            "contentMode": content_mode,
+            "warnings": ap_warnings,
+            "slotIsolation": isolation,
+            "spoilerCrossSlotCounts": {
+                f"{SLOT_PLAYER1}->{SLOT_PLAYER2}": len(p1_to_p2_targets),
+                f"{SLOT_PLAYER2}->{SLOT_PLAYER1}": len(p2_to_p1_targets),
+            },
+            "transfers": {
+                f"{SLOT_PLAYER1}->{SLOT_PLAYER2}": p1_to_p2_xfer,
+                f"{SLOT_PLAYER2}->{SLOT_PLAYER1}": p2_to_p1_xfer,
+            },
+            "reconnectRecovery": {
+                SLOT_PLAYER1: rec_p1,
+                SLOT_PLAYER2: rec_p2,
+            },
+            "maxObservedTopLevelWindows": max_windows,
+            "totalWallClockSeconds": round(time.monotonic() - t_start, 3),
+            "hashes": {
+                "multidataZip": _sha256_file(zip_path),
+                "foundryBundle": _sha256_file(foundry_bundle),
+                "slotDataPlayer1": _sha256_file(arch_p1 / "Seed-Slot-Data.json"),
+                "slotDataPlayer2": _sha256_file(arch_p2 / "Seed-Slot-Data.json"),
+                "runtimeExe": _sha256_file(runtime_exe),
+                "bridgeDll": _sha256_file(bridge_dll),
+            },
+        }
+        receipt_path = out_dir / "multiworld-2slot-receipt.json"
+        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        _log(f"[multiworld_2slot] PASS! Receipt: {receipt_path}")
+        return receipt
+    finally:
+        if server_proc is not None:
+            _stop_ap_server_gracefully(server_proc, save_first=False)
+        if server_log_handle is not None:
+            server_log_handle.close()
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    p.add_argument("--mode", choices=("all", *MODE_CONFIGS.keys()), default="all")
+    p.add_argument("--mode", choices=("all", "multiworld_2slot", *MODE_CONFIGS.keys()), default="all")
     p.add_argument("--content-mode", default="combat_lab_v2")
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     p.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR)
@@ -1504,6 +2238,18 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.mode == "multiworld_2slot":
+        receipt = run_multiworld_2slot(
+            seed=args.seed,
+            content_mode=args.content_mode,
+            out_dir=args.out_dir,
+            runtime_dir=args.runtime_dir,
+            bridge_dll=args.bridge_dll,
+            ap_worktree_src=args.ap_worktree_src,
+            foundry_bundle=args.foundry_bundle,
+        )
+        return 0 if receipt["passed"] else 1
+
     modes = list(MODE_CONFIGS.keys()) if args.mode == "all" else [args.mode]
     suite_results: dict[str, Any] = {}
     all_passed = True

@@ -43,18 +43,20 @@ def _pick_front_to_back_enemy_structure(
     def score(s: dict[str, Any]) -> float:
         d = distance(base_anchor[0], base_anchor[1], float(s["x"]), float(s["y"]))
         hp = float(s.get("hpPct", 100.0))
-        if hp < 98.0 and s.get("shroud") == "clear":
-            d -= 600.0
+        if hp <= 65.0 and s.get("shroud") == "clear":
+            d -= 1400.0
+        elif hp < 98.0 and s.get("shroud") == "clear":
+            d -= 700.0
         if s.get("isRebuildHole") and s.get("shroud") == "clear":
             d -= 350.0
         elif s.get("isSuperweapon"):
-            d -= 550.0
+            d -= 800.0
         elif s.get("isProducer"):
-            d -= 450.0
+            d -= 480.0
         elif s.get("isDefense"):
             d -= 300.0
         if "CommandCenter" in str(s.get("template", "")):
-            d -= 250.0
+            d -= 550.0 if (hp < 95.0 and s.get("shroud") == "clear") else 300.0
         if s.get("countsForVictory"):
             d -= 160.0
         if s.get("shroud") == "clear":
@@ -241,9 +243,9 @@ class TacticsManager:
             min_cost = 10000 if is_win_mode else 15000
             min_frame = 6300 if is_win_mode else 12600
         elif is_win_mode:
-            min_army = 14
-            min_cost = 13000
-            min_frame = 9000
+            min_army = 16
+            min_cost = 14500
+            min_frame = 9600
         else:
             min_army = 18
             min_cost = 16000
@@ -251,12 +253,38 @@ class TacticsManager:
         ungarr_combat = int(ctx.get("mobile_combat_cnt", max(0, ctx["army_cnt"] - ctx["garrisoned_inf_cnt"])))
         mobile_cost = int(ctx.get("mobile_combat_cost", ctx["army_cost"]))
 
+        # Win-mode siege readiness: wait for stealth detection vs Stealth General (up to 11m)
+        # and prefer bringing >=2 siege units when unlocked & strat center is done (up to 22u).
+        stealth_wait = (
+            is_win_mode
+            and not on_water
+            and self.map_key == "stealth"
+            and frame < 19800
+            and int(ctx.get("detector_alive", 1)) == 0
+            and (
+                (self.faction == "gla" and "Upgrade_Radar" in self.groups)
+                or (self.faction in ("china", "usa") and bool(ctx.get("strat_done", False)))
+            )
+        )
+        siege_wait = (
+            is_win_mode
+            and not on_water
+            and frame < 18000
+            and ungarr_combat < 22
+            and self.g.get("siege") != self.g.get("heli")
+            and bool(ctx.get("strat_done", False))
+            and ("Shared_Artillery" in self.groups or "Tank" in str(self.g.get("siege", "")))
+            and int(ctx.get("ground_siege_cnt", 2)) < 2
+        )
+
         ready_to_push = (
             self.pushing
             or (
                 frame >= max(min_frame, self.regroup_until_frame)
                 and ctx["wave_u"] <= 2
                 and (ungarr_combat >= min_army or mobile_cost >= min_cost)
+                and not stealth_wait
+                and not siege_wait
             )
         )
         if not ready_to_push:
@@ -293,7 +321,14 @@ class TacticsManager:
         if target_gone and self.current_push_target_id is not None:
             self.consecutive_blacklists = 0
         if not target_gone and self.current_push_target_id is not None:
-            cur_hp = float(vis_by_id[self.current_push_target_id].get("hpPct", 100.0))
+            tgt_now = vis_by_id[self.current_push_target_id]
+            cur_hp = float(tgt_now.get("hpPct", 100.0))
+            is_high_value = (
+                bool(tgt_now.get("isSuperweapon"))
+                or "CommandCenter" in str(tgt_now.get("template", ""))
+                or cur_hp < 80.0
+            )
+            patience = (3600 if is_high_value else 2100) if is_win_mode else 1500
             if cur_hp < self.push_target_best_hp - 1.0:
                 self.push_target_best_hp = cur_hp
                 self.push_target_started_frame = frame
@@ -301,8 +336,9 @@ class TacticsManager:
             elif cur_hp < self.push_target_best_hp:
                 self.push_target_best_hp = cur_hp
                 self.push_target_started_frame = frame
-            elif (frame - self.push_target_started_frame) >= (2100 if is_win_mode else 1500):
-                self.ignored_target_ids[self.current_push_target_id] = frame + 3600
+            elif (frame - self.push_target_started_frame) >= patience:
+                bl_dur = 7200 if (is_win_mode and cur_hp >= 95.0) else 3600
+                self.ignored_target_ids[self.current_push_target_id] = frame + bl_dur
                 self.consecutive_blacklists += 1
                 ctx["note"](f"blacklist_stuck_target tid={self.current_push_target_id} hp={cur_hp:.1f}% streak={self.consecutive_blacklists}")
                 self.current_push_target_id = None
@@ -310,15 +346,50 @@ class TacticsManager:
                     self.consecutive_blacklists = 0
                 target_gone = True
 
-        if target_gone or (frame - self.last_push_frame) >= 450:
+        push_reissue_gap = 750 if is_win_mode else 450
+        if target_gone or (frame - self.last_push_frame) >= push_reissue_gap:
             self.last_push_frame = frame
             pos, tid, tgt_obj = self._pick_push_target(ctx)
+            if tid is None and eligible and self.ignored_target_ids:
+                # All visible structures blacklisted: expire the oldest blacklist instead of stalling.
+                oldest_tid = min(self.ignored_target_ids, key=self.ignored_target_ids.get)
+                del self.ignored_target_ids[oldest_tid]
+                pos, tid, tgt_obj = self._pick_push_target(ctx)
             if tid != self.current_push_target_id:
                 self.current_push_target_id = tid
                 self.push_target_started_frame = frame
                 self.push_target_best_hp = float(tgt_obj.get("hpPct", 100.0)) if tgt_obj is not None else 100.0
             if tgt_obj is not None and tgt_obj.get("isRebuildHole") and tgt_obj.get("shroud") == "clear":
                 ctx["note"](f"push_hole (army={ctx['army_cnt']}, tid={tid}) -> ({pos['x']:.0f},{pos['y']:.0f})")
+                return {
+                    "type": "command",
+                    "verb": "attack",
+                    "combatOnly": True,
+                    "includeSupport": True,
+                    "excludeGarrisoned": True,
+                    "targetObjectId": tid,
+                    "allowEmptySelector": True,
+                    "allowMissingTarget": True,
+                }
+            # In Win mode, use focused `attack` on revealed wounded targets or already-damaged CC/SW
+            # so units finish the structure instead of wandering onto spawning Rangers/PowerPlants.
+            tgt_hp = float(tgt_obj.get("hpPct", 100.0)) if tgt_obj is not None else 100.0
+            focus_finish = (
+                is_win_mode
+                and tgt_obj is not None
+                and tid is not None
+                and tgt_obj.get("shroud") == "clear"
+                and (
+                    tgt_hp <= 75.0
+                    or (
+                        ungarr_combat >= 12
+                        and tgt_hp < 98.0
+                        and (bool(tgt_obj.get("isSuperweapon")) or "CommandCenter" in str(tgt_obj.get("template", "")))
+                    )
+                )
+            )
+            if focus_finish:
+                ctx["note"](f"push_focus (army={ctx['army_cnt']}, tid={tid}, hp={float(tgt_obj.get('hpPct', 100.0)):.0f}%) -> ({pos['x']:.0f},{pos['y']:.0f})")
                 return {
                     "type": "command",
                     "verb": "attack",
@@ -341,7 +412,9 @@ class TacticsManager:
                 "allowEmptySelector": True,
             }
 
-        if ungarr_combat >= 8 and (frame - self.last_reinforce_frame) >= 360:
+        reinf_min = 12 if is_win_mode else 8
+        reinf_gap = 600 if is_win_mode else 360
+        if ungarr_combat >= reinf_min and (frame - self.last_reinforce_frame) >= reinf_gap:
             self.last_reinforce_frame = frame
             pos, _, _ = self._pick_push_target(ctx)
             ctx["note"](f"reinforce_push -> ({pos['x']:.0f},{pos['y']:.0f})")
@@ -411,8 +484,9 @@ class TacticsManager:
 
         # 1. Helicopters cross water directly!
         heli_tmpl = g.get("heli", "")
+        heli_gap = 360 if self.mode in ("win_no_sw", "win_full", "win_sw") else 450
         if self.faction in ("usa", "china") and heli_tmpl and int(ctx["army_tmpls"].get(heli_tmpl, 0)) >= 2:
-            if (frame - self.last_push_frame) >= 450:
+            if (frame - self.last_push_frame) >= heli_gap:
                 self.last_push_frame = frame
                 ctx["note"](f"heli_push {heli_tmpl} -> ({pos['x']:.0f},{pos['y']:.0f})")
                 return {

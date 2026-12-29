@@ -70,6 +70,7 @@
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/APCampSetup.h"
+#include "GameLogic/APBossEncounter.h"
 #include "GameLogic/UnlockableCheckSpawner.h"
 #include "GameLogic/Weapon.h"
 
@@ -1555,8 +1556,10 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 			// that's handled internally by the attemptDamage() method.
 			damageInfo.in.m_amount = (curVictimDistSqr <= primaryRadiusSqr) ? primaryDamage : secondaryDamage;
 
-			// UnlockableCheckSpawner: scale damage output for spawned demo units (e.g. reduce their threat)
-			if (TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isEnabled() && source)
+			// UnlockableCheckSpawner & APBossEncounter: resolve launcher once for camp & boss damage scaling.
+			const Bool scaleCamp = TheUnlockableCheckSpawner && TheUnlockableCheckSpawner->isEnabled();
+			const Bool scaleBoss = TheAPBossEncounter && TheAPBossEncounter->isActive();
+			if ((scaleCamp || scaleBoss) && source)
 			{
 				Object* effectiveSource = source;
 				if (source->isKindOf(KINDOF_PROJECTILE))
@@ -1573,8 +1576,15 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 						}
 					}
 				}
-				damageInfo.in.m_amount *= TheUnlockableCheckSpawner->getDamageOutputScalar(effectiveSource);
-				damageInfo.in.m_sourceIsCampUnit = TheAPCampSetup && (TheAPCampSetup->owns(effectiveSource) || TheAPCampSetup->owns(source));
+				if (scaleCamp)
+				{
+					damageInfo.in.m_amount *= TheUnlockableCheckSpawner->getDamageOutputScalar(effectiveSource);
+					damageInfo.in.m_sourceIsCampUnit = TheAPCampSetup && (TheAPCampSetup->owns(effectiveSource) || TheAPCampSetup->owns(source));
+				}
+				if (scaleBoss)
+				{
+					damageInfo.in.m_amount *= TheAPBossEncounter->damageScalar(effectiveSource);
+				}
 			}
 
 			if( killSelf )

@@ -88,9 +88,18 @@ internal static partial class Program
             }
 
             RejectPrivateProfileForCli(parsed);
+            if (parsed.EnableWebUi && !parsed.IsNetworkMode && !parsed.Once)
+            {
+                return WebUi.CompanionWebServer
+                    .RunCliAsync(parsed.ArchipelagoDir, parsed.WebHost, parsed.WebPort, parsed.WebToken)
+                    .GetAwaiter().GetResult();
+            }
             if (parsed.IsNetworkMode)
             {
-                return RunNetworkConsoleAsync(parsed).GetAwaiter().GetResult();
+                if (!parsed.EnableWebUi)
+                    return RunNetworkConsoleAsync(parsed).GetAwaiter().GetResult();
+
+                return RunNetworkWithWebUiAsync(parsed).GetAwaiter().GetResult();
             }
 
             if (parsed.Once)
@@ -122,6 +131,27 @@ internal static partial class Program
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
             return 1;
+        }
+    }
+
+    private static async Task<int> RunNetworkWithWebUiAsync(BridgeArgs parsed)
+    {
+        await using var webServer = new WebUi.CompanionWebServer(
+            parsed.ArchipelagoDir, parsed.WebHost, parsed.WebPort, parsed.WebToken);
+        using var webCts = new CancellationTokenSource();
+        webServer.Start(webCts.Token);
+        Console.WriteLine($"[GeneralsAPBridge] Companion Web UI listening on http://{(parsed.WebHost is "0.0.0.0" or "*" or "+" ? "127.0.0.1" : parsed.WebHost)}:{parsed.WebPort}/ (bind={parsed.WebHost}, auth={(string.IsNullOrWhiteSpace(parsed.WebToken) ? "off" : "token")})");
+        if (!webServer.IsLoopback && string.IsNullOrWhiteSpace(parsed.WebToken))
+        {
+            Console.Error.WriteLine($"[SECURITY WARNING] Companion Web UI is bound to non-loopback '{parsed.WebHost}' without --web-token.");
+        }
+        try
+        {
+            return await RunNetworkConsoleAsync(parsed);
+        }
+        finally
+        {
+            webCts.Cancel();
         }
     }
 
@@ -1014,6 +1044,10 @@ internal sealed class BridgeArgs
     public double PollIntervalSeconds { get; private set; } = 0.5;
     public string? StopFile { get; private set; }
     public double? RunSeconds { get; private set; }
+    public bool EnableWebUi { get; private set; }
+    public int WebPort { get; private set; } = WebUi.CompanionWebServer.DefaultPort;
+    public string WebHost { get; private set; } = WebUi.CompanionWebServer.DefaultHost;
+    public string? WebToken { get; private set; }
 
     public const string HelpText =
         "GeneralsAPBridge\n" +
@@ -1034,6 +1068,9 @@ internal sealed class BridgeArgs
         "  --poll-interval <sec>     Loop sleep interval\n" +
         "  --stop-file <path>        Gracefully stop network mode when this file exists\n" +
         "  --run-seconds <sec>       Finite network lifetime (0 < seconds <= 3600)\n" +
+        "  --web-ui [port]           Start embedded companion web dashboard (default port 18765)\n" +
+        "  --web-host <bind>         Bind host for --web-ui (default 127.0.0.1; 0.0.0.0 for LAN)\n" +
+        "  --web-token <token>       Optional auth token required for --web-ui API/WS\n" +
         "  --version                 Print version\n";
 
     public static BridgeArgs Parse(string[] args)
@@ -1090,6 +1127,25 @@ internal sealed class BridgeArgs
                         || !double.IsFinite(limit) || limit <= 0 || limit > 3600)
                         throw new ArgumentException("--run-seconds must be finite and between 0 and 3600");
                     parsed.RunSeconds = limit;
+                    break;
+                case "--web-ui":
+                    parsed.EnableWebUi = true;
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                    {
+                        if (!int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int webPort)
+                            || webPort < 1 || webPort > 65535)
+                        {
+                            throw new ArgumentException("--web-ui port must be an integer between 1 and 65535");
+                        }
+                        parsed.WebPort = webPort;
+                        i++;
+                    }
+                    break;
+                case "--web-host":
+                    parsed.WebHost = RequireValue(args, ref i, arg);
+                    break;
+                case "--web-token":
+                    parsed.WebToken = RequireValue(args, ref i, arg);
                     break;
                 case "--poll-interval":
                     if (!double.TryParse(RequireValue(args, ref i, arg),

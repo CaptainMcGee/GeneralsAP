@@ -120,6 +120,15 @@ class AlphaPackageStagingTests(unittest.TestCase):
         lock_rel = 'Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini'
         game_files = {name: sha256((self.runtime / name).read_bytes()).hexdigest() for name in REQUIRED_RUNTIME}
         game_files[lock_rel] = sha256((REPO / lock_rel).read_bytes()).hexdigest()
+        coal_root = REPO / 'Data/Archipelago/runtime_profiles/archipelago-current'
+        for coal_rel in (
+            'Data/INI/PlayerTemplate/zz_APCoalitionPlayerTemplate.ini',
+            'Data/INI/ControlBarScheme/zz_APCoalitionControlBarScheme.ini',
+            'Data/INI/CommandButton/zz_APCoalitionCommandButtons.ini',
+            'Data/INI/CommandSet/zz_APCoalitionCommandSets.ini',
+            'Data/INI/Object/zz_APCoalitionObjects.ini',
+        ):
+            game_files[coal_rel] = sha256((coal_root / coal_rel).read_bytes()).hexdigest()
         game_files['Data/APCampMarauder.ini'] = sha256(candidate_asset.read_bytes()).hexdigest()
         binding = {'kind': 'generalsap_alpha_foundry_input_binding', 'schemaVersion': 1,
                    'generalsApCommit': 'fixture-only', 'superHackersRef': 'fixture-only',

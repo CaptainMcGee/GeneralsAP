@@ -443,6 +443,21 @@ def stage_runtime(
             _copy_if_changed(trans_ini, trans_dst)
             copied_inis.append(f"WindowTransitions/{trans_ini.name}")
 
+        coal_ini_root = REPO_ROOT / "Data" / "Archipelago" / "runtime_profiles" / "archipelago-current" / "Data" / "INI"
+        for coal_rel in (
+            "PlayerTemplate/zz_APCoalitionPlayerTemplate.ini",
+            "ControlBarScheme/zz_APCoalitionControlBarScheme.ini",
+            "CommandButton/zz_APCoalitionCommandButtons.ini",
+            "CommandSet/zz_APCoalitionCommandSets.ini",
+            "Object/zz_APCoalitionObjects.ini",
+        ):
+            c_src = coal_ini_root / coal_rel
+            if c_src.is_file():
+                c_dst = runtime_dir / "Data" / "INI" / coal_rel
+                c_dst.parent.mkdir(parents=True, exist_ok=True)
+                _copy_if_changed(c_src, c_dst)
+                copied_inis.append(coal_rel)
+
         _install_archipelago_import_stubs()
         from worlds.generalszh.foundry_loadouts import materialize_correction
 

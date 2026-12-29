@@ -363,9 +363,9 @@ class CameraZoomQoLDecoupleTests(unittest.TestCase):
         self.assertTrue(callable(getattr(feature_matrix, "run_08l_camera_zoom_qol_decouple", None)))
         self.assertTrue(callable(getattr(feature_matrix, "run_08m_boss_zero_camps_and_tech_checks", None)))
 
-        # Verify 08m Boss v3 slot-data artifact shape directly (0 clusters on boss, 9 capturedBuildings).
+        # Verify 08m Boss v3 slot-data artifact shape directly (0 clusters on boss, 0 AP tech checks in Pure Finale Mode).
         tb_map = b.load_candidate_tech_buildings_by_map()
-        self.assertEqual(len(tb_map["boss"]), 9)
+        self.assertEqual(len(tb_map.get("boss", ())), 0)
         _, prof_obj = runner._load_compiled_foundry_combat_profile()
         easy_sc = prof_obj["scaling"]["gameDifficulty"]["medium"]["easy"]
         w_imp = b._import_worlds()
@@ -386,11 +386,7 @@ class CameraZoomQoLDecoupleTests(unittest.TestCase):
         slot_doc = json.loads(artifacts["slotBytes"].decode("utf-8"))
         boss_map = slot_doc["maps"]["boss"]
         self.assertEqual(boss_map["clusters"], [])
-        self.assertEqual(len(boss_map["capturedBuildings"]), 9)
-        self.assertEqual(
-            [row["runtimeKey"] for row in boss_map["capturedBuildings"]],
-            [f"capture.boss.b{i:03d}" for i in range(1, 10)],
-        )
+        self.assertEqual(boss_map["capturedBuildings"], [])
 
     def test_live_headless_camera_zoom_qol_when_rebuilt(self) -> None:
         exe = runner.DEFAULT_RUNTIME_DIR / "generalszh.exe"

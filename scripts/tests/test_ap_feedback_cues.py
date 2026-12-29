@@ -22,11 +22,16 @@ class APFeedbackCuesTests(unittest.TestCase):
             "AP_TOAST_FILLER_XP",
             "AP_TOAST_TRAP_PROD",
             "AP_TOAST_TRAP_RADAR",
+            "AP_TOAST_BOSS_UNLOCK",
+            "AP_TOAST_BOSS_SEAL_BROKEN",
+            "AP_TOAST_BOSS_REBUILD",
+            "AP_TOAST_BOSS_SEAL_RESTORED",
             "MAX_AP_TOASTS = 3",
             "void showAPToast(",
         ):
             self.assertIn(tok, h_text)
         self.assertIn("drawAPToasts();", cpp_text)
+        self.assertNotIn("drawBossSealStrip", cpp_text)
         self.assertIn("clearAPToasts();", cpp_text)
         # Ensure allocated DisplayStrings are freed on clear/evict/expiry
         self.assertGreaterEqual(cpp_text.count("freeDisplayString(it->tagString)"), 1)

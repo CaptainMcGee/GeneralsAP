@@ -570,8 +570,8 @@ def _generate_populated_session(
                     raise RuntimeError(
                         f"Expected {camps_per_mission} camps on main maps and 0 on boss in Logic-Map-State, got {camps_per_map}"
                     )
-                if tech_building_checks and tech_buildings_total != 46:
-                    raise RuntimeError(f"Expected 46 Tech Buildings in Logic-Map-State, got {tech_buildings_total}")
+                if tech_building_checks and tech_buildings_total != 37:
+                    raise RuntimeError(f"Expected 37 Tech Buildings in Logic-Map-State, got {tech_buildings_total}")
 
                 if session_dir.exists():
                     shutil.rmtree(session_dir)

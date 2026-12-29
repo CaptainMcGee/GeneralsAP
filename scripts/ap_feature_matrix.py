@@ -370,9 +370,8 @@ def run_08m_boss_zero_camps_and_tech_checks(
     runtime_dir: Path = fixture.DEFAULT_RUNTIME_DIR,
     timeout_sec: float = 150.0,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """08m: GC_ChinaBoss with 0 clusters on boss, 9 capturable neutral Boss Tech Buildings, and natural Boss HQ Victory."""
+    """08m: Pure Finale Mode — GC_ChinaBoss with 0 clusters, 0 Boss AP tech checks, 9 vanilla neutral tech buildings intact, and natural Boss HQ Victory."""
     tb_map = b.load_candidate_tech_buildings_by_map()
-    boss_tbs = list(tb_map.get("boss") or [])
     _, prof_obj = fixture._load_compiled_foundry_combat_profile()
     easy_sc = prof_obj["scaling"]["gameDifficulty"]["medium"]["easy"]
     w_imp = b._import_worlds()
@@ -381,7 +380,7 @@ def run_08m_boss_zero_camps_and_tech_checks(
         for mk in b.MAP_SLOTS
     }
     artifacts = b.build_foundry_v3_artifacts(
-        seed_id="hv2-08m-boss-zero-camps",
+        seed_id="hv2-08m-boss-pure-finale",
         nonce="hv2-08m-boss",
         starter_generals=[0, 3, 6],
         upgrade_version=3,
@@ -393,99 +392,42 @@ def run_08m_boss_zero_camps_and_tech_checks(
         received_items=[
             {"sequence": 1, "kind": "grant_upgrade", "groupId": "capture_building", "apItemId": 270100321},
             {"sequence": 2, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
-            {"sequence": 3, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
-            {"sequence": 4, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
-            {"sequence": 5, "kind": "grant_support", "groupId": "capture", "apItemId": 270100404},
         ],
     )
-    all_keys = [tb["runtimeKey"] for tb in boss_tbs]
     actions: list[dict[str, Any]] = [
         {"type": "fast_forward", "frames": 30},
         {
             "type": "assert",
-            "label": "boss_zero_camps_at_start",
+            "label": "boss_pure_finale_at_start",
             "spawnedChecksAliveEquals": 0,
-            "checkNotComplete": ["mission.boss.victory", *all_keys],
+            "capturedBuildingCountEquals": 0,
+            "checkNotComplete": ["mission.boss.victory"],
         },
-        {"type": "command", "verb": "despawn", "owner": "enemy", "combatOnly": True, "all": True, "allowEmptySelector": True},
+        # Destroy Boss HQ & GLA rebuild holes naturally to prove genuine Boss HQ Victory
+        {"type": "command", "verb": "kill_tag", "owner": "enemy", "all": True, "allowEmptySelector": True},
+        {"type": "fast_forward", "frames": 30},
+        {"type": "command", "verb": "kill_tag", "owner": "enemy", "all": True, "allowEmptySelector": True},
+        {"type": "fast_forward", "untilVictory": True, "maxFrames": 900},
+        {
+            "type": "assert",
+            "label": "boss_hq_victory_emitted",
+            "isVictorious": True,
+            "capturedBuildingCountEquals": 0,
+            "checkComplete": ["mission.boss.victory"],
+            "outboundHasCheck": ["mission.boss.victory"],
+        },
     ]
-    for idx, tb in enumerate(boss_tbs):
-        tx, ty = float(tb["position"]["x"]), float(tb["position"]["y"])
-        actions.append(
-            {
-                "type": "command",
-                "verb": "despawn",
-                "owner": "enemy",
-                "near": {"x": tx, "y": ty},
-                "radius": 650.0,
-                "all": True,
-                "allowEmptySelector": True,
-            }
-        )
-        actions.append(
-            {
-                "type": "spawn_unit",
-                "template": "AirF_AmericaInfantryRanger",
-                "owner": "local",
-                "tag": f"boss_cap_{idx}",
-                "pos": {"x": tx - 35.0, "y": ty},
-            }
-        )
-    for _ in range(9):
-        actions.append({"type": "fast_forward", "frames": 60})
-        actions.append(
-            {"type": "command", "verb": "despawn", "owner": "enemy", "combatOnly": True, "all": True, "allowEmptySelector": True}
-        )
-    for idx, tb in enumerate(boss_tbs):
-        tx, ty = float(tb["position"]["x"]), float(tb["position"]["y"])
-        actions.append(
-            {
-                "type": "command",
-                "verb": "capture",
-                "owner": "local",
-                "tag": f"boss_cap_{idx}",
-                "targetNearestTechBuilding": True,
-                "near": {"x": tx, "y": ty},
-            }
-        )
-    for tb in boss_tbs:
-        actions.append({"type": "fast_forward", "untilCheckComplete": tb["runtimeKey"], "maxFrames": 1500})
-    actions.extend(
-        [
-            {
-                "type": "assert",
-                "label": "all_9_boss_tech_buildings_captured",
-                "spawnedChecksAliveEquals": 0,
-                "capturedBuildingCountEquals": 9,
-                "capturedBuildingComplete": all_keys,
-                "outboundHasCheck": all_keys,
-                "checkNotComplete": "mission.boss.victory",
-            },
-            # Destroy Boss HQ & GLA rebuild holes naturally to prove genuine Boss HQ Victory
-            {"type": "command", "verb": "kill_tag", "owner": "enemy", "all": True, "allowEmptySelector": True},
-            {"type": "fast_forward", "frames": 30},
-            {"type": "command", "verb": "kill_tag", "owner": "enemy", "all": True, "allowEmptySelector": True},
-            {"type": "fast_forward", "untilVictory": True, "maxFrames": 900},
-            {
-                "type": "assert",
-                "label": "boss_hq_victory_emitted",
-                "isVictorious": True,
-                "checkComplete": ["mission.boss.victory", *all_keys],
-                "outboundHasCheck": ["mission.boss.victory", *all_keys],
-            },
-        ]
-    )
     r08m = _run_case(
         work_dir=work_dir,
         runtime_dir=runtime_dir,
         timeout_sec=timeout_sec,
         scenario_id="08m_boss_zero_camps_and_tech_checks",
-        description="GC_ChinaBoss with 0 clusters on boss, all 9 neutral Boss Tech Buildings captured for AP checks, and natural Boss HQ Victory",
+        description="GC_ChinaBoss Pure Finale Mode: 0 clusters, 0 Boss AP tech building checks, 9 vanilla neutral assets intact, natural Boss HQ Victory",
         map_name="GC_ChinaBoss",
         player_general="air_force",
         artifacts=artifacts,
         actions=actions,
-        max_frames=3200,
+        max_frames=1800,
         telemetry_interval_frames=30,
         allow_trigger_victory=False,
     )
@@ -497,18 +439,6 @@ def run_08m_boss_zero_camps_and_tech_checks(
     neutral_tbs = [
         row for row in (first_tel.get("neutralTechBuildings") or []) if row.get("owner") in ("neutral", "other")
     ]
-    matched_neutral_keys: list[str] = []
-    for tb in boss_tbs:
-        tx, ty = float(tb["position"]["x"]), float(tb["position"]["y"])
-        want_tmpl = str(tb["template"]).lower()
-        found = any(
-            str(row.get("template", "")).lower() == want_tmpl
-            and ((float(row.get("x", 0.0)) - tx) ** 2 + (float(row.get("y", 0.0)) - ty) ** 2) <= (32.0 * 32.0)
-            for row in neutral_tbs
-        )
-        if found:
-            matched_neutral_keys.append(tb["runtimeKey"])
-
     sum_path = out_dir / "summary.json"
     sum_doc = json.loads(sum_path.read_text(encoding="utf-8")) if sum_path.is_file() else {}
     final_spawned = ((sum_doc.get("telemetry") or {}).get("spawnedChecks")) or {}
@@ -517,18 +447,17 @@ def run_08m_boss_zero_camps_and_tech_checks(
 
     boss_checks = {
         "slotBossZeroClusters": len(boss_slot.get("clusters") or []) == 0,
-        "slotBossNineCapturedBuildings": len(boss_slot.get("capturedBuildings") or []) == 9,
+        "slotBossZeroCapturedBuildings": len(boss_slot.get("capturedBuildings") or []) == 0,
         "initialSpawnedTotalZero": int(first_spawned.get("total", -1)) == 0 and int(first_spawned.get("alive", -1)) == 0,
         "finalSpawnedTotalZero": int(final_spawned.get("total", -1)) == 0 and int(final_spawned.get("alive", -1)) == 0,
-        "allNineNeutralTechBuildingsPresentAtStart": len(matched_neutral_keys) == 9,
-        "allNineCapturedBuildingsRecorded": int((r08m.get("archTelemetry") or {}).get("capturedBuildingCount") or 0) == 9,
+        "vanillaNeutralTechBuildingsPresent": len(neutral_tbs) >= 9,
+        "zeroBossAPTechChecksRecorded": int((r08m.get("archTelemetry") or {}).get("capturedBuildingCount") or 0) == 0,
         "zeroWindows": int(r08m.get("observedTopLevelWindows", 0)) == 0,
     }
     passed = bool(r08m["passed"]) and all(boss_checks.values())
     detail = (
-        f"GC_ChinaBoss verified 0 camps spawned (total={final_spawned.get('total')}, alive={final_spawned.get('alive')}), "
-        f"{len(matched_neutral_keys)}/9 neutral Boss Tech Buildings present & captured (capture.boss.b001..b009), "
-        f"and natural Boss HQ Victory emitted mission.boss.victory"
+        f"GC_ChinaBoss Pure Finale verified 0 camps, 0 Boss AP tech checks, "
+        f"{len(neutral_tbs)} vanilla neutral tech buildings intact, and natural Boss HQ Victory"
     )
     return (
         passed,
@@ -536,9 +465,106 @@ def run_08m_boss_zero_camps_and_tech_checks(
         {
             "run": r08m,
             "checks": boss_checks,
-            "matchedNeutralTechBuildings": matched_neutral_keys,
+            "neutralTechCount": len(neutral_tbs),
             "observedTopLevelWindows": int(r08m.get("observedTopLevelWindows", 0)),
         },
+    )
+
+
+def run_08n_boss_coalition_seals_and_rebuild(
+    *,
+    work_dir: Path,
+    runtime_dir: Path = fixture.DEFAULT_RUNTIME_DIR,
+    timeout_sec: float = 150.0,
+) -> tuple[bool, str, dict[str, Any]]:
+    """08n: FactionAPCoalition on GC_ChinaBoss, 3-Seal weakening (3->2->1->0), save/reload safety, and Dozer rebuild shroud reveal/cleanup."""
+    tb_map = b.load_candidate_tech_buildings_by_map()
+    _, prof_obj = fixture._load_compiled_foundry_combat_profile()
+    easy_sc = prof_obj["scaling"]["gameDifficulty"]["medium"]["easy"]
+    w_imp = b._import_worlds()
+    clusters_by_map = {
+        mk: ([] if mk == "boss" else b._make_six_easy_camps(w_imp, mk, easy_sc))
+        for mk in b.MAP_SLOTS
+    }
+    artifacts = b.build_foundry_v3_artifacts(
+        seed_id="hv2-08n-boss-coalition",
+        nonce="hv2-08n-boss",
+        starter_generals=[0, 3, 6],
+        upgrade_version=3,
+        tech_building_checks_enabled=True,
+        captured_buildings_by_map=tb_map,
+        custom_clusters_by_map=clusters_by_map,
+        received_medals=list(b.ALL_NON_BOSS_MEDALS),
+    )
+    actions: list[dict[str, Any]] = [
+        {"type": "fast_forward", "frames": 45},
+        # Clear Leang's pre-existing map structures/units so the 3 tagged Seal superweapons drive exact 3->2->1->0 transitions.
+        {"type": "command", "verb": "despawn", "owner": "enemy", "all": True, "allowEmptySelector": True},
+        {"type": "fast_forward", "frames": 15},
+        {"type": "spawn_unit", "template": "Boss_ParticleCannonUplink", "owner": "enemy", "tag": "sw_p", "pos": {"x": 800.0, "y": 3500.0}},
+        {"type": "spawn_unit", "template": "Boss_NuclearMissileLauncher", "owner": "enemy", "tag": "sw_n", "pos": {"x": 1000.0, "y": 3500.0}},
+        {"type": "spawn_unit", "template": "Boss_ScudStorm", "owner": "enemy", "tag": "sw_s", "pos": {"x": 1200.0, "y": 3500.0}},
+        {"type": "spawn_unit", "template": "ChinaTankBattleMaster", "owner": "enemy", "tag": "boss_mob", "pos": {"x": 900.0, "y": 3400.0}},
+        {"type": "fast_forward", "frames": 15},
+        {"type": "save_load", "label": "boss_seals_roundtrip"},
+        {"type": "fast_forward", "frames": 15},
+        {"type": "command", "verb": "kill_tag", "tag": "sw_p", "allowEmptySelector": True},
+        {"type": "fast_forward", "frames": 15},
+        {"type": "command", "verb": "kill_tag", "tag": "sw_n", "allowEmptySelector": True},
+        {"type": "fast_forward", "frames": 15},
+        {"type": "command", "verb": "kill_tag", "tag": "sw_s", "allowEmptySelector": True},
+        {"type": "fast_forward", "frames": 15},
+        {"type": "spawn_unit", "template": "Boss_ParticleCannonUplink", "owner": "enemy", "tag": "sw_rebuild", "underConstruction": True, "pos": {"x": 820.0, "y": 3500.0}},
+        {"type": "fast_forward", "frames": 15},
+        {"type": "command", "verb": "kill_tag", "tag": "sw_rebuild", "allowEmptySelector": True},
+        {"type": "fast_forward", "frames": 15},
+    ]
+    r08n = _run_case(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+        scenario_id="08n_boss_coalition_seals_and_rebuild",
+        description="FactionAPCoalition on GC_ChinaBoss with live 3-Seal weakening, save/reload safety, and Dozer rebuild shroud reveal/cleanup",
+        map_name="GC_ChinaBoss",
+        player_general="coalition",
+        artifacts=artifacts,
+        actions=actions,
+        max_frames=1200,
+        telemetry_interval_frames=15,
+        allow_trigger_victory=False,
+    )
+    out_dir = Path(r08n["outputDir"])
+    tel_by_frame = _load_telemetry_by_frame(out_dir)
+    tels = [tel_by_frame[k] for k in sorted(tel_by_frame)]
+    be_list = [t.get("bossEncounter") for t in tels if isinstance(t.get("bossEncounter"), dict)]
+    seen_counts = {int(be.get("activeSeals", -1)) for be in be_list}
+    seen_dmg = {round(float(be.get("damageScalar", 0.0)), 2) for be in be_list}
+    saw_rebuild_reveal = any(int(be.get("activeRevealCount", 0)) >= 1 for be in be_list)
+    final_reveal_zero = bool(be_list) and int(be_list[-1].get("activeRevealCount", -1)) == 0
+    coal_cc = any(
+        "ap_coalitioncommandcenter" in {k.lower() for k in (t.get("localStructures") or {})}
+        for t in tels
+    )
+    saw_buffed = any(int(be.get("buffedUnitCount", 0)) >= 1 for be in be_list)
+    checks = {
+        "coalitionCCPresent": coal_cc,
+        "bossEncounterActive": any(bool(be.get("active")) for be in be_list),
+        "buffedMobileUnit": saw_buffed,
+        "sawAllFourSealTiers": {0, 1, 2, 3}.issubset(seen_counts),
+        "sawDamageScalars": {1.05, 1.12, 1.18, 1.25}.issubset(seen_dmg),
+        "sawRebuildShroudReveal": saw_rebuild_reveal,
+        "rebuildRevealCleanedUp": final_reveal_zero,
+        "zeroWindows": int(r08n.get("observedTopLevelWindows", 0)) == 0,
+    }
+    passed = bool(r08n["passed"]) and all(checks.values())
+    detail = (
+        f"Coalition Boss verified: cc={coal_cc}, tiers={sorted(seen_counts)}, "
+        f"dmg={sorted(seen_dmg)}, rebuildReveal={saw_rebuild_reveal}, cleanup={final_reveal_zero}"
+    )
+    return (
+        passed,
+        detail,
+        {"run": r08n, "checks": checks, "seenSealCounts": sorted(seen_counts), "seenDamageScalars": sorted(seen_dmg)},
     )
 
 
@@ -3452,6 +3478,20 @@ def run_feature_matrix(
         r08m_ok,
         r08m_detail,
         r08m_ev,
+    )
+
+    # 08n: Coalition Boss Finale (FactionAPCoalition, 3-Seal weakening, save/reload safety, Dozer rebuild reveal)
+    r08n_ok, r08n_detail, r08n_ev = run_08n_boss_coalition_seals_and_rebuild(
+        work_dir=work_dir,
+        runtime_dir=runtime_dir,
+        timeout_sec=timeout_sec,
+    )
+    record(
+        "08n_boss_coalition_seals_and_rebuild",
+        "D9: Boss Finale Coalition & Power Seals",
+        r08n_ok,
+        r08n_detail,
+        r08n_ev,
     )
 
     all_passed = all(f["passed"] for f in features) and max_windows == 0

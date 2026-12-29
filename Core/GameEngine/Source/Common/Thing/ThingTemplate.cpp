@@ -1578,7 +1578,8 @@ Int ThingTemplate::calcPurchaseCostToBuild( const Player* player ) const
 {
 	const Int nativeCost=calcCostToBuild(player);
 #if defined(RTS_ZEROHOUR)
-	return TheArchipelagoState?APUnitSupport::discountCost(nativeCost,TheArchipelagoState->getUnitDiscountPercent(player,this)):nativeCost;
+	const Int coalitionBase = TheArchipelagoState ? TheArchipelagoState->getCoalitionBaseCostOverride(player, this, nativeCost) : nativeCost;
+	return TheArchipelagoState?APUnitSupport::discountCost(coalitionBase,TheArchipelagoState->getUnitDiscountPercent(player,this)):coalitionBase;
 #else
 	return nativeCost;
 #endif

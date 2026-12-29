@@ -119,8 +119,8 @@ class TestApTortureSuite(unittest.TestCase):
         b8 = torture._get_bundle_8map()
         self.assertEqual(len(b8["camps"]), 82)
         self.assertEqual(sum(1 for c in b8["camps"] if c["mapKey"] == "boss"), 0)
-        self.assertEqual(len(b8.get("techBuildings", ())), 46)
-        self.assertEqual(sum(1 for tb in b8.get("techBuildings", ()) if tb["mapKey"] == "boss"), 9)
+        self.assertEqual(len(b8.get("techBuildings", ())), 37)
+        self.assertEqual(sum(1 for tb in b8.get("techBuildings", ()) if tb["mapKey"] == "boss"), 0)
 
         res = torture.run_torture_suite(
             seeds=12,

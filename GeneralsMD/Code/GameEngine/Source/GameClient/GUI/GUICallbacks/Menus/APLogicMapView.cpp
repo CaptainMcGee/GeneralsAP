@@ -268,7 +268,20 @@ struct LogicMapTheme
 	RGBA factionUSA{ 100, 150, 224, 255 };
 	RGBA factionChina{ 222, 96, 82, 255 };
 	RGBA factionGLA{ 208, 180, 84, 255 };
-	RGBA factionBoss{ 178, 134, 232, 255 };
+	RGBA factionBoss{ 214, 186, 128, 255 };
+	RGBA bossPrismStops[4]{
+		{ 102, 162, 218, 245 },
+		{ 216, 104, 98, 245 },
+		{ 218, 184, 96, 245 },
+		{ 148, 136, 214, 245 },
+	};
+	RGBA bossPanelTint{ 14, 14, 20, 212 };
+	RGBA bossUnlockedGlow{ 128, 232, 168, 220 };
+	RGBA bossSealParticle{ 106, 168, 236, 255 };
+	RGBA bossSealNuke{ 228, 106, 96, 255 };
+	RGBA bossSealScud{ 222, 188, 92, 255 };
+	RGBA bossSealRebuilding{ 250, 178, 66, 255 };
+	RGBA bossSealBroken{ 96, 108, 124, 190 };
 	RGBA playerMarker{ 98, 192, 242, 255 };
 	RGBA enemyMarker{ 164, 34, 46, 240 };
 	RGBA ringSpawn{ 245, 248, 252, 175 };
@@ -475,6 +488,26 @@ struct MapData
 	Int countYellow = 0;
 	Int countHinted = 0;
 	std::map<std::string, RouteData> routes;
+	struct CoalitionRouteData
+	{
+		Bool present = FALSE;
+		Bool legal = FALSE;
+		Bool entryAllowed = FALSE;
+		Bool opening = FALSE;
+		Bool hold = FALSE;
+		Bool win = FALSE;
+		Bool winHard = FALSE;
+		Int cash = 0;
+		Int holdEconomyCredit = 0;
+		Int winEconomyCredit = 0;
+		Int cashOpen = 3500;
+		Int cashHold = 7500;
+		Int cashWin = 8500;
+		std::vector<std::string> unlockedGenerals;
+		std::vector<std::string> pillars;
+		std::map<std::string, std::vector<std::string>> attribution;
+		std::map<std::string, std::vector<std::string>> pillarAttribution;
+	} coalitionRoute;
 	std::vector<CampData> camps;
 	std::vector<TechBuildingData> techBuildings;
 	std::vector<PerGeneralVictoryData> perGeneralVictories;
@@ -782,6 +815,13 @@ struct ViewState
 
 	// Launch handoff to ChallengeMenu.wnd
 	Int preferredGeneralIndex = -1;
+
+	// Boss Finale unlock pulse (3.5s single transition pulse) & 2-click under-equipped confirm
+	Bool lastSeenBossUnlocked = FALSE;
+	UnsignedInt64 bossUnlockPulseStartMs = 0;
+	Bool bossLaunchConfirmArmed = FALSE;
+	UnsignedInt64 bossLaunchConfirmArmedMs = 0;
+	std::string lastMainMapBeforeBoss = "air_force";
 
 	// Immediate-mode hit targets rebuilt each draw
 	std::vector<HitRect> hits;
@@ -1472,6 +1512,48 @@ static Int drawWrappedText(GameFont* font, Int x, Int y, const std::string& text
 	return (curY > y) ? (curY - y - lineGap) : 0;
 }
 
+static Int measureWrappedH(GameFont* font, const std::string& text, Int maxWidth, Int lineGap = 2)
+{
+	if (!font || text.empty() || maxWidth <= 16) return 0;
+	Int lh = measureTextH(font);
+	Int curY = 0;
+
+	size_t pos = 0;
+	while (pos <= text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		std::string para = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+		if (para.empty())
+		{
+			curY += lh / 2 + lineGap;
+		}
+		else
+		{
+			std::istringstream iss(para);
+			std::string word;
+			std::string line;
+			while (iss >> word)
+			{
+				std::string cand = line.empty() ? word : (line + " " + word);
+				if (!line.empty() && measureTextW(font, cand) > maxWidth)
+				{
+					curY += lh + lineGap;
+					line = word;
+				}
+				else
+				{
+					line = cand;
+				}
+			}
+			if (!line.empty())
+				curY += lh + lineGap;
+		}
+		if (nl == std::string::npos) break;
+		pos = nl + 1;
+	}
+	return (curY > 0) ? (curY - lineGap) : 0;
+}
+
 static void loadMapGeometryExtras()
 {
 	if (g_view.geomExtrasLoaded) return;
@@ -1715,6 +1797,27 @@ static void loadTheme(Bool forceToast = FALSE)
 		jRgba(col, "factionChina", t.factionChina);
 		jRgba(col, "factionGLA", t.factionGLA);
 		jRgba(col, "factionBoss", t.factionBoss);
+		jRgba(col, "bossPanelTint", t.bossPanelTint);
+		jRgba(col, "bossUnlockedGlow", t.bossUnlockedGlow);
+		jRgba(col, "bossSealParticle", t.bossSealParticle);
+		jRgba(col, "bossSealNuke", t.bossSealNuke);
+		jRgba(col, "bossSealScud", t.bossSealScud);
+		jRgba(col, "bossSealRebuilding", t.bossSealRebuilding);
+		jRgba(col, "bossSealBroken", t.bossSealBroken);
+		if (const JsonValue* psArr = col->get("bossPrismStops"); psArr && psArr->type == JsonValue::JSON_ARRAY && psArr->arrayValue.size() >= 4)
+		{
+			for (size_t si = 0; si < 4; ++si)
+			{
+				const JsonValue& row = psArr->arrayValue[si];
+				if (row.type == JsonValue::JSON_ARRAY && row.arrayValue.size() >= 4)
+				{
+					t.bossPrismStops[si].r = static_cast<UnsignedByte>(row.arrayValue[0].numberValue);
+					t.bossPrismStops[si].g = static_cast<UnsignedByte>(row.arrayValue[1].numberValue);
+					t.bossPrismStops[si].b = static_cast<UnsignedByte>(row.arrayValue[2].numberValue);
+					t.bossPrismStops[si].a = static_cast<UnsignedByte>(row.arrayValue[3].numberValue);
+				}
+			}
+		}
 		jRgba(col, "playerMarker", t.playerMarker);
 		jRgba(col, "enemyMarker", t.enemyMarker);
 		jRgba(col, "ringSpawn", t.ringSpawn);
@@ -2503,6 +2606,56 @@ static void loadLogicMapState(Bool force = FALSE)
 							pvd.status = pvDone ? "saved" : "unchecked";
 							pvd.logicState = "unknown";
 							md.perGeneralVictories.push_back(pvd);
+						}
+					}
+				}
+			}
+
+			if (const JsonValue* cr = mo.get("coalitionRoute"); cr && cr->type == JsonValue::JSON_OBJECT)
+			{
+				md.coalitionRoute.present = TRUE;
+				md.coalitionRoute.legal = jBool(cr, "legal", FALSE);
+				md.coalitionRoute.entryAllowed = jBool(cr, "entryAllowed", FALSE);
+				md.coalitionRoute.opening = jBool(cr, "opening", FALSE);
+				md.coalitionRoute.hold = jBool(cr, "hold", FALSE);
+				md.coalitionRoute.win = jBool(cr, "win", FALSE);
+				md.coalitionRoute.winHard = jBool(cr, "winHard", FALSE);
+				md.coalitionRoute.cash = jInt(cr, "cash", snap.effectiveCash);
+				md.coalitionRoute.holdEconomyCredit = jInt(cr, "holdEconomyCredit", 0);
+				md.coalitionRoute.winEconomyCredit = jInt(cr, "winEconomyCredit", 0);
+				if (const JsonValue* cf = cr->get("cashFloors"))
+				{
+					md.coalitionRoute.cashOpen = jInt(cf, "opening", 3500);
+					md.coalitionRoute.cashHold = jInt(cf, "hold", 7500);
+					md.coalitionRoute.cashWin = jInt(cf, "win", 8500);
+				}
+				jStrVec(cr, "unlockedGenerals", md.coalitionRoute.unlockedGenerals);
+				jStrVec(cr, "pillars", md.coalitionRoute.pillars);
+				if (const JsonValue* ao = cr->get("attribution"); ao && ao->type == JsonValue::JSON_OBJECT)
+				{
+					for (auto ait = ao->objectValue.begin(); ait != ao->objectValue.end(); ++ait)
+					{
+						if (ait->second.type == JsonValue::JSON_ARRAY)
+						{
+							std::vector<std::string> gs;
+							for (size_t gi = 0; gi < ait->second.arrayValue.size(); ++gi)
+								if (ait->second.arrayValue[gi].type == JsonValue::JSON_STRING)
+									gs.push_back(ait->second.arrayValue[gi].stringValue);
+							md.coalitionRoute.attribution[ait->first] = gs;
+						}
+					}
+				}
+				if (const JsonValue* po = cr->get("pillarAttribution"); po && po->type == JsonValue::JSON_OBJECT)
+				{
+					for (auto pit = po->objectValue.begin(); pit != po->objectValue.end(); ++pit)
+					{
+						if (pit->second.type == JsonValue::JSON_ARRAY)
+						{
+							std::vector<std::string> gs;
+							for (size_t gi = 0; gi < pit->second.arrayValue.size(); ++gi)
+								if (pit->second.arrayValue[gi].type == JsonValue::JSON_STRING)
+									gs.push_back(pit->second.arrayValue[gi].stringValue);
+							md.coalitionRoute.pillarAttribution[pit->first] = gs;
 						}
 					}
 				}
@@ -4283,18 +4436,75 @@ static void drawMedalSocket(Int cx, Int cy, Int r, Bool earned, RGBA fCol, Bool 
 		drawReticle(cx, cy, r + sc(6, 4), sc(4, 3));
 }
 
+static void drawPrismaticBar(Int x, Int y, Int w, Int h, Bool vertical, Real alphaMul = 1.0f)
+{
+	const LogicMapTheme& th = g_view.theme;
+	if (w <= 0 || h <= 0) return;
+	for (Int i = 0; i < 4; ++i)
+	{
+		const UnsignedByte a = static_cast<UnsignedByte>(
+			(std::max)(0.0f, (std::min)(255.0f, static_cast<Real>(th.bossPrismStops[i].a) * alphaMul)));
+		const Color c = th.bossPrismStops[i].withAlpha(a);
+		if (vertical)
+		{
+			const Int segH = (std::max)(1, h / 4);
+			const Int sy = y + i * segH;
+			const Int sh = (i == 3) ? (y + h - sy) : segH;
+			TheDisplay->drawFillRect(x, sy, w, (std::max)(1, sh - (i < 3 ? 1 : 0)), c);
+		}
+		else
+		{
+			const Int segW = (std::max)(1, w / 4);
+			const Int sx = x + i * segW;
+			const Int sw = (i == 3) ? (x + w - sx) : segW;
+			TheDisplay->drawFillRect(sx, y, (std::max)(1, sw - (i < 3 ? 1 : 0)), h, c);
+		}
+	}
+}
+
+static Real bossUnlockPulseAlpha()
+{
+	if (g_view.bossUnlockPulseStartMs == 0)
+		return 1.0f;
+	const UnsignedInt64 now = nowMs();
+	if (now < g_view.bossUnlockPulseStartMs)
+		return 1.0f;
+	const UnsignedInt64 elapsed = now - g_view.bossUnlockPulseStartMs;
+	if (elapsed >= 3500ULL)
+	{
+		g_view.bossUnlockPulseStartMs = 0;
+		return 1.0f;
+	}
+	const Real t = static_cast<Real>(elapsed) / 3500.0f;
+	return 0.45f + 0.55f * (0.5f - 0.5f * std::cos(t * 6.2831853f * 2.0f));
+}
+
+static std::string joinAttributionNames(const std::vector<std::string>& gens)
+{
+	if (gens.empty()) return "None unlocked yet";
+	std::string out;
+	for (size_t i = 0; i < gens.size(); ++i)
+	{
+		if (i > 0) out += ", ";
+		Int idx = generalIndexFromKey(gens[i]);
+		out += (idx >= 0 && idx < 9) ? kGeneralShort[idx] : gens[i];
+	}
+	return out;
+}
+
 static void drawBossGateHex(Int cx, Int cy, Int r, Int owned, Int req, Bool hovered, Bool pinned)
 {
 	const LogicMapTheme& th = g_view.theme;
 	Bool ready = (owned >= req);
-	Color rim = ready ? th.stateGreenStrong.toColor() : th.factionBoss.toColor();
+	const Real pulseA = ready ? bossUnlockPulseAlpha() : 1.0f;
+	Color rim = ready ? th.bossUnlockedGlow.withAlpha(static_cast<UnsignedByte>(220.0f * pulseA)) : th.factionBoss.toColor();
 	fillTierShape(cx, cy, r + sc(2, 1), "hard", th.pinHalo.toColor());
-	fillTierShape(cx, cy, r, "hard", ready ? GameMakeColor(18, 64, 38, 245) : GameMakeColor(26, 16, 44, 245));
+	fillTierShape(cx, cy, r, "hard", ready ? GameMakeColor(18, 58, 38, 245) : th.bossPanelTint.withAlpha(245));
 	outlineTierShape(cx, cy, static_cast<Real>(r), "hard", (hovered || pinned ? 2.4f : 1.8f) * strokeUnit(),
 		hovered ? GameMakeColor(255, 255, 255, 255) : rim);
 	char mb[16];
 	std::snprintf(mb, sizeof(mb), "%d/%d", owned, req);
-	drawTokenGlyph(cx, cy, r, mb, g_view.fontSmallBold, ready ? th.stateGreenStrong.toColor() : th.textPrimary.toColor());
+	drawTokenGlyph(cx, cy, r, mb, g_view.fontSmallBold, ready ? th.bossUnlockedGlow.toColor() : th.textPrimary.toColor());
 	if (pinned)
 		drawReticle(cx, cy, r + sc(6, 4), sc(5, 3));
 }
@@ -4447,22 +4657,60 @@ static void drawInteractiveReadinessCard(
 		vsTitle, th.textPrimary.toColor(), titleMaxW);
 	ry += badgeH + sc(10);
 
-	// 3 Sleek Quiet Stage Steps (OPEN -> HOLD -> WIN)
+	// 3 Sleek Quiet Stage Steps (OPEN -> HOLD -> WIN, or Boss Finale Readiness: MEDALS | COALITION | FINALE)
 	Int arrowGap = sc(14, 8);
 	Int gW = (innerW - arrowGap * 2) / 3;
 	Int topH = measureTextH(g_view.fontSmallBold);
 	Int subH = measureTextH(g_view.fontMicro);
 	Int minGH = topH + subH + sc(10, 6);
 	Int gH = (std::max)(minGH, (std::max)(sc(46, 34), y + h - sc(10, 6) - ry));
+	const Bool isBossCard = (md.mapKey == "boss");
 	const char* gNames[3] = { "OPEN", "HOLD", "WIN" };
-	const char* gSub[3] = { "Easy Camps", "Med Camps", "Hard & HQ" };
+	std::string gSub[3] = { "Easy Camps", "Med Camps", "Hard & HQ" };
 	Bool gPass[3] = { rt && rt->opening && rt->entryAllowed, rt && rt->hold && rt->entryAllowed, rt && rt->win && rt->entryAllowed };
+	if (isBossCard)
+	{
+		const Int ownedM = static_cast<Int>(g_view.snap.medalsOwned.size());
+		const Int reqM = g_view.snap.medalsRequired;
+		Int unlG = 0;
+		for (Int gi2 = 0; gi2 < 9; ++gi2)
+		{
+			if (TheArchipelagoState && TheArchipelagoState->isGeneralUnlocked(gi2))
+				++unlG;
+		}
+		const Bool bEntry = ownedM >= reqM;
+		const Bool bDone = isVictoryLocallyDone(md);
+		const Bool bCoalWin = md.coalitionRoute.present ? md.coalitionRoute.win : FALSE;
+		gNames[0] = "MEDALS";
+		gNames[1] = "COALITION";
+		gNames[2] = "FINALE";
+		char mb[32], cb[32];
+		std::snprintf(mb, sizeof(mb), "%d/%d", ownedM, reqM);
+		std::snprintf(cb, sizeof(cb), "%d/9 Generals", unlG);
+		gSub[0] = mb;
+		gSub[1] = cb;
+		gSub[2] = bDone ? "Victory" : (!bEntry ? "Locked" : (bCoalWin ? "Ready" : "Under-Equip"));
+		gPass[0] = bEntry;
+		gPass[1] = (unlG > 0);
+		gPass[2] = bDone || (bEntry && bCoalWin);
+	}
 
 	for (Int gi = 0; gi < 3; ++gi)
 	{
 		Int gx = x + padX + gi * (gW + arrowGap);
 		InspectTarget gt;
-		gt.kind = INSPECT_GATE; gt.intArg = gi; gt.strArg = md.mapKey;
+		if (isBossCard)
+		{
+			gt.kind = (gi < 2) ? INSPECT_BOSS_GATE : INSPECT_ENEMY_HQ;
+			gt.intArg = 0;
+			gt.strArg = "boss";
+		}
+		else
+		{
+			gt.kind = INSPECT_GATE;
+			gt.intArg = gi;
+			gt.strArg = md.mapKey;
+		}
 		Bool hov = isHovered(gx, ry, gW, gH, mx, my);
 		Bool pin = (pinned == gt);
 		if (hov) ioHover = gt;
@@ -4488,7 +4736,7 @@ static void drawInteractiveReadinessCard(
 		drawText(g_view.fontMicro, gx + sc(4, 2), subY, gSub[gi],
 			th.textSecondary.toColor(), gW - sc(8, 4), TRUE);
 
-		pushHit(gx, ry, gW, gH, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_GATE), md.mapKey, "", gi);
+		pushHit(gx, ry, gW, gH, HIT_INSPECT_TARGET, static_cast<Int>(gt.kind), gt.strArg, "", gt.intArg);
 
 		if (gi < 2)
 		{
@@ -5694,12 +5942,12 @@ static void drawUniversalInspectorDossier(
 		Int ownedN = static_cast<Int>(snap.medalsOwned.size());
 		Bool ready = ownedN >= snap.medalsRequired;
 		drawBossGateHex(sx + sc(24), sy + sc(24), sc(20, 14), ownedN, snap.medalsRequired, FALSE, FALSE);
-		drawText(g_view.fontHeading, sx + sc(56), sy + sc(2), "China Boss Gate", ready ? th.stateGreenStrong.toColor() : th.factionBoss.toColor(), sw - sc(60));
+		drawText(g_view.fontHeading, sx + sc(56), sy + sc(2), "China Boss Gate", ready ? th.bossUnlockedGlow.toColor() : th.factionBoss.toColor(), sw - sc(60));
 		char reqBossBuf[64];
 		std::snprintf(reqBossBuf, sizeof(reqBossBuf), "General Leang  •  %d Medal%s Required",
 			snap.medalsRequired, snap.medalsRequired == 1 ? "" : "s");
 		drawText(g_view.fontSmall, sx + sc(56), sy + measureTextH(g_view.fontHeading) + sc(2),
-			ready ? "Entry Unlocked  •  General Leang" : reqBossBuf, th.textSecondary.toColor(), sw - sc(60));
+			ready ? "Entry Unlocked  •  All-In-One Coalition Finale" : reqBossBuf, th.textSecondary.toColor(), sw - sc(60));
 		sy += sc(62, 46);
 
 		drawSectionTitle("REQUIRED VICTORY MEDALS", th.textSecondary.toColor());
@@ -5720,33 +5968,90 @@ static void drawUniversalInspectorDossier(
 		if (bIt != snap.maps.end())
 		{
 			const MapData& bMd = bIt->second;
-			std::string bossGen;
-			const RouteData* bossRt = activeRouteForMap(bMd, &bossGen);
-			if (bossRt)
+			const auto& cr = bMd.coalitionRoute;
+
+			// Active Coalition Roster badge strip (every unlocked general joins you in GC_ChinaBoss)
+			drawSectionTitle("COALITION ROSTER (ALL-IN-ONE)", th.factionBoss.toColor());
+			Int bx = sx;
+			Int badgeH = sc(24, 18);
+			for (Int gi = 0; gi < 9; ++gi)
 			{
-				drawSectionTitle("FINAL GOAL & COMBAT READINESS", th.panelBorderStrong.toColor());
-				std::vector<TacticalAdviceChip> bChips = collectStageAdvice(bMd, *bossRt, 2, snap.effectiveCash, bossGen);
-				for (size_t i = 0; i < bChips.size(); ++i)
+				const Bool isUnl = TheArchipelagoState && TheArchipelagoState->isGeneralUnlocked(gi);
+				if (!isUnl) continue;
+				std::string blbl = kGeneralShort[gi];
+				Int bw = (std::max)(sc(56, 40), measureTextW(g_view.fontMicroBold, blbl) + sc(14, 10));
+				if (bx + bw > sx + sw) { bx = sx; sy += badgeH + sc(4, 3); }
+				Color fc = (gi < 3) ? th.factionUSA.toColor() : (gi < 6) ? th.factionChina.toColor() : th.factionGLA.toColor();
+				drawBevelBox(bx, sy, bw, badgeH, th.bossPanelTint.toColor(), fc, FALSE, FALSE, fc);
+				drawTextEx(g_view.fontMicroBold, bx, centerTextY(g_view.fontMicroBold, sy, badgeH), blbl, th.textPrimary.toColor(), bw, TRUE, FALSE);
+				bx += bw + sc(6, 4);
+			}
+			sy += badgeH + sc(10, 6);
+
+			// Spoiler-free Coalition Readiness chips with general-attribution hover tooltips
+			drawSectionTitle("FINAL GOAL & COMBAT READINESS", th.panelBorderStrong.toColor());
+			if (cr.present)
+			{
+				auto attrOf = [&](const char* key) -> std::string {
+					auto it = cr.attribution.find(key);
+					return (it != cr.attribution.end()) ? joinAttributionNames(it->second) : "None unlocked yet";
+				};
+				auto hasCap = [&](const char* key) -> Bool {
+					auto it = cr.attribution.find(key);
+					return it != cr.attribution.end() && !it->second.empty();
+				};
+				struct CoalChip { Bool ok; std::string label; const char* title; std::string tip; };
+				char bankBuf[48];
+				std::snprintf(bankBuf, sizeof(bankBuf), "$%d Bank", cr.cash + cr.winEconomyCredit);
+				char pilBuf[48];
+				std::snprintf(pilBuf, sizeof(pilBuf), "2 Siege Pillars (%d/2)", (Int)cr.pillars.size());
+				std::string pilTip = "Covered pillars: ";
+				if (cr.pillars.empty()) pilTip += "None yet";
+				else
+				{
+					for (size_t pi = 0; pi < cr.pillars.size(); ++pi)
+					{
+						if (pi > 0) pilTip += " • ";
+						auto pat = cr.pillarAttribution.find(cr.pillars[pi]);
+						pilTip += cr.pillars[pi] + " (" + (pat != cr.pillarAttribution.end() ? joinAttributionNames(pat->second) : "?") + ")";
+					}
+				}
+				std::vector<CoalChip> cChips = {
+					{ cr.cash + cr.winEconomyCredit >= cr.cashWin, bankBuf, "Opening / Win Cash Bank",
+					  "Effective cash + max economy credit across unlocked generals." },
+					{ hasCap("heavyAA"), "Heavy AA", "Heavy Air Defense", "Covered by: " + attrOf("heavyAA") },
+					{ hasCap("antiHeavyArmor"), "Anti-Heavy Armor", "Anti-Heavy Armor", "Covered by: " + attrOf("antiHeavyArmor") },
+					{ hasCap("antiInfLight"), "Anti-Infantry", "Anti-Infantry / Light", "Covered by: " + attrOf("antiInfLight") },
+					{ hasCap("antiArty"), "Anti-Arty", "Anti-Artillery", "Covered by: " + attrOf("antiArty") },
+					{ hasCap("baseDefenses"), "Base Defenses", "Base Defenses", "Covered by: " + attrOf("baseDefenses") },
+					{ hasCap("mobileDetect"), "Mobile Detect", "Mobile Detection", "Covered by: " + attrOf("mobileDetect") },
+					{ hasCap("secondaryIncome"), "Sec. Economy", "Sustained Secondary Economy", "Covered by: " + attrOf("secondaryIncome") },
+					{ hasCap("techTier"), "Tech Tier", "Tier-3 Tech Building", "Covered by: " + attrOf("techTier") },
+					{ cr.pillars.size() >= 2, pilBuf, "2 Base-Breaker Siege Pillars", pilTip },
+				};
+				for (size_t i = 0; i < cChips.size(); ++i)
 				{
 					Int cx = sx + static_cast<Int>(i % 2) * (cW + cGap);
 					Int cy = sy + static_cast<Int>(i / 2) * (cH + cGap);
-					drawReqChip(cx, cy, cW, cH, bChips[i].ok, bChips[i].label, bChips[i].title, bChips[i].advice);
+					drawReqChip(cx, cy, cW, cH, cChips[i].ok, cChips[i].label, cChips[i].title, cChips[i].tip);
 				}
-				sy += ((static_cast<Int>(bChips.size()) + 1) / 2) * (cH + cGap) + sc(8, 4);
+				sy += ((static_cast<Int>(cChips.size()) + 1) / 2) * (cH + cGap) + sc(8, 4);
 			}
-			if (!bMd.techBuildings.empty())
+			else
 			{
-				Int tbDoneCnt = 0;
-				for (size_t bi = 0; bi < bMd.techBuildings.size(); ++bi)
-					if (isTechBuildingLocallyDone(bMd.techBuildings[bi])) tbDoneCnt++;
-				char tbSummary[64];
-				std::snprintf(tbSummary, sizeof(tbSummary), "Boss Tech Buildings   %d / %d Captured",
-					tbDoneCnt, static_cast<Int>(bMd.techBuildings.size()));
-				drawReqChip(sx, sy, sw, cH, tbDoneCnt >= static_cast<Int>(bMd.techBuildings.size()),
-					tbSummary, "Boss Map Tech Building Checks",
-					"Click OPEN MAP below to view all neutral Tech Building capture checks on General Leang's map.",
-					HIT_INSPECT_MAP, 0, "boss");
-				sy += cH + sc(6, 4);
+				std::string bossGen;
+				const RouteData* bossRt = activeRouteForMap(bMd, &bossGen);
+				if (bossRt)
+				{
+					std::vector<TacticalAdviceChip> bChips = collectStageAdvice(bMd, *bossRt, 2, snap.effectiveCash, bossGen);
+					for (size_t i = 0; i < bChips.size(); ++i)
+					{
+						Int cx = sx + static_cast<Int>(i % 2) * (cW + cGap);
+						Int cy = sy + static_cast<Int>(i / 2) * (cH + cGap);
+						drawReqChip(cx, cy, cW, cH, bChips[i].ok, bChips[i].label, bChips[i].title, bChips[i].advice);
+					}
+					sy += ((static_cast<Int>(bChips.size()) + 1) / 2) * (cH + cGap) + sc(8, 4);
+				}
 			}
 		}
 	}
@@ -6076,9 +6381,10 @@ static void ensureValidSelection()
 {
 	loadMapGeometryExtras();
 	if (g_view.snap.maps.empty()) return;
-	if (g_view.snap.maps.find(g_view.selectedMap) == g_view.snap.maps.end())
+	if (g_view.selectedMap == "boss" || g_view.snap.maps.find(g_view.selectedMap) == g_view.snap.maps.end())
 	{
-		// Prefer first open main challenge map (excluding boss), else any main map, else first map
+		// Prefer first open main challenge map (excluding boss — Boss uses Campaign dossier directly)
+		g_view.selectedMap.clear();
 		for (Int i = 0; i < kMapCount; ++i)
 		{
 			if (std::string(kMapOrder[i]) == "boss") continue;
@@ -6089,7 +6395,7 @@ static void ensureValidSelection()
 				break;
 			}
 		}
-		if (g_view.snap.maps.find(g_view.selectedMap) == g_view.snap.maps.end())
+		if (g_view.selectedMap.empty())
 		{
 			for (Int i = 0; i < kMapCount; ++i)
 			{
@@ -6101,7 +6407,7 @@ static void ensureValidSelection()
 				}
 			}
 		}
-		if (g_view.snap.maps.find(g_view.selectedMap) == g_view.snap.maps.end())
+		if (g_view.selectedMap.empty())
 			g_view.selectedMap = g_view.snap.maps.begin()->first;
 	}
 	const MapData& md = g_view.snap.maps[g_view.selectedMap];
@@ -6494,9 +6800,26 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 			HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_BOSS_GATE), "boss");
 	}
 
-	// 2) 8 BIG Zero Hour Mission Plates (clean, spacious, ZERO column headers!)
+	// Trigger single 3.5s unlock pulse on first CAMPAIGN visit after crossing medalsRequired.
+	{
+		const Bool bossUnl = static_cast<Int>(snap.medalsOwned.size()) >= snap.medalsRequired;
+		if (bossUnl && !g_view.lastSeenBossUnlocked)
+		{
+			g_view.lastSeenBossUnlocked = TRUE;
+			g_view.bossUnlockPulseStartMs = nowMs();
+		}
+		else if (!bossUnl)
+		{
+			g_view.lastSeenBossUnlocked = FALSE;
+			g_view.bossUnlockPulseStartMs = 0;
+		}
+	}
+
+	// 2) 7 Main Challenge Mission Plates above prismatic divider + pinned Finale Footer Card
 	Int matY = body.y + railH + gap;
-	Int matH = body.h - railH - gap;
+	Int finaleCardH = sc(92, 68);
+	Int dividerH = sc(3, 2);
+	Int matH = body.h - railH - gap - dividerH - sc(6, 4) - finaleCardH;
 	RectI matPanel{ body.x, matY, leftW, matH };
 	g_view.lastOverallListRect = matPanel;
 	drawPanel(matPanel.x, matPanel.y, matPanel.w, matPanel.h, th.panelBg.toColor(), frameBorder, FALSE);
@@ -6505,7 +6828,7 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	setClip(listBox);
 
 	Int rowGap = sc(8, 4);
-	Int rowH = (std::max)(sc(74, 46), (listBox.h - rowGap * (kMapCount - 1)) / kMapCount);
+	Int rowH = (std::max)(sc(68, 44), (listBox.h - rowGap * 6) / 7);
 	Int sy = listBox.y - g_view.overallListScrollPx;
 	Int startSy = sy;
 
@@ -6515,7 +6838,7 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	Int gateGap = sc(8, 4);
 	Int gateBlockW = gateChipW * 3 + gateGap * 2;
 
-	for (Int mi = 0; mi < kMapCount; ++mi)
+	for (Int mi = 0; mi < 7; ++mi)
 	{
 		std::string mk = kMapOrder[mi];
 		auto mit = snap.maps.find(mk);
@@ -6678,6 +7001,71 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	drawScrollbar(listBox, g_view.overallListScrollPx, g_view.overallListMaxScrollPx, listBox.h);
 	clearClip();
 
+	// 2b) Prismatic divider + elevated pinned FINALE FOOTER CARD (General Leang)
+	Int divY = matY + matH + sc(3, 2);
+	drawPrismaticBar(body.x, divY, leftW, dividerH, FALSE, bossUnlockPulseAlpha());
+	Int fcY = divY + dividerH + sc(3, 2);
+	auto bMit = snap.maps.find("boss");
+	if (bMit != snap.maps.end())
+	{
+		const MapData& bMd = bMit->second;
+		const Int ownedM = static_cast<Int>(snap.medalsOwned.size());
+		const Bool bEntry = ownedM >= snap.medalsRequired;
+		const Bool bDone = isVictoryLocallyDone(bMd);
+		const Bool bCoalWin = bMd.coalitionRoute.present ? bMd.coalitionRoute.win : FALSE;
+		const Real pulseA = bEntry ? bossUnlockPulseAlpha() : 1.0f;
+		Color fcBrd = bEntry
+			? th.bossUnlockedGlow.withAlpha(static_cast<UnsignedByte>(220.0f * pulseA))
+			: th.factionBoss.withAlpha(190);
+		InspectTarget bt; bt.kind = INSPECT_BOSS_GATE; bt.strArg = "boss";
+		Bool fcHov = isHovered(body.x, fcY, leftW, finaleCardH, mx, my);
+		Bool fcPin = (pinned.kind == INSPECT_BOSS_GATE);
+		if (fcHov) hoveredTarget = bt;
+		drawBevelBox(body.x, fcY, leftW, finaleCardH, fcHov ? th.tabBgActive.toColor() : th.bossPanelTint.toColor(), fcBrd, fcHov || fcPin, FALSE);
+		drawPrismaticBar(body.x, fcY, sc(5, 4), finaleCardH, TRUE, pulseA);
+		pushHit(body.x, fcY, leftW, finaleCardH, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_BOSS_GATE), "boss");
+
+		Int hx = body.x + sc(34, 24);
+		Int hy = fcY + finaleCardH / 2;
+		drawBossGateHex(hx, hy, sc(20, 14), ownedM, snap.medalsRequired, fcHov, fcPin);
+
+		Int tx = body.x + sc(66, 48);
+		const char* briefLbl = "BRIEFING >";
+		Int btnW = (std::max)(sc(138, 102), measureTextW(g_view.fontMicroBold, briefLbl) + sc(28, 18));
+		btnW = (std::min)(btnW, (std::max)(sc(126, 100), (leftW * 2) / 5));
+		Int btnH = sc(38, 28);
+		Int btnX = body.x + leftW - btnW - sc(14, 10);
+		Int btnY = fcY + (finaleCardH - btnH) / 2;
+		drawText(g_view.fontBodyBold, tx, fcY + sc(10, 6), "GENERAL LEANG  —  FINAL SHOWDOWN",
+			bDone ? th.bossPrismStops[0].toColor() : (bEntry ? th.bossUnlockedGlow.toColor() : th.factionBoss.toColor()), btnX - tx - sc(12));
+
+		char statusLine[96];
+		Color stCol = th.factionBoss.toColor();
+		if (bDone) { std::snprintf(statusLine, sizeof(statusLine), "VICTORY COMPLETE"); stCol = th.bossUnlockedGlow.toColor(); }
+		else if (!bEntry) { std::snprintf(statusLine, sizeof(statusLine), "%d/%d MEDALS REQUIRED  •  ALL-IN-ONE COALITION", ownedM, snap.medalsRequired); }
+		else if (bCoalWin) { std::snprintf(statusLine, sizeof(statusLine), "COALITION READY  •  ALL-IN-ONE FINALE"); stCol = th.stateGreenStrong.toColor(); }
+		else { std::snprintf(statusLine, sizeof(statusLine), "ENTRY OPEN (UNDER-EQUIPPED)  •  ALL-IN-ONE COALITION"); stCol = th.stateYellow.toColor(); }
+		drawText(g_view.fontSmallBold, tx, fcY + sc(34, 24), statusLine, stCol, btnX - tx - sc(12));
+
+		// Unlocked faction chips
+		Int fx = tx;
+		const Int chipH = sc(16, 12);
+		Int fy = fcY + finaleCardH - chipH - sc(10, 7);
+		static const char* const kFNames[3] = { "USA", "CHN", "GLA" };
+		const Color kFCols[3] = { th.factionUSA.toColor(), th.factionChina.toColor(), th.factionGLA.toColor() };
+		for (Int fi = 0; fi < 3; ++fi)
+		{
+			const Bool fOk = TheArchipelagoState && TheArchipelagoState->hasUnlockedGeneralInFaction(fi);
+			drawBevelBox(fx, fy, sc(42, 32), chipH, fOk ? kFCols[fi] : th.buttonDisabledBg.toColor(), fOk ? kFCols[fi] : th.panelBorder.withAlpha(80), FALSE, !fOk);
+			drawTextEx(g_view.fontMicroBold, fx, centerTextY(g_view.fontMicroBold, fy, chipH), kFNames[fi],
+				fOk ? GameMakeColor(10, 12, 18, 255) : th.textMuted.toColor(), sc(42, 32), TRUE, FALSE);
+			fx += sc(48, 36);
+		}
+
+		drawPillButton(btnX, btnY, btnW, btnH, briefLbl, g_view.fontMicroBold,
+			th.buttonBg.toColor(), th.buttonBgHover.toColor(), fcBrd, th.textPrimary.toColor(), mx, my, HIT_INSPECT_TARGET, static_cast<Int>(INSPECT_BOSS_GATE), "boss");
+	}
+
 	// 3) Right Column: Same Big Zero Hour Visual Inspector + 56px Action Bar
 	Int ix = body.x + leftW + gap;
 	drawPanel(ix, body.y, inspW, body.h, th.panelBg.toColor(), frameBorder, FALSE);
@@ -6699,22 +7087,48 @@ static void drawOverviewTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	drawUniversalInspectorDossier(inspBox, activeDisp, useHover, focusMapKey, mx, my, isOverlay,
 		g_view.overallInspectorScrollPx, g_view.overallInspectorMaxScrollPx, dummyHintId, dummyHintLbl);
 
+	const Bool isBossFocus = (focusMapKey == "boss");
 	Int bw = (iw - sc(10)) / 2;
-	drawPillButton(ix + pad, inspFootY, bw, inspFootH, "OPEN MAP", g_view.fontBodyBold,
-		th.buttonBg.toColor(), th.buttonBgHover.toColor(), th.panelBorderStrong.toColor(),
-		th.textPrimary.toColor(), mx, my, HIT_INSPECT_MAP, 0, focusMapKey);
+	if (!isBossFocus)
+	{
+		drawPillButton(ix + pad, inspFootY, bw, inspFootH, "OPEN MAP", g_view.fontBodyBold,
+			th.buttonBg.toColor(), th.buttonBgHover.toColor(), th.panelBorderStrong.toColor(),
+			th.textPrimary.toColor(), mx, my, HIT_INSPECT_MAP, 0, focusMapKey);
+	}
+	const Int rightBtnX = isBossFocus ? (ix + pad) : (ix + pad + bw + sc(10));
+	const Int rightBtnW = isBossFocus ? iw : bw;
 
 	auto fmit = snap.maps.find(focusMapKey);
 	if (!isOverlay && fmit != snap.maps.end())
 	{
-		Bool canLaunch = TheArchipelagoState && TheArchipelagoState->canEnterChallengeMap(AsciiString(fmit->second.mapLeaf.c_str()));
-		drawPillButton(ix + pad + bw + sc(10), inspFootY, bw, inspFootH, "LAUNCH", g_view.fontBodyBold,
-			th.buttonLaunchBg.toColor(), th.buttonLaunchHover.toColor(), th.stateGreenStrong.toColor(),
-			th.textPrimary.toColor(), mx, my, HIT_LAUNCH_MAP, 0, focusMapKey, "", canLaunch);
+		if (isBossFocus)
+		{
+			const Bool canLaunch = TheArchipelagoState && TheArchipelagoState->canEnterBossAsCoalition();
+			const Bool bDone = isVictoryLocallyDone(fmit->second);
+			const Bool bCoalWin = fmit->second.coalitionRoute.present ? fmit->second.coalitionRoute.win : FALSE;
+			if (g_view.bossLaunchConfirmArmed && nowMs() >= g_view.bossLaunchConfirmArmedMs + 5000ULL)
+				g_view.bossLaunchConfirmArmed = FALSE;
+			const char* bLbl = !canLaunch ? "NEED MEDALS"
+				: bDone ? "REPLAY FINALE"
+				: bCoalWin ? "LAUNCH FINALE"
+				: (g_view.bossLaunchConfirmArmed ? "CLICK AGAIN TO LAUNCH" : "LAUNCH (2-CLICK*)");
+			Color bBg = (!bCoalWin && canLaunch && g_view.bossLaunchConfirmArmed) ? GameMakeColor(86, 58, 16, 220) : th.buttonLaunchBg.toColor();
+			Color bBrd = (!bCoalWin && canLaunch && g_view.bossLaunchConfirmArmed) ? th.stateYellow.toColor() : th.stateGreenStrong.toColor();
+			drawPillButton(rightBtnX, inspFootY, rightBtnW, inspFootH, bLbl, g_view.fontSmallBold,
+				bBg, th.buttonLaunchHover.toColor(), bBrd,
+				th.textPrimary.toColor(), mx, my, HIT_LAUNCH_MAP, 0, focusMapKey, "", canLaunch);
+		}
+		else
+		{
+			Bool canLaunch = TheArchipelagoState && TheArchipelagoState->canEnterChallengeMap(AsciiString(fmit->second.mapLeaf.c_str()));
+			drawPillButton(rightBtnX, inspFootY, rightBtnW, inspFootH, "LAUNCH", g_view.fontBodyBold,
+				th.buttonLaunchBg.toColor(), th.buttonLaunchHover.toColor(), th.stateGreenStrong.toColor(),
+				th.textPrimary.toColor(), mx, my, HIT_LAUNCH_MAP, 0, focusMapKey, "", canLaunch);
+		}
 	}
 	else
 	{
-		drawPillButton(ix + pad + bw + sc(10), inspFootY, bw, inspFootH, "ITEMS", g_view.fontBodyBold,
+		drawPillButton(rightBtnX, inspFootY, rightBtnW, inspFootH, "ITEMS", g_view.fontBodyBold,
 			th.buttonBg.toColor(), th.buttonBgHover.toColor(), th.panelBorderStrong.toColor(),
 			th.textPrimary.toColor(), mx, my, HIT_TAB, TAB_ITEMS);
 	}
@@ -6765,77 +7179,108 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	Int pad = sc(12, 8);
 	Int curY = body.y + pad;
 
-	// Row 1: 7 Main Zero Hour Challenge Map Switcher Buttons (Boss General lives on the Campaign tab)
+	// Row 1: Prismatic Finale header when viewing Boss, else 7 Main Challenge Map Switcher Buttons
 	constexpr Int kMapBarCount = 7;
 	Int swH = sc(48, 34);
-	Int swGap = sc(6, 3);
-	Int swW = (leftW - pad * 2 - swGap * (kMapBarCount - 1)) / kMapBarCount;
-	const char* mapBarNames[kMapBarCount] = { "AirForce", "Laser", "SuperWep", "Tank", "Nuke", "Stealth", "Toxin" };
-	const char* mapBarShortNames[kMapBarCount] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin" };
-	const char* mapBarCodeNames[kMapBarCount] = { "AIR", "LASR", "SUPW", "TANK", "NUKE", "STLH", "TOXN" };
-	const char* mapBarTinyNames[kMapBarCount] = { "AIR", "LAS", "SUP", "TNK", "NUK", "STL", "TOX" };
-	for (Int i = 0; i < kMapBarCount; ++i)
+	if (g_view.selectedMap == "boss")
 	{
-		std::string mk = kMapOrder[i];
-		Bool sel = (mk == g_view.selectedMap);
-		Bool isLive = isOverlay && (mk == g_view.liveMissionMapKey);
-		auto it = snap.maps.find(mk);
-		const RouteData* swRt = (it != snap.maps.end()) ? activeRouteForMap(it->second) : nullptr;
-		Bool open = swRt ? swRt->entryAllowed : (it != snap.maps.end() && it->second.entryAllowed);
-		Bool isMirror = (swRt && !swRt->legal && !g_view.selectedGeneral.empty());
-		RGBA fc = factionRgbaForKey(mk);
-		Int sx = body.x + pad + i * (swW + swGap);
-		Bool hov = isHovered(sx, curY, swW, swH, mx, my);
-
-		Color bg = sel ? th.tabBgActive.toColor()
-			: (hov ? th.buttonBgHover.toColor() : (open ? th.buttonBg.toColor() : th.buttonDisabledBg.toColor()));
-		Color brd = sel ? fc.toColor() : (hov ? th.panelBorderStrong.toColor() : (open ? th.panelBorder.toColor() : th.textMuted.withAlpha(75)));
-		drawBevelBox(sx, curY, swW, swH, bg, brd, sel || hov, !open && !sel && !hov);
-		if (sel)
-			TheDisplay->drawFillRect(sx + 1, curY + swH - sc(4, 3), swW - 2, sc(3, 2), fc.toColor());
-
-		Color dotCol = isMirror ? th.textMuted.toColor() : th.stateRed.toColor();
-		if (!isMirror && it != snap.maps.end())
+		Int hx = body.x + pad;
+		Int hw = leftW - pad * 2;
+		drawBevelBox(hx, curY, hw, swH, th.bossPanelTint.toColor(), th.factionBoss.toColor(), TRUE, FALSE);
+		drawPrismaticBar(hx, curY + swH - sc(3, 2), hw, sc(3, 2), FALSE);
+		Int leftBadgeW = sc(142, 108);
+		if (!isOverlay)
 		{
-			Int tot, clr, inl, yel, hnt;
-			computeMapLiveStats(it->second, swRt, tot, clr, inl, yel, hnt);
-			const Bool bossDone = (mk == "boss") && isVictoryLocallyDone(it->second) && (tot == 0 || clr >= tot);
-			const Bool bossWinReady = (mk == "boss") && open && swRt && swRt->win;
-			if (bossDone || (tot > 0 && clr >= tot && mk != "boss")) dotCol = th.stateClearedConfirmed.toColor();
-			else if (inl > 0 || bossWinReady) dotCol = th.stateGreenStrong.toColor();
-			else if (open) dotCol = th.stateYellow.toColor();
+			drawPillButton(hx + sc(8, 6), curY + sc(8, 5), leftBadgeW, swH - sc(16, 10), "<- 7 GENERALS", g_view.fontMicroBold,
+				th.buttonBg.toColor(), th.buttonBgHover.toColor(), th.panelBorderStrong.toColor(), th.textPrimary.toColor(),
+				mx, my, HIT_SELECT_MAP, 0, g_view.lastMainMapBeforeBoss.empty() ? "air_force" : g_view.lastMainMapBeforeBoss);
 		}
-		Int dotR = sc(5, 4);
-		fillTierShape(sx + sc(11, 8), curY + swH / 2, dotR, "easy", dotCol);
-
-		Bool ownedMedal = hasMedalOwned(mk);
-		Int rightPad = ownedMedal ? sc(20, 14) : sc(6, 4);
-		Int textX = sx + sc(18, 14);
-		Int textW = (std::max)(20, sx + swW - rightPad - textX);
-		std::string fullLbl = isLive ? ("*" + std::string(mapBarNames[i])) : std::string(mapBarNames[i]);
-		std::string shortLbl = isLive ? ("*" + std::string(mapBarShortNames[i])) : std::string(mapBarShortNames[i]);
-		std::string lbl = (measureTextW(g_view.fontSmallBold, fullLbl) <= textW) ? fullLbl : shortLbl;
-		GameFont* tabLblFont = (measureTextW(g_view.fontSmallBold, lbl) <= textW) ? g_view.fontSmallBold : g_view.fontMicroBold;
-		if (measureTextW(tabLblFont, lbl) > textW)
+		else
 		{
-			// Last tiers before ellipsizing: 4-letter emblem codes, then 3-letter codes at 600p.
-			lbl = isLive ? ("*" + std::string(mapBarCodeNames[i])) : std::string(mapBarCodeNames[i]);
-			tabLblFont = g_view.fontMicroBold;
-			if (measureTextW(tabLblFont, lbl) > textW)
-				lbl = isLive ? ("*" + std::string(mapBarTinyNames[i])) : std::string(mapBarTinyNames[i]);
+			const char* liveLbl = "LIVE MISSION [F9]";
+			leftBadgeW = (std::max)(leftBadgeW, measureTextW(g_view.fontMicroBold, liveLbl) + sc(22, 16));
+			drawBevelBox(hx + sc(8, 6), curY + sc(8, 5), leftBadgeW, swH - sc(16, 10), GameMakeColor(24, 52, 38, 220), th.bossUnlockedGlow.toColor(), FALSE, FALSE);
+			drawTextEx(g_view.fontMicroBold, hx + sc(8, 6), centerTextY(g_view.fontMicroBold, curY + sc(8, 5), swH - sc(16, 10)),
+				liveLbl, th.bossUnlockedGlow.toColor(), leftBadgeW, TRUE, FALSE);
 		}
-		Color tc = (sel || hov) ? th.cornerTick.toColor()
-			: isMirror ? th.textMuted.toColor()
-			: (open ? th.textPrimary.toColor() : th.textSecondary.toColor());
-		drawText(tabLblFont, textX, centerTextY(tabLblFont, curY, swH),
-			lbl, tc, textW, TRUE);
-
-		if (ownedMedal)
-			drawPentagram(sx + swW - sc(12, 8), curY + swH / 2, static_cast<Real>(sc(6, 4)), 1.6f * strokeUnit(), th.stateYellow.toColor());
-
-		pushHit(sx, curY, swW, swH, HIT_SELECT_MAP, 0, mk);
+		const Int titleX = hx + sc(8, 6) + leftBadgeW + sc(12, 8);
+		const Int titleMaxW = (std::max)(40, hx + hw - sc(12, 8) - titleX);
+		drawTextEx(g_view.fontHeading, titleX, centerTextY(g_view.fontHeading, curY, swH),
+			"FINAL SHOWDOWN  —  GENERAL LEANG", th.factionBoss.toColor(), titleMaxW, TRUE, TRUE);
+		curY += swH + sc(10);
 	}
-	curY += swH + sc(10);
+	else
+	{
+		g_view.lastMainMapBeforeBoss = g_view.selectedMap;
+		Int swGap = sc(6, 3);
+		Int swW = (leftW - pad * 2 - swGap * (kMapBarCount - 1)) / kMapBarCount;
+		const char* mapBarNames[kMapBarCount] = { "AirForce", "Laser", "SuperWep", "Tank", "Nuke", "Stealth", "Toxin" };
+		const char* mapBarShortNames[kMapBarCount] = { "Air", "Laser", "Super", "Tank", "Nuke", "Stealth", "Toxin" };
+		const char* mapBarCodeNames[kMapBarCount] = { "AIR", "LASR", "SUPW", "TANK", "NUKE", "STLH", "TOXN" };
+		const char* mapBarTinyNames[kMapBarCount] = { "AIR", "LAS", "SUP", "TNK", "NUK", "STL", "TOX" };
+		for (Int i = 0; i < kMapBarCount; ++i)
+		{
+			std::string mk = kMapOrder[i];
+			Bool sel = (mk == g_view.selectedMap);
+			Bool isLive = isOverlay && (mk == g_view.liveMissionMapKey);
+			auto it = snap.maps.find(mk);
+			const RouteData* swRt = (it != snap.maps.end()) ? activeRouteForMap(it->second) : nullptr;
+			Bool open = swRt ? swRt->entryAllowed : (it != snap.maps.end() && it->second.entryAllowed);
+			Bool isMirror = (swRt && !swRt->legal && !g_view.selectedGeneral.empty());
+			RGBA fc = factionRgbaForKey(mk);
+			Int sx = body.x + pad + i * (swW + swGap);
+			Bool hov = isHovered(sx, curY, swW, swH, mx, my);
+
+			Color bg = sel ? th.tabBgActive.toColor()
+				: (hov ? th.buttonBgHover.toColor() : (open ? th.buttonBg.toColor() : th.buttonDisabledBg.toColor()));
+			Color brd = sel ? fc.toColor() : (hov ? th.panelBorderStrong.toColor() : (open ? th.panelBorder.toColor() : th.textMuted.withAlpha(75)));
+			drawBevelBox(sx, curY, swW, swH, bg, brd, sel || hov, !open && !sel && !hov);
+			if (sel)
+				TheDisplay->drawFillRect(sx + 1, curY + swH - sc(4, 3), swW - 2, sc(3, 2), fc.toColor());
+
+			Color dotCol = isMirror ? th.textMuted.toColor() : th.stateRed.toColor();
+			if (!isMirror && it != snap.maps.end())
+			{
+				Int tot, clr, inl, yel, hnt;
+				computeMapLiveStats(it->second, swRt, tot, clr, inl, yel, hnt);
+				const Bool bossDone = (mk == "boss") && isVictoryLocallyDone(it->second) && (tot == 0 || clr >= tot);
+				const Bool bossWinReady = (mk == "boss") && open && swRt && swRt->win;
+				if (bossDone || (tot > 0 && clr >= tot && mk != "boss")) dotCol = th.stateClearedConfirmed.toColor();
+				else if (inl > 0 || bossWinReady) dotCol = th.stateGreenStrong.toColor();
+				else if (open) dotCol = th.stateYellow.toColor();
+			}
+			Int dotR = sc(5, 4);
+			fillTierShape(sx + sc(11, 8), curY + swH / 2, dotR, "easy", dotCol);
+
+			Bool ownedMedal = hasMedalOwned(mk);
+			Int rightPad = ownedMedal ? sc(20, 14) : sc(6, 4);
+			Int textX = sx + sc(18, 14);
+			Int textW = (std::max)(20, sx + swW - rightPad - textX);
+			std::string fullLbl = isLive ? ("*" + std::string(mapBarNames[i])) : std::string(mapBarNames[i]);
+			std::string shortLbl = isLive ? ("*" + std::string(mapBarShortNames[i])) : std::string(mapBarShortNames[i]);
+			std::string lbl = (measureTextW(g_view.fontSmallBold, fullLbl) <= textW) ? fullLbl : shortLbl;
+			GameFont* tabLblFont = (measureTextW(g_view.fontSmallBold, lbl) <= textW) ? g_view.fontSmallBold : g_view.fontMicroBold;
+			if (measureTextW(tabLblFont, lbl) > textW)
+			{
+				// Last tiers before ellipsizing: 4-letter emblem codes, then 3-letter codes at 600p.
+				lbl = isLive ? ("*" + std::string(mapBarCodeNames[i])) : std::string(mapBarCodeNames[i]);
+				tabLblFont = g_view.fontMicroBold;
+				if (measureTextW(tabLblFont, lbl) > textW)
+					lbl = isLive ? ("*" + std::string(mapBarTinyNames[i])) : std::string(mapBarTinyNames[i]);
+			}
+			Color tc = (sel || hov) ? th.cornerTick.toColor()
+				: isMirror ? th.textMuted.toColor()
+				: (open ? th.textPrimary.toColor() : th.textSecondary.toColor());
+			drawText(tabLblFont, textX, centerTextY(tabLblFont, curY, swH),
+				lbl, tc, textW, TRUE);
+
+			if (ownedMedal)
+				drawPentagram(sx + swW - sc(12, 8), curY + swH / 2, static_cast<Real>(sc(6, 4)), 1.6f * strokeUnit(), th.stateYellow.toColor());
+
+			pushHit(sx, curY, swW, swH, HIT_SELECT_MAP, 0, mk);
+		}
+		curY += swH + sc(10);
+	}
 
 	// Bottom bar reserved height (38px): clean visual legend on left + compact filter/ECON toggles on right
 	Int legH = sc(38, 28);
@@ -7463,23 +7908,43 @@ static void drawMapIntelTab(const RectI& body, Int mx, Int my, Bool isOverlay)
 	}
 	else if (!isOverlay)
 	{
-		Bool canLaunch = TheArchipelagoState && TheArchipelagoState->canEnterChallengeMap(AsciiString(md.mapLeaf.c_str()));
-		if (showHintBtn)
+		if (md.mapKey == "boss")
 		{
-			Int hw = sc(160, 120);
-			drawPillButton(ix + pad, footY, hw, footH, hLbl, g_view.fontSmallBold,
-				confirmingHint ? th.whatIfAddBg.toColor() : th.buttonBg.toColor(), th.buttonBgHover.toColor(),
-				th.hintProgression.toColor(), th.hintProgression.toColor(), mx, my,
-				HIT_HINT_REQUEST, nextHintableLocId, "", "", canAffordHint);
-			drawPillButton(ix + pad + hw + sc(10), footY, iw - hw - sc(10), footH, "LAUNCH MISSION", g_view.fontBodyBold,
-				th.buttonLaunchBg.toColor(), th.buttonLaunchHover.toColor(), th.stateGreenStrong.toColor(),
+			const Bool canLaunch = TheArchipelagoState && TheArchipelagoState->canEnterBossAsCoalition();
+			const Bool bDone = isVictoryLocallyDone(md);
+			const Bool bCoalWin = md.coalitionRoute.present ? md.coalitionRoute.win : FALSE;
+			if (g_view.bossLaunchConfirmArmed && nowMs() >= g_view.bossLaunchConfirmArmedMs + 5000ULL)
+				g_view.bossLaunchConfirmArmed = FALSE;
+			const char* bLbl = !canLaunch ? "NEED MEDALS"
+				: bDone ? "REPLAY FINALE"
+				: bCoalWin ? "LAUNCH FINALE"
+				: (g_view.bossLaunchConfirmArmed ? "CLICK AGAIN TO LAUNCH" : "LAUNCH (2-CLICK*)");
+			Color bBg = (!bCoalWin && canLaunch && g_view.bossLaunchConfirmArmed) ? GameMakeColor(86, 58, 16, 220) : th.buttonLaunchBg.toColor();
+			Color bBrd = (!bCoalWin && canLaunch && g_view.bossLaunchConfirmArmed) ? th.stateYellow.toColor() : th.stateGreenStrong.toColor();
+			drawPillButton(ix + pad, footY, iw, footH, bLbl, g_view.fontBodyBold,
+				bBg, th.buttonLaunchHover.toColor(), bBrd,
 				th.textPrimary.toColor(), mx, my, HIT_LAUNCH_MAP, 0, md.mapKey, "", canLaunch);
 		}
 		else
 		{
-			drawPillButton(ix + pad, footY, iw, footH, "LAUNCH MISSION", g_view.fontBodyBold,
-				th.buttonLaunchBg.toColor(), th.buttonLaunchHover.toColor(), th.stateGreenStrong.toColor(),
-				th.textPrimary.toColor(), mx, my, HIT_LAUNCH_MAP, 0, md.mapKey, "", canLaunch);
+			Bool canLaunch = TheArchipelagoState && TheArchipelagoState->canEnterChallengeMap(AsciiString(md.mapLeaf.c_str()));
+			if (showHintBtn)
+			{
+				Int hw = sc(160, 120);
+				drawPillButton(ix + pad, footY, hw, footH, hLbl, g_view.fontSmallBold,
+					confirmingHint ? th.whatIfAddBg.toColor() : th.buttonBg.toColor(), th.buttonBgHover.toColor(),
+					th.hintProgression.toColor(), th.hintProgression.toColor(), mx, my,
+					HIT_HINT_REQUEST, nextHintableLocId, "", "", canAffordHint);
+				drawPillButton(ix + pad + hw + sc(10), footY, iw - hw - sc(10), footH, "LAUNCH MISSION", g_view.fontBodyBold,
+					th.buttonLaunchBg.toColor(), th.buttonLaunchHover.toColor(), th.stateGreenStrong.toColor(),
+					th.textPrimary.toColor(), mx, my, HIT_LAUNCH_MAP, 0, md.mapKey, "", canLaunch);
+			}
+			else
+			{
+				drawPillButton(ix + pad, footY, iw, footH, "LAUNCH MISSION", g_view.fontBodyBold,
+					th.buttonLaunchBg.toColor(), th.buttonLaunchHover.toColor(), th.stateGreenStrong.toColor(),
+					th.textPrimary.toColor(), mx, my, HIT_LAUNCH_MAP, 0, md.mapKey, "", canLaunch);
+			}
 		}
 	}
 	else
@@ -7966,6 +8431,32 @@ static void triggerShellLaunch(const std::string& mapKey)
 {
 	if (!TheArchipelagoState || !TheCampaignManager || !TheChallengeGenerals || !TheShell)
 		return;
+	if (mapKey == "boss")
+	{
+		if (!TheArchipelagoState->canEnterBossAsCoalition())
+		{
+			showToast("Boss Gate locked — earn required Victory Medals first.", 2600);
+			return;
+		}
+		auto bIt = g_view.snap.maps.find("boss");
+		const Bool bCoalWin = (bIt != g_view.snap.maps.end() && bIt->second.coalitionRoute.present)
+			? bIt->second.coalitionRoute.win : FALSE;
+		if (!bCoalWin)
+		{
+			if (!g_view.bossLaunchConfirmArmed || nowMs() >= g_view.bossLaunchConfirmArmedMs + 5000ULL)
+			{
+				g_view.bossLaunchConfirmArmed = TRUE;
+				g_view.bossLaunchConfirmArmedMs = nowMs();
+				showToast("Under-equipped for Leang — click LAUNCH again within 5s to deploy.", 3200);
+				return;
+			}
+		}
+		g_view.bossLaunchConfirmArmed = FALSE;
+		g_view.generalPickerOpen = FALSE;
+		if (!TheArchipelagoState->beginBossCoalitionLaunch())
+			showToast("Failed to launch FactionAPCoalition on GC_ChinaBoss.", 2800);
+		return;
+	}
 	if (!TheArchipelagoState->beginChallengeMissionSelection(AsciiString(mapKey.c_str())))
 	{
 		showToast("Cannot launch " + mapShortLabel(mapKey) + " yet (entry or general locked).", 2600);
@@ -8043,8 +8534,10 @@ static void handleHit(const HitRect& hr, Bool isRightClick)
 	{
 		case HIT_TAB:
 			g_view.activeTab = static_cast<TabId>(hr.intArg);
+			g_view.bossLaunchConfirmArmed = FALSE;
 			break;
 		case HIT_CLOSE:
+			g_view.bossLaunchConfirmArmed = FALSE;
 			closeActiveView();
 			break;
 		case HIT_SELECT_GENERAL:
@@ -8098,20 +8591,42 @@ static void handleHit(const HitRect& hr, Bool isRightClick)
 			break;
 		}
 		case HIT_SELECT_MAP:
+			if (hr.strArg == "boss")
+			{
+				g_view.overallPinned = InspectTarget{};
+				g_view.overallPinned.kind = INSPECT_BOSS_GATE;
+				g_view.overallPinned.strArg = "boss";
+				g_view.overallInspectorScrollPx = 0;
+				g_view.activeTab = TAB_OVERVIEW;
+				g_view.bossLaunchConfirmArmed = FALSE;
+				break;
+			}
 			g_view.selectedMap = hr.strArg;
 			g_view.selectedCampKey.clear();
 			g_view.mapPinned = InspectTarget{};
 			g_view.zoom = 1.0f; g_view.panX = 0.0f; g_view.panY = 0.0f;
 			g_view.inspectorScrollPx = 0;
+			g_view.bossLaunchConfirmArmed = FALSE;
 			ensureValidSelection();
 			break;
 		case HIT_INSPECT_MAP:
+			if (hr.strArg == "boss")
+			{
+				g_view.overallPinned = InspectTarget{};
+				g_view.overallPinned.kind = INSPECT_BOSS_GATE;
+				g_view.overallPinned.strArg = "boss";
+				g_view.overallInspectorScrollPx = 0;
+				g_view.activeTab = TAB_OVERVIEW;
+				g_view.bossLaunchConfirmArmed = FALSE;
+				break;
+			}
 			g_view.selectedMap = hr.strArg;
 			g_view.selectedCampKey.clear();
 			g_view.mapPinned = InspectTarget{};
 			g_view.zoom = 1.0f; g_view.panX = 0.0f; g_view.panY = 0.0f;
 			g_view.inspectorScrollPx = 0;
 			g_view.activeTab = TAB_MAP;
+			g_view.bossLaunchConfirmArmed = FALSE;
 			ensureValidSelection();
 			break;
 		case HIT_LAUNCH_MAP:
@@ -8336,6 +8851,16 @@ static void handleHit(const HitRect& hr, Bool isRightClick)
 			g_view.ledgerScrollRows = 0;
 			break;
 		case HIT_LEDGER_ROW:
+			if (hr.strArg == "boss")
+			{
+				g_view.overallPinned = InspectTarget{};
+				g_view.overallPinned.kind = INSPECT_BOSS_GATE;
+				g_view.overallPinned.strArg = "boss";
+				g_view.overallInspectorScrollPx = 0;
+				g_view.activeTab = TAB_OVERVIEW;
+				g_view.bossLaunchConfirmArmed = FALSE;
+				break;
+			}
 			g_view.selectedMap = hr.strArg;
 			if (hr.intArg == static_cast<Int>(INSPECT_TECH_BUILDING))
 			{
@@ -8488,13 +9013,14 @@ void APLogicMapCanvasDraw(GameWindow* window, WinInstanceData* /*instData*/)
 	// Floating General Picker Popover (renders on top of active tab when open)
 	drawGeneralPickerPopover(dispW, dispH, mx, my);
 
-	// Toast pill (bottom-center)
+	// Toast pill (anchored cleanly above the footer button row)
 	if (!g_view.toastText.empty() && nowMs() < g_view.toastUntilMs)
 	{
-		Int tw = measureTextW(g_view.fontSmallBold, g_view.toastText) + sc(28);
+		Int tw = (std::min)(dispW - margin * 2, measureTextW(g_view.fontSmallBold, g_view.toastText) + sc(28));
 		Int thH = sc(28, 20);
 		Int tx = (dispW - tw) / 2;
-		Int ty = dispH - margin - thH - sc(8);
+		const Int footerClearance = (g_view.activeTab == TAB_OVERVIEW) ? sc(106, 78) : sc(74, 54);
+		Int ty = (std::max)(outer.y + sc(60, 40), dispH - margin - footerClearance - thH);
 		TheDisplay->drawFillRect(tx, ty, tw, thH, th.panelHeaderBg.withAlpha(245));
 		TheDisplay->drawOpenRect(tx, ty, tw, thH, 1.5f, th.whatIfBorder.toColor());
 		drawText(g_view.fontSmallBold, tx + sc(6), ty + (thH - measureTextH(g_view.fontSmallBold)) / 2,
@@ -8815,13 +9341,25 @@ void ToggleAPLogicMapOverlay()
 	if (!g_view.liveMissionMapKey.empty()
 		&& g_view.snap.maps.find(g_view.liveMissionMapKey) != g_view.snap.maps.end())
 	{
-		if (g_view.selectedMap != g_view.liveMissionMapKey)
+		if (g_view.liveMissionMapKey == "boss")
 		{
-			g_view.selectedMap = g_view.liveMissionMapKey;
-			g_view.selectedCampKey.clear();
-			g_view.mapPinned = InspectTarget{};
+			g_view.overallPinned = InspectTarget{};
+			g_view.overallPinned.kind = INSPECT_BOSS_GATE;
+			g_view.overallPinned.strArg = "boss";
+			g_view.overallInspectorScrollPx = 0;
+			g_view.activeTab = TAB_OVERVIEW;
+			g_view.bossLaunchConfirmArmed = FALSE;
 		}
-		g_view.activeTab = TAB_MAP;
+		else
+		{
+			if (g_view.selectedMap != g_view.liveMissionMapKey)
+			{
+				g_view.selectedMap = g_view.liveMissionMapKey;
+				g_view.selectedCampKey.clear();
+				g_view.mapPinned = InspectTarget{};
+			}
+			g_view.activeTab = TAB_MAP;
+		}
 	}
 	if (ThePlayerList && ThePlayerList->getLocalPlayer() && ThePlayerList->getLocalPlayer()->getPlayerTemplate())
 	{

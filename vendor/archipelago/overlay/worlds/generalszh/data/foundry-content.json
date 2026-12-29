@@ -35376,7 +35376,7 @@
       "schemaVersion": 2
     }
   },
-  "bundleHash": "127d3387be721595d66c8cf476bb0718dc87711914709ee1257d66d05fa5d782",
+  "bundleHash": "3ba6b097598283bb9fcdb398b77231666345f181b2828f7b6d59b1093a5e314b",
   "camps": [
     {
       "center": {
@@ -46257,107 +46257,7 @@
       "mapSlot": 0
     },
     "boss": {
-      "capturedBuildings": [
-        {
-          "apLocationId": 270093501,
-          "buildingKey": "b001",
-          "islandRestricted": false,
-          "label": "West City Oil Derrick",
-          "runtimeKey": "capture.boss.b001",
-          "safetyTier": "opening",
-          "template": "TechOilDerrick",
-          "x": 258,
-          "y": 767
-        },
-        {
-          "apLocationId": 270093502,
-          "buildingKey": "b002",
-          "islandRestricted": false,
-          "label": "South River Oil Derrick 2",
-          "runtimeKey": "capture.boss.b002",
-          "safetyTier": "win",
-          "template": "TechOilDerrick",
-          "x": 1303,
-          "y": 2330
-        },
-        {
-          "apLocationId": 270093503,
-          "buildingKey": "b003",
-          "islandRestricted": false,
-          "label": "North Valley Repair Bay",
-          "runtimeKey": "capture.boss.b003",
-          "safetyTier": "opening",
-          "template": "TechRepairbay",
-          "x": 1228,
-          "y": 613
-        },
-        {
-          "apLocationId": 270093504,
-          "buildingKey": "b004",
-          "islandRestricted": false,
-          "label": "East Ridge Oil Derrick",
-          "runtimeKey": "capture.boss.b004",
-          "safetyTier": "hold",
-          "template": "TechOilDerrick",
-          "x": 1799,
-          "y": 639
-        },
-        {
-          "apLocationId": 270093505,
-          "buildingKey": "b005",
-          "islandRestricted": false,
-          "label": "Southeast Island Reinforcement Pad",
-          "runtimeKey": "capture.boss.b005",
-          "safetyTier": "win",
-          "template": "TechReinforcementPad",
-          "x": 1754,
-          "y": 2027
-        },
-        {
-          "apLocationId": 270093506,
-          "buildingKey": "b006",
-          "islandRestricted": false,
-          "label": "Near-Base Oil Derrick",
-          "runtimeKey": "capture.boss.b006",
-          "safetyTier": "opening",
-          "template": "TechOilDerrick",
-          "x": 773,
-          "y": 328
-        },
-        {
-          "apLocationId": 270093507,
-          "buildingKey": "b007",
-          "islandRestricted": false,
-          "label": "Midfield Riverside Oil Derrick",
-          "runtimeKey": "capture.boss.b007",
-          "safetyTier": "hold",
-          "template": "TechOilDerrick",
-          "x": 970,
-          "y": 1230
-        },
-        {
-          "apLocationId": 270093508,
-          "buildingKey": "b008",
-          "islandRestricted": false,
-          "label": "South River Oil Derrick 1",
-          "runtimeKey": "capture.boss.b008",
-          "safetyTier": "win",
-          "template": "TechOilDerrick",
-          "x": 1089,
-          "y": 2259
-        },
-        {
-          "apLocationId": 270093509,
-          "buildingKey": "b009",
-          "islandRestricted": false,
-          "label": "East Hidden Oil Derrick",
-          "runtimeKey": "capture.boss.b009",
-          "safetyTier": "hold",
-          "template": "TechOilDerrick",
-          "x": 1906,
-          "y": 1600
-        }
-      ],
+      "capturedBuildings": [],
       "mapSlot": 7
     },
     "laser": {
@@ -47204,123 +47104,6 @@
       "template": "TechOilDerrick",
       "x": 2205,
       "y": 2277
-    },
-    {
-      "apLocationId": 270093501,
-      "buildingKey": "b001",
-      "islandRestricted": false,
-      "label": "West City Oil Derrick",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b001",
-      "safetyTier": "opening",
-      "template": "TechOilDerrick",
-      "x": 258,
-      "y": 767
-    },
-    {
-      "apLocationId": 270093502,
-      "buildingKey": "b002",
-      "islandRestricted": false,
-      "label": "South River Oil Derrick 2",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b002",
-      "safetyTier": "win",
-      "template": "TechOilDerrick",
-      "x": 1303,
-      "y": 2330
-    },
-    {
-      "apLocationId": 270093503,
-      "buildingKey": "b003",
-      "islandRestricted": false,
-      "label": "North Valley Repair Bay",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b003",
-      "safetyTier": "opening",
-      "template": "TechRepairbay",
-      "x": 1228,
-      "y": 613
-    },
-    {
-      "apLocationId": 270093504,
-      "buildingKey": "b004",
-      "islandRestricted": false,
-      "label": "East Ridge Oil Derrick",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b004",
-      "safetyTier": "hold",
-      "template": "TechOilDerrick",
-      "x": 1799,
-      "y": 639
-    },
-    {
-      "apLocationId": 270093505,
-      "buildingKey": "b005",
-      "islandRestricted": false,
-      "label": "Southeast Island Reinforcement Pad",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b005",
-      "safetyTier": "win",
-      "template": "TechReinforcementPad",
-      "x": 1754,
-      "y": 2027
-    },
-    {
-      "apLocationId": 270093506,
-      "buildingKey": "b006",
-      "islandRestricted": false,
-      "label": "Near-Base Oil Derrick",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b006",
-      "safetyTier": "opening",
-      "template": "TechOilDerrick",
-      "x": 773,
-      "y": 328
-    },
-    {
-      "apLocationId": 270093507,
-      "buildingKey": "b007",
-      "islandRestricted": false,
-      "label": "Midfield Riverside Oil Derrick",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b007",
-      "safetyTier": "hold",
-      "template": "TechOilDerrick",
-      "x": 970,
-      "y": 1230
-    },
-    {
-      "apLocationId": 270093508,
-      "buildingKey": "b008",
-      "islandRestricted": false,
-      "label": "South River Oil Derrick 1",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b008",
-      "safetyTier": "win",
-      "template": "TechOilDerrick",
-      "x": 1089,
-      "y": 2259
-    },
-    {
-      "apLocationId": 270093509,
-      "buildingKey": "b009",
-      "islandRestricted": false,
-      "label": "East Hidden Oil Derrick",
-      "mapKey": "boss",
-      "mapSlot": 7,
-      "runtimeKey": "capture.boss.b009",
-      "safetyTier": "hold",
-      "template": "TechOilDerrick",
-      "x": 1906,
-      "y": 1600
     }
   ],
   "validation": {
@@ -47337,6 +47120,6 @@
     "productionReady": false,
     "rootCount": 577,
     "schemaVersion": 1,
-    "techBuildingCount": 46
+    "techBuildingCount": 37
   }
 }

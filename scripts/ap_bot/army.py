@@ -8,9 +8,18 @@ from typing import Any
 class ArmyManager:
     """Continuously replenishes live standing army templates up to balanced targets."""
 
-    def __init__(self, g: dict[str, Any], m: dict[str, Any], groups: set[str], mode: str, upgrade_mode: str):
+    def __init__(
+        self,
+        g: dict[str, Any],
+        m: dict[str, Any],
+        groups: set[str],
+        mode: str,
+        upgrade_mode: str,
+        map_key: str = "",
+    ):
         self.g = g
         self.m = m
+        self.map_key = map_key
         self.faction = g["faction"]
         self.groups = groups
         self.mode = mode
@@ -104,29 +113,34 @@ class ArmyManager:
             det_is_veh = bool(det_tmpl) and det_tmpl not in (g.get("heli"), g.get("jet"), g.get("altJet"))
             det_live = int(army.get(det_tmpl, 0)) if det_tmpl else 0
             det_cost = int(g.get("radarCost", 550) if self.faction == "gla" else g.get("mobileAACost", 1500))
+            against_stealth = is_win_mode and self.map_key == "stealth"
+            det_goal = 2 if (against_stealth and self.faction == "gla") else 1
             det_unlocked = (
                 (self.faction == "gla" and "Upgrade_Radar" in self.groups and (live_aa >= 1 or frame >= 2100))
                 or (self.faction != "gla" and strat_done and det_tmpl == g.get("mobileAA") and mobile_aa_ok)
             )
-            if det_is_veh and det_unlocked and det_live < 1 and spendable_cash >= det_cost + buffer:
+            if det_is_veh and det_unlocked and det_live < det_goal and spendable_cash >= det_cost + buffer:
                 self.last_fac_frame = frame
                 ctx["cash"] -= det_cost
                 ctx["note"](f"train detector {det_tmpl}")
                 return {"type": "build", "template": det_tmpl, "softFailOnQueue": True}
 
             # Balanced War Factory order so mobileAA never starves frontline tanks/siege:
-            # 1) minimum AA floor (2), 2) minimum frontline floor (4), 3) siege, 4) rest of frontline/AA.
-            if mobile_aa_ok and live_aa < min(2, aa_tgt) and spendable_cash >= g["mobileAACost"] + buffer:
+            # 1) minimum AA/detector floor (3 vs stealth in Win mode, else 2), 2) minimum frontline floor (4),
+            # 3) anti-defense siege units (boosted in Win mode so armies bring artillery), 4) rest of frontline/AA.
+            aa_floor = 3 if (against_stealth and self.faction in ("china", "usa") and mobile_aa_ok) else 2
+            if mobile_aa_ok and live_aa < min(aa_floor, aa_tgt) and spendable_cash >= g["mobileAACost"] + buffer:
                 self.last_fac_frame = frame
                 ctx["cash"] -= g["mobileAACost"]
                 ctx["note"](f"replenish mobileAA ({live_aa}/{aa_tgt}) {g['mobileAA']}")
                 return {"type": "build", "template": g["mobileAA"], "softFailOnQueue": True}
-            if front_ok and live_front < min(4, front_tgt) and spendable_cash >= g["frontlineCost"] + buffer:
+            front_floor = 2 if (is_win_mode and siege_ok and live_siege < 2) else 4
+            if front_ok and live_front < min(front_floor, front_tgt) and spendable_cash >= g["frontlineCost"] + buffer:
                 self.last_fac_frame = frame
                 ctx["cash"] -= g["frontlineCost"]
                 ctx["note"](f"replenish frontline ({live_front}/{front_tgt}) {g['frontline']}")
                 return {"type": "build", "template": g["frontline"], "softFailOnQueue": True}
-            if siege_ok and live_siege < siege_tgt and (live_front >= 3 or spendable_cash >= g["siegeCost"] + 300):
+            if siege_ok and live_siege < siege_tgt and (live_front >= (2 if is_win_mode else 3) or spendable_cash >= g["siegeCost"] + 300):
                 if spendable_cash >= g["siegeCost"] + buffer:
                     self.last_fac_frame = frame
                     ctx["cash"] -= g["siegeCost"]

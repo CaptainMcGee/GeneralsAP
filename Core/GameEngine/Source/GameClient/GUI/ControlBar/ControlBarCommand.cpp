@@ -75,6 +75,11 @@ static Bool isArchipelagoDefaultLockedCommand(const CommandButton *command, cons
 		return FALSE;
 
 	const AsciiString &commandName = command->getName();
+	if (TheArchipelagoState != NULL && obj != NULL
+		&& TheArchipelagoState->isCoalitionCommandBlocked(obj->getControllingPlayer(), obj, commandName))
+	{
+		return TRUE;
+	}
 	if (commandName.compareNoCase("Command_CombatDrop") == 0)
 		return (TheArchipelagoState == NULL) || !TheArchipelagoState->isUnitUnlocked("Command_CombatDrop");
 	if (TheArchipelagoState != NULL && TheUnlockRegistry != NULL

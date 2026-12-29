@@ -64,6 +64,8 @@
 #include "Common/Money.h"
 #include "Common/Radar.h"
 #include "Common/OptionPreferences.h"
+#include "Common/MessageStream.h"
+#include "GameClient/ChallengeGenerals.h"
 
 #include <algorithm>
 #include <cstring>
@@ -486,6 +488,8 @@ void ArchipelagoState::init( void )
 		exportBridgeState();
 
 	m_bridgePollCountdown = 0;
+	TheAPBossEncounter = &m_bossEncounter;
+	m_bossUnlockAnnounced = ArchipelagoProgress::hasAllVictoryMedals(m_receivedVictoryMedals, getMedalsRequiredForBoss());
 	m_initialized = TRUE;
 	DEBUG_LOG(("[Archipelago] State initialized: save=%s inbound=%s outbound=%s",
 		m_saveFilePath.str(),
@@ -512,6 +516,10 @@ void ArchipelagoState::reset( void )
 	}
 	// NOTE: this function is also called by engine lifecycle resets.
 	// Do not wipe persistent Archipelago progress here.
+	m_bossEncounter.onMissionEnd();
+	m_bossEncounterLoaded = FALSE;
+	m_coalitionStartDeployed = FALSE;
+	m_coalitionRadarGranted = FALSE;
 	initializeBridgePaths();
 	loadFromFile();
 	importBridgeState(FALSE);
@@ -633,10 +641,21 @@ void ArchipelagoState::update( void )
 
 	if (inLiveTacticalGame)
 	{
+		if (!m_bossEncounterLoaded && TheGameLogic->getFrame() >= 1u)
+		{
+			m_bossEncounter.onMapLoaded(TheGameLogic->isLoadingSave());
+			m_bossEncounterLoaded = TRUE;
+		}
+		if (m_bossEncounter.isActive())
+		{
+			m_bossEncounter.update();
+		}
 		reconcilePromotions();
 		reconcileFreeUpgrades();
+		reconcileCoalitionRadarAndSciences();
 		reconcileStartingMoney();
 		reconcileFillerRewards();
+		deployBossCoalitionStart();
 		deployStartingReinforcements();
 		deployExtraStartingBuilders();
 		reconcileSupplyReserve();
@@ -1226,10 +1245,28 @@ Bool ArchipelagoState::isUnitUnlocked( const AsciiString &templateName ) const
 	const auto* freeUpgrade = APFreeUpgradeRegistry::findNative(templateName.str());
 	Player* localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
 	if(APRosterPolicy::modern(m_upgradeMode.str())&&localPlayer&&localPlayer->getPlayerTemplate())
-		for(const auto& r:APRosterCatalog::Upgrades)if(std::string(r.native)==templateName.str()&&r.scoped==APRosterPolicy::scoped(m_upgradeMode.str())&&localPlayer->getPlayerTemplate()->getName()==APIndividualUnits::side(r.general))return ownsScopedUpgrade(localPlayer,&r);
-	const auto* freeRoute = freeUpgrade && localPlayer && localPlayer->getPlayerTemplate()
-		? APFreeUpgradeRegistry::route(freeUpgrade->key, localPlayer->getPlayerTemplate()->getName().str()) : NULL;
-	if (freeUpgrade && freeRoute && ownsFreeUpgrade(localPlayer, freeUpgrade->key)) return TRUE;
+	{
+		Bool matchedUpgradeRow = FALSE;
+		for(const auto& r:APRosterCatalog::Upgrades)
+			if(std::string(r.native)==templateName.str()&&r.scoped==APRosterPolicy::scoped(m_upgradeMode.str())&&coalitionMatchesGeneral(localPlayer,r.general))
+			{
+				matchedUpgradeRow = TRUE;
+				if (ownsScopedUpgrade(localPlayer,&r)) return TRUE;
+			}
+		if (matchedUpgradeRow) return FALSE;
+	}
+	if (freeUpgrade && localPlayer && localPlayer->getPlayerTemplate())
+	{
+		if (isCoalitionPlayer(localPlayer))
+		{
+			if (ownsFreeUpgrade(localPlayer, freeUpgrade->key)) return TRUE;
+		}
+		else
+		{
+			const auto* freeRoute = APFreeUpgradeRegistry::route(freeUpgrade->key, localPlayer->getPlayerTemplate()->getName().str());
+			if (freeRoute && ownsFreeUpgrade(localPlayer, freeUpgrade->key)) return TRUE;
+		}
+	}
 	const AsciiString resolved = resolveLegacyTemplateName(templateName);
 	if (isAlwaysUnlocked(resolved))
 		return TRUE;
@@ -1252,12 +1289,174 @@ Bool ArchipelagoState::isIndividualUnitPurchaseBlocked( const Player *player, co
 	return !isUnitUnlocked(unit->getName());
 }
 
+static std::string stripCoalitionGeneralPrefix(const char* name)
+{
+	if (!name || !*name) return "";
+	static const char* const kPrefixes[] = {
+		"AirF_", "Lazr_", "SupW_", "Tank_", "Infa_", "Nuke_", "Chem_", "Demo_", "Slth_"
+	};
+	for (size_t i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); ++i)
+	{
+		if (startsWithNoCase(AsciiString(name), kPrefixes[i]))
+			return std::string(name + std::strlen(kPrefixes[i]));
+	}
+	return std::string(name);
+}
+
+static AsciiString mapCoalitionTemplateToRetail(const AsciiString& nm)
+{
+	static const struct { const char* coal; const char* retail; } kCoalUnlockMap[] = {
+		{ "AP_CoalitionCrusader", "AmericaTankCrusader" },
+		{ "AP_CoalitionBattleMaster", "ChinaTankBattleMaster" },
+		{ "AP_CoalitionOverlord", "ChinaTankOverlord" },
+		{ "AP_CoalitionHelix", "ChinaVehicleHelix" },
+		{ "AP_CoalitionTunnel", "GLATunnelNetwork" },
+		{ "AP_CoalitionStinger", "GLAStingerSite" },
+		{ "AP_CoalitionSCUD", "GLAVehicleScudLauncher" },
+		{ "AP_CoalitionUSABarracks", "AmericaBarracks" },
+		{ "AP_CoalitionUSAWarFactory", "AmericaWarFactory" },
+		{ "AP_CoalitionUSAAirfield", "AmericaAirfield" },
+		{ "AP_CoalitionChinaBarracks", "ChinaBarracks" },
+		{ "AP_CoalitionChinaWarFactory", "ChinaWarFactory" },
+		{ "AP_CoalitionChinaAirfield", "ChinaAirfield" },
+		{ "AP_CoalitionGLABarracks", "GLABarracks" },
+		{ "AP_CoalitionGLAArmsDealer", "GLAArmsDealer" },
+		{ "AP_CoalitionCommandCenter", "AmericaCommandCenter" },
+	};
+	for (size_t i = 0; i < sizeof(kCoalUnlockMap) / sizeof(kCoalUnlockMap[0]); ++i)
+	{
+		if (nm.compareNoCase(kCoalUnlockMap[i].coal) == 0)
+			return AsciiString(kCoalUnlockMap[i].retail);
+	}
+	return nm;
+}
+
+static Int coalitionScienceFaction(const char* sciName)
+{
+	if (!sciName || !*sciName) return -2;
+	const std::string low = toLowerString(sciName);
+	if (low.find("spydrone") != std::string::npos
+		|| low.find("a10thunderboltmissilestrike") != std::string::npos
+		|| low.find("daisycutter") != std::string::npos)
+		return 0; // USA
+	if (low.find("artillerytraining") != std::string::npos
+		|| low.find("artillerybarrage") != std::string::npos
+		|| low.find("emppulse") != std::string::npos)
+		return 1; // China
+	if (low.find("cashbounty") != std::string::npos
+		|| low.find("rebelambush") != std::string::npos
+		|| low.find("sneakattack") != std::string::npos)
+		return 2; // GLA
+	if (low.find("emergencyrepair") != std::string::npos)
+		return -1; // Coalition-universal (available if any general unlocked)
+	return -2;
+}
+
 Bool ArchipelagoState::isTemplateBuildBlockedForPlayer( const Player *player, const ThingTemplate *tmpl ) const
 {
 	if (!player || !tmpl || !ThePlayerList
 		|| player != ThePlayerList->getLocalPlayer() || !TheGameLogic
 		|| TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER)
 		return FALSE;
+	if (isCoalitionPlayer(player))
+	{
+		const AsciiString nm = tmpl->getName();
+		if (nm.compareNoCase("AP_CoalitionUSADozer") == 0)
+			return !hasUnlockedGeneralInFaction(0);
+		if (nm.compareNoCase("AP_CoalitionChinaDozer") == 0)
+			return !hasUnlockedGeneralInFaction(1);
+		if (nm.compareNoCase("AP_CoalitionGLAWorker") == 0)
+			return !hasUnlockedGeneralInFaction(2);
+		if (nm.compareNoCase("AP_CoalitionCommandCenter") == 0)
+			return FALSE;
+		if (isCoalitionSuperweaponCapped(player, tmpl))
+			return TRUE;
+		// Enforce sub-general & faction gates FIRST without bypassing AP unit/building locks!
+		if (nm.compareNoCase("Lazr_AmericaTankCrusader") == 0 && m_unlockedGenerals.count(GENERAL_USA_LASER) == 0)
+			return TRUE;
+		if (nm.compareNoCase("Lazr_AmericaPatriotBattery") == 0 && m_unlockedGenerals.count(GENERAL_USA_LASER) == 0)
+			return TRUE;
+		if (nm.compareNoCase("AirF_AmericaVehicleChinook") == 0 && m_unlockedGenerals.count(GENERAL_USA_AIRFORCE) == 0)
+			return TRUE;
+		if (nm.compareNoCase("Infa_ChinaInfantryMiniGunner") == 0 && m_unlockedGenerals.count(GENERAL_CHINA_INFANTRY) == 0)
+			return TRUE;
+		if (nm.compareNoCase("Chem_GLAInfantryRebel") == 0 && m_unlockedGenerals.count(GENERAL_GLA_TOXIN) == 0)
+			return TRUE;
+		if (nm.compareNoCase("Slth_GLAInfantryRebel") == 0 && !hasUnlockedGeneralInFaction(2))
+			return TRUE;
+		if (nm.compareNoCase("AP_CoalitionCrusader") == 0 && !hasUnlockedGeneralInFaction(0))
+			return TRUE;
+		// Map Coalition production/Chimera templates to their retail AP unlock equivalents and evaluate
+		// across the union of unlocked generals so un-unlocked AP units/buildings stay blocked on Boss.
+		const AsciiString unlockTarget = mapCoalitionTemplateToRetail(nm);
+		if (isAlwaysUnlocked(unlockTarget))
+			return FALSE;
+		// Check APIndividualUnits (grouped_per_general / individual_shared / individual_general) by
+		// canonical unprefixed suffix across ALL unlocked selected starter generals.
+		if (m_unitPolicy.enabled())
+		{
+			const Bool ready = !m_persistenceBlocked && !m_persistenceDirty && !m_slotDataLoadFailed
+				&& m_slotData.isLoaded() && m_slotData.getUnitPolicy().id == m_unitPolicy.id
+				&& m_slotData.getSeedId() == m_progressSeedId && m_slotData.getSlotName() == m_progressSlotName;
+			const std::string wantSuffix = toLowerString(stripCoalitionGeneralPrefix(unlockTarget.str()).c_str());
+			const Bool isOverlord = (wantSuffix == "chinatankoverlord" || wantSuffix == "chinatankemperor");
+			const Bool isCoalCrusader = (nm.compareNoCase("AP_CoalitionCrusader") == 0);
+			if (isCoalCrusader)
+			{
+				if (ready)
+				{
+					// Unlocked if player owns Shared_Tanks (grouped) or any tank unit/category on an unlocked general.
+					if (isGroupUnlocked(AsciiString("Shared_Tanks")))
+						return FALSE;
+					for (const auto& cat : APRosterCatalog::Categories)
+					{
+						if (m_unitPolicy.categories() && m_slotData.isSelectedStarterGeneral(cat.general)
+							&& getRewardGenerals().count(cat.general)
+							&& std::string(cat.key).find("Shared_Tanks") != std::string::npos
+							&& m_receivedUnitItems.count(AsciiString(cat.key)))
+							return FALSE;
+					}
+					for (const auto& row : APIndividualCatalog::Entries)
+					{
+						if (!m_slotData.isSelectedStarterGeneral(row.general) || !getRewardGenerals().count(row.general))
+							continue;
+						const std::string rs = toLowerString(stripCoalitionGeneralPrefix(row.engine).c_str());
+						if (rs.find("tankcrusader") != std::string::npos || rs.find("tankbattlemaster") != std::string::npos || rs.find("tankscorpion") != std::string::npos)
+						{
+							if (APIndividualUnits::owns(m_unitPolicy, m_receivedUnitItems, &row, APIndividualUnits::side(row.general), ready))
+								return FALSE;
+						}
+					}
+				}
+				return TRUE;
+			}
+			Bool anyCatalogMatch = FALSE;
+			for (const auto& row : APIndividualCatalog::Entries)
+			{
+				const std::string rowSuffix = toLowerString(stripCoalitionGeneralPrefix(row.engine).c_str());
+				const Bool matched = (rowSuffix == wantSuffix)
+					|| (isOverlord && (rowSuffix == "chinatankoverlord" || rowSuffix == "chinatankemperor"));
+				if (!matched)
+					continue;
+				if (m_unitPolicy.categories() && !APIndividualUnits::hasCategoryMember(&row))
+					continue;
+				anyCatalogMatch = TRUE;
+				if (m_slotData.isSelectedStarterGeneral(row.general) && getRewardGenerals().count(row.general)
+					&& APIndividualUnits::owns(m_unitPolicy, m_receivedUnitItems, &row, APIndividualUnits::side(row.general), ready))
+					return FALSE;
+			}
+			if (anyCatalogMatch)
+				return TRUE;
+		}
+		// Check legacy / grouped unlocks & tracked unlock groups.
+		const AsciiString resolved = resolveLegacyTemplateName(unlockTarget);
+		if (m_unlockedUnits.count(resolved) != 0 || m_unlockedUnits.count(unlockTarget) != 0
+			|| m_unlockedBuildings.count(resolved) != 0 || m_unlockedBuildings.count(unlockTarget) != 0)
+			return FALSE;
+		if (TheUnlockRegistry != NULL && TheUnlockRegistry->findGroupForTemplate(unlockTarget) != NULL)
+			return !isUnitUnlocked(unlockTarget) && !isBuildingUnlocked(unlockTarget);
+		return FALSE;
+	}
 	if (isIndividualUnitPurchaseBlocked(player, tmpl))
 		return TRUE;
 	return !isTemplateUnlocked(tmpl);
@@ -1300,7 +1499,22 @@ Bool ArchipelagoState::usesShuffledPromotionsForPlayer( const Player *player ) c
 
 Bool ArchipelagoState::isScienceAvailableForPlayer( const Player *player, Int science ) const
 {
-	if (!usesShuffledPromotionsForPlayer(player) || !TheScienceStore) return TRUE;
+	if (!TheScienceStore || !player) return TRUE;
+	if (isCoalitionPlayer(player))
+	{
+		const AsciiString sciName = TheScienceStore->getInternalNameForScience((ScienceType)science);
+		const Int fac = coalitionScienceFaction(sciName.str());
+		if (fac >= 0 && !hasUnlockedGeneralInFaction(fac))
+			return FALSE;
+		if (fac >= -1 && usesShuffledPromotionsForPlayer(player))
+		{
+			// Strict shuffled mode: available only once granted from collected AP promotion items.
+			if (m_promotionMode.compareNoCase("shuffled_optional") != 0)
+				return player->hasScience((ScienceType)science);
+		}
+		return TRUE;
+	}
+	if (!usesShuffledPromotionsForPlayer(player)) return TRUE;
 	const auto* entry = APPromotionRegistry::find(player->getPlayerTemplate()->getName().str(),
 		TheScienceStore->getInternalNameForScience((ScienceType)science).str());
 	return !entry || !APPromotionPolicy::accepts(m_promotionMode.str(), entry) || (!m_persistenceBlocked && !m_persistenceDirty
@@ -1311,7 +1525,18 @@ Bool ArchipelagoState::isScienceAvailableForPlayer( const Player *player, Int sc
 
 Bool ArchipelagoState::mayPurchaseScience( const Player *player, Int science ) const
 {
-	if (!usesShuffledPromotionsForPlayer(player) || !TheScienceStore) return TRUE;
+	if (!TheScienceStore || !player) return TRUE;
+	if (isCoalitionPlayer(player))
+	{
+		const AsciiString sciName = TheScienceStore->getInternalNameForScience((ScienceType)science);
+		const Int fac = coalitionScienceFaction(sciName.str());
+		if (fac >= 0 && !hasUnlockedGeneralInFaction(fac))
+			return FALSE;
+		if (fac >= -1 && usesShuffledPromotionsForPlayer(player) && m_promotionMode.compareNoCase("shuffled_optional") != 0)
+			return FALSE;
+		return TRUE;
+	}
+	if (!usesShuffledPromotionsForPlayer(player)) return TRUE;
 	// Managed sciences arrive as separate AP permissions, never as a point purchase.
 	return !APPromotionPolicy::accepts(m_promotionMode.str(), APPromotionRegistry::find(player->getPlayerTemplate()->getName().str(),
 		TheScienceStore->getInternalNameForScience((ScienceType)science).str()));
@@ -1332,6 +1557,18 @@ Bool ArchipelagoState::ownsFreeUpgrade( const Player *player, const char *key ) 
 {
 	const auto* entry = APFreeUpgradeRegistry::find(key);
 	if (!freeUpgradeContext(player) || !APFreeUpgradePolicy::accepts(m_upgradeMode.str(), entry)) return FALSE;
+	if (isCoalitionPlayer(player))
+	{
+		for (Int g : getRewardGenerals())
+		{
+			if (!m_slotData.isSelectedStarterGeneral(g)) continue;
+			const auto* route = APFreeUpgradeRegistry::route(key, APIndividualUnits::side(g));
+			if (route && (entry->requiredGroup[0] ? m_unlockedGroupIds.count(AsciiString(entry->requiredGroup))
+				: m_receivedUpgrades.count(AsciiString(key))))
+				return TRUE;
+		}
+		return FALSE;
+	}
 	const auto* route = APFreeUpgradeRegistry::route(key, player->getPlayerTemplate()->getName().str());
 	return route && m_slotData.isSelectedStarterGeneral(route->general) && getRewardGenerals().count(route->general)
 		&& (entry->requiredGroup[0] ? m_unlockedGroupIds.count(AsciiString(entry->requiredGroup))
@@ -1358,10 +1595,12 @@ Bool ArchipelagoState::isFreeUpgradeOwnedByPlayer( const Player *player, const U
 	if(APRosterPolicy::modern(m_upgradeMode.str())){
 		if(player&&player->getPlayerTemplate()&&upgrade){
 			for(const auto& r:APRosterCatalog::Upgrades)
-				if(std::string(r.native)==upgrade->getUpgradeName().str()&&r.scoped==APRosterPolicy::scoped(m_upgradeMode.str())&&player->getPlayerTemplate()->getName()==APIndividualUnits::side(r.general))
-					return r.addonFamily == 1 ? FALSE : ownsScopedUpgrade(player,&r);
+				if(std::string(r.native)==upgrade->getUpgradeName().str()&&r.scoped==APRosterPolicy::scoped(m_upgradeMode.str())&&coalitionMatchesGeneral(player,r.general))
+					if(r.addonFamily != 1 && ownsScopedUpgrade(player,&r)) return TRUE;
 			const auto* entry = APFreeUpgradeRegistry::findNative(upgrade->getUpgradeName().str());
 			if (entry && entry->requiredGroup[0] && freeUpgradeContext(player)) {
+				if (isCoalitionPlayer(player))
+					return ownsFreeUpgrade(player, entry->key);
 				const auto* route = APFreeUpgradeRegistry::route(entry->key, player->getPlayerTemplate()->getName().str());
 				return route && m_slotData.isSelectedStarterGeneral(route->general) && getRewardGenerals().count(route->general)
 					&& m_unlockedGroupIds.count(AsciiString(entry->requiredGroup));
@@ -1449,13 +1688,21 @@ Bool ArchipelagoState::isFreeUpgradePurchaseBlocked( const Player *player, const
 		|| player != ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
 		|| TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER) return FALSE;
 	if(APRosterPolicy::modern(m_upgradeMode.str())){
-		for(const auto& r:APRosterCatalog::Upgrades)if(std::string(r.native)==upgrade->getUpgradeName().str()&&r.scoped==APRosterPolicy::scoped(m_upgradeMode.str())&&player->getPlayerTemplate()->getName()==APIndividualUnits::side(r.general))return TRUE;
-		for(const auto& entry:APFreeUpgradeRegistry::Entries)if(entry.requiredGroup[0]&&upgrade->getUpgradeName()==entry.upgrade&&APFreeUpgradeRegistry::route(entry.key,player->getPlayerTemplate()->getName().str()))return TRUE;
+		for(const auto& r:APRosterCatalog::Upgrades)if(std::string(r.native)==upgrade->getUpgradeName().str()&&r.scoped==APRosterPolicy::scoped(m_upgradeMode.str())&&coalitionMatchesGeneral(player,r.general))return TRUE;
+		for(const auto& entry:APFreeUpgradeRegistry::Entries)if(entry.requiredGroup[0]&&upgrade->getUpgradeName()==entry.upgrade){
+			if (isCoalitionPlayer(player)) {
+				for (Int g : getRewardGenerals()) if (m_slotData.isSelectedStarterGeneral(g) && APFreeUpgradeRegistry::route(entry.key, APIndividualUnits::side(g))) return TRUE;
+			} else if (APFreeUpgradeRegistry::route(entry.key,player->getPlayerTemplate()->getName().str())) return TRUE;
+		}
 		return FALSE;
 	}
 	for (const auto& entry : APFreeUpgradeRegistry::Entries)
-		if (APFreeUpgradePolicy::accepts(m_upgradeMode.str(), &entry) && upgrade->getUpgradeName() == entry.upgrade
-			&& APFreeUpgradeRegistry::route(entry.key, player->getPlayerTemplate()->getName().str())) return TRUE;
+		if (APFreeUpgradePolicy::accepts(m_upgradeMode.str(), &entry) && upgrade->getUpgradeName() == entry.upgrade)
+		{
+			if (isCoalitionPlayer(player)) {
+				for (Int g : getRewardGenerals()) if (m_slotData.isSelectedStarterGeneral(g) && APFreeUpgradeRegistry::route(entry.key, APIndividualUnits::side(g))) return TRUE;
+			} else if (APFreeUpgradeRegistry::route(entry.key, player->getPlayerTemplate()->getName().str())) return TRUE;
+		}
 	return FALSE;
 }
 
@@ -1464,12 +1711,14 @@ void ArchipelagoState::reconcileFreeUpgrades( void )
 	if(APRosterPolicy::modern(m_upgradeMode.str())){reconcileScopedUpgrades();return;}
 	Player* player = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
 	if (!freeUpgradeContext(player)) return;
+	const Bool coal = isCoalitionPlayer(player);
 	for (const auto& row : APFreeUpgradeRegistry::Entries)
 	{
 		const auto* entry = &row;
 		const AsciiString key(entry->key);
-		const auto* route = entry ? APFreeUpgradeRegistry::route(entry->key, player->getPlayerTemplate()->getName().str()) : NULL;
-		if (!route || !ownsFreeUpgrade(player, entry->key)) continue;
+		if (!ownsFreeUpgrade(player, entry->key)) continue;
+		const auto* route = coal ? NULL : APFreeUpgradeRegistry::route(entry->key, player->getPlayerTemplate()->getName().str());
+		if (!coal && !route) continue;
 		const UpgradeTemplate* upgrade = TheUpgradeCenter->findUpgrade(AsciiString(entry->upgrade));
 		if (!upgrade || (upgrade->getUpgradeType() == UPGRADE_TYPE_OBJECT) != entry->objectUpgrade) continue;
 		if (!entry->objectUpgrade)
@@ -1483,10 +1732,17 @@ void ArchipelagoState::reconcileFreeUpgrades( void )
 		for (Object* obj = TheGameLogic->getFirstObject(); obj; )
 		{
 			Object* next = obj->getNextObject(); // The native upgrade may create a drone.
+			Bool objTargeted = FALSE;
 			if (obj->getControllingPlayer() == player && !obj->isEffectivelyDead()
 				&& !obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)
-				&& !(TheAPCombatBehavior && TheAPCombatBehavior->isCampUnit(obj))
-				&& APFreeUpgradeRegistry::objectTarget(entry->key, route->general, obj->getTemplate()->getName().str()))
+				&& !(TheAPCombatBehavior && TheAPCombatBehavior->isCampUnit(obj)))
+			{
+				if (!coal)
+					objTargeted = APFreeUpgradeRegistry::objectTarget(entry->key, route->general, obj->getTemplate()->getName().str());
+				else
+					objTargeted = obj->affectedByUpgrade(upgrade);
+			}
+			if (objTargeted)
 			{
 				if (APFreeUpgradePolicy::catalogVersion(m_upgradeMode.str()) >= 3 && entry->addonFamily)
 				{
@@ -1523,7 +1779,7 @@ void ArchipelagoState::reconcileFreeUpgrades( void )
 Bool ArchipelagoState::ownsScopedUpgrade(const Player *player,const APRosterCatalog::Upgrade *entry) const
 {
 	return freeUpgradeContext(player)&&entry&&entry->scoped==APRosterPolicy::scoped(m_upgradeMode.str())
-		&&player->getPlayerTemplate()->getName()==APIndividualUnits::side(entry->general)
+		&&coalitionMatchesGeneral(player,entry->general)
 		&&m_slotData.isSelectedStarterGeneral(entry->general)&&getRewardGenerals().count(entry->general)
 		&&m_receivedUpgrades.count(AsciiString(entry->key));
 }
@@ -1556,8 +1812,9 @@ Bool ArchipelagoState::scopedUpgradeChoice(Object *obj,const UpgradeTemplate *up
 	if(!upgrade||!freeUpgradeContext(player)||obj->isEffectivelyDead()||obj->isDisabled()
 		||obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)||obj->testScriptStatusBit(OBJECT_STATUS_SCRIPT_DISABLED)
 		||obj->testScriptStatusBit(OBJECT_STATUS_SCRIPT_UNPOWERED)||(TheAPCombatBehavior&&TheAPCombatBehavior->isCampUnit(obj)))return FALSE;
+	const Bool coal = isCoalitionPlayer(player);
 	for(const auto& r:APRosterCatalog::Upgrades)if(std::string(r.native)==upgrade->getUpgradeName().str()&&r.addonFamily&&ownsScopedUpgrade(player,&r)
-		&&APRosterCatalog::target(r,obj->getTemplate()->getName().str())){
+		&&(coal ? obj->affectedByUpgrade(upgrade) : APRosterCatalog::target(r,obj->getTemplate()->getName().str()))){
 		const Int remembered=obj->getAPFreeAddonOwner()==player->getPlayerIndex()?obj->getAPFreeAddonChoice():0;
 		if(!APFreeAddonPolicy::mayChoose(installedAPAddon(obj,r.addonFamily),remembered,r.addonCode)||!obj->affectedByUpgrade(upgrade)||!obj->canProduceUpgrade(upgrade))return FALSE;
 		auto* production=obj->getProductionUpdateInterface();if(!production||production->firstProduction())return FALSE;
@@ -1574,14 +1831,17 @@ Bool ArchipelagoState::scopedUpgradeChoice(Object *obj,const UpgradeTemplate *up
 void ArchipelagoState::reconcileScopedUpgrades()
 {
 	Player* player=ThePlayerList?ThePlayerList->getLocalPlayer():NULL;if(!freeUpgradeContext(player))return;
+	const Bool coal = isCoalitionPlayer(player);
 	for(const auto& r:APRosterCatalog::Upgrades){
 		if(!ownsScopedUpgrade(player,&r))continue;
 		const auto* upgrade=TheUpgradeCenter->findUpgrade(AsciiString(r.native));
 		if(!upgrade||(upgrade->getUpgradeType()==UPGRADE_TYPE_OBJECT)!=r.objectUpgrade)continue;
 		if(!r.objectUpgrade){if(!player->hasUpgradeComplete(upgrade))player->addUpgrade(upgrade,UPGRADE_STATUS_COMPLETE);continue;}
 		for(Object* obj=TheGameLogic->getFirstObject();obj;){Object* next=obj->getNextObject();
-			if(obj->getControllingPlayer()==player&&!obj->isEffectivelyDead()&&!obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)
-				&&!(TheAPCombatBehavior&&TheAPCombatBehavior->isCampUnit(obj))&&APRosterCatalog::target(r,obj->getTemplate()->getName().str())){
+			const Bool objTargeted = obj->getControllingPlayer()==player&&!obj->isEffectivelyDead()&&!obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)
+				&&!(TheAPCombatBehavior&&TheAPCombatBehavior->isCampUnit(obj))
+				&&(coal ? obj->affectedByUpgrade(upgrade) : APRosterCatalog::target(r,obj->getTemplate()->getName().str()));
+			if(objTargeted){
 				if(r.addonFamily){
 					if(obj->getAPFreeAddonOwner()!=player->getPlayerIndex())obj->setAPFreeAddonChoice(player->getPlayerIndex(),0);
 					const Int installed=installedAPAddon(obj,r.addonFamily);
@@ -1601,9 +1861,10 @@ void ArchipelagoState::reconcileScopedUpgrades()
 	// Also deliver Radar-group free upgrades (Upgrade_ChinaRadar on China CC, Upgrade_GLARadarVanScan on GLA) in free-v4!
 	for (const auto& entry : APFreeUpgradeRegistry::Entries) {
 		if (!entry.requiredGroup[0]) continue;
-		const auto* route = APFreeUpgradeRegistry::route(entry.key, player->getPlayerTemplate()->getName().str());
-		if (!route || !m_slotData.isSelectedStarterGeneral(route->general) || !getRewardGenerals().count(route->general)
-			|| !m_unlockedGroupIds.count(AsciiString(entry.requiredGroup))) continue;
+		if (!m_unlockedGroupIds.count(AsciiString(entry.requiredGroup))) continue;
+		const auto* route = coal ? NULL : APFreeUpgradeRegistry::route(entry.key, player->getPlayerTemplate()->getName().str());
+		if (!coal && (!route || !m_slotData.isSelectedStarterGeneral(route->general) || !getRewardGenerals().count(route->general))) continue;
+		if (coal && !ownsFreeUpgrade(player, entry.key)) continue;
 		const UpgradeTemplate* upgrade = TheUpgradeCenter->findUpgrade(AsciiString(entry.upgrade));
 		if (!upgrade || (upgrade->getUpgradeType() == UPGRADE_TYPE_OBJECT) != entry.objectUpgrade) continue;
 		if (!entry.objectUpgrade) {
@@ -1612,11 +1873,11 @@ void ArchipelagoState::reconcileScopedUpgrades()
 		}
 		for (Object* obj = TheGameLogic->getFirstObject(); obj; ) {
 			Object* next = obj->getNextObject();
-			if (obj->getControllingPlayer() == player && !obj->isEffectivelyDead()
+			const Bool objTargeted = obj->getControllingPlayer() == player && !obj->isEffectivelyDead()
 				&& !obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)
 				&& !(TheAPCombatBehavior && TheAPCombatBehavior->isCampUnit(obj))
-				&& APFreeUpgradeRegistry::objectTarget(entry.key, route->general, obj->getTemplate()->getName().str())
-				&& !obj->hasUpgrade(upgrade) && obj->affectedByUpgrade(upgrade))
+				&& (coal ? obj->affectedByUpgrade(upgrade) : APFreeUpgradeRegistry::objectTarget(entry.key, route->general, obj->getTemplate()->getName().str()));
+			if (objTargeted && !obj->hasUpgrade(upgrade) && obj->affectedByUpgrade(upgrade))
 				obj->giveUpgrade(upgrade);
 			obj = next;
 		}
@@ -1754,9 +2015,13 @@ Bool ArchipelagoState::supplyEconomyReady(Player* player) const
     const auto leaf=APMapNames::leafFromPath(TheCampaignManager->getCurrentMap().str());
     const auto* map=m_slotData.findMapByLeafName(AsciiString(leaf.c_str()));
     if(!map||!APMapNames::matches(map->mapKey.str(),leaf.c_str()))return FALSE;
-    Int currentGeneral=-1;for(Int g:getRewardGenerals())if(m_slotData.isSelectedStarterGeneral(g)
-        &&player->getPlayerTemplate()->getName()==APIndividualUnits::side(g))currentGeneral=g;
-    if(currentGeneral<0||!canEnterChallengeMapAsGeneral(AsciiString(leaf.c_str()),currentGeneral))return FALSE;
+    if(isCoalitionPlayer(player)){
+        if(!APMapNames::matches("boss",leaf.c_str())||!canEnterBossAsCoalition()||!coalitionHasSelectedRewardGeneral(player))return FALSE;
+    }else{
+        Int currentGeneral=-1;for(Int g:getRewardGenerals())if(m_slotData.isSelectedStarterGeneral(g)
+            &&player->getPlayerTemplate()->getName()==APIndividualUnits::side(g))currentGeneral=g;
+        if(currentGeneral<0||!canEnterChallengeMapAsGeneral(AsciiString(leaf.c_str()),currentGeneral))return FALSE;
+    }
     if(player->m_apSupplyPolicy.isEmpty()){
         player->m_apSupplySeed=m_progressSeedId;player->m_apSupplySlot=m_progressSlotName;
         player->m_apSupplyPolicy=m_supplyPolicy.id.c_str();player->m_apSupplyMap=map->mapKey;
@@ -1823,6 +2088,7 @@ Bool ArchipelagoState::workRewardsReady( const Player *player ) const
 		|| m_slotData.getSeedId()!=m_progressSeedId || m_slotData.getSlotName()!=m_progressSlotName
 		|| !ThePlayerList || !player || player!=ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
 		|| !TheGameLogic || TheGameLogic->getGameMode()!=GAME_SINGLE_PLAYER)return FALSE;
+	if (coalitionHasSelectedRewardGeneral(player)) return TRUE;
 	for(Int general:getRewardGenerals())
 		if(m_slotData.isSelectedStarterGeneral(general)
 			&& player->getPlayerTemplate()->getName()==APIndividualUnits::side(general))return TRUE;
@@ -1853,6 +2119,7 @@ Bool ArchipelagoState::trapsReady( const Player *player ) const
 		|| !ThePlayerList || !player || player!=ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
 		|| !TheGameLogic || TheGameLogic->getGameMode()!=GAME_SINGLE_PLAYER
 		|| TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave())return FALSE;
+	if (coalitionHasSelectedRewardGeneral(player)) return TRUE;
 	for(Int general:getRewardGenerals())
 		if(m_slotData.isSelectedStarterGeneral(general)&&player->getPlayerTemplate()->getName()==APIndividualUnits::side(general))return TRUE;
 	return FALSE;
@@ -1905,6 +2172,7 @@ Bool ArchipelagoState::supportRewardsReady( const Player *player ) const
 		|| m_slotData.getSeedId()!=m_progressSeedId || m_slotData.getSlotName()!=m_progressSlotName
 		|| !ThePlayerList || !player || player!=ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
 		|| !TheGameLogic || TheGameLogic->getGameMode()!=GAME_SINGLE_PLAYER)return FALSE;
+	if (coalitionHasSelectedRewardGeneral(player)) return TRUE;
 	for(Int general:getRewardGenerals())
 		if(m_slotData.isSelectedStarterGeneral(general)&&player->getPlayerTemplate()->getName()==APIndividualUnits::side(general))return TRUE;
 	return FALSE;
@@ -1933,6 +2201,7 @@ Bool ArchipelagoState::expandedRewardsReady( const Player *player ) const
 		|| !ThePlayerList || !player || player != ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
 		|| !TheGameLogic || TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER)
 		return FALSE;
+	if (coalitionHasSelectedRewardGeneral(player)) return TRUE;
 	for (Int general : getRewardGenerals())
 		if (m_slotData.isSelectedStarterGeneral(general)
 			&& player->getPlayerTemplate()->getName() == APIndividualUnits::side(general))
@@ -1948,6 +2217,7 @@ Bool ArchipelagoState::fillerRewardsReady( const Player *player ) const
 		|| !ThePlayerList || !player || player != ThePlayerList->getLocalPlayer() || !player->getPlayerTemplate()
 		|| !TheGameLogic || TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER)
 		return FALSE;
+	if (coalitionHasSelectedRewardGeneral(player)) return TRUE;
 	for (Int general : getRewardGenerals())
 		if (m_slotData.isSelectedStarterGeneral(general)
 			&& player->getPlayerTemplate()->getName() == APIndividualUnits::side(general))
@@ -2055,6 +2325,9 @@ void ArchipelagoState::recordInitialTechBuildingsForCurrentMap( void )
 		return;
 	const std::string leaf = APMapNames::leafFromPath(TheGlobalData && TheGlobalData->m_mapName.isNotEmpty()
 		? TheGlobalData->m_mapName.str() : TheCampaignManager->getCurrentMap().str());
+	// Pure Finale Mode: Boss neutral Tech Buildings are vanilla tactical assets only (0 AP checks).
+	if (APMapNames::matches("boss", leaf.c_str()))
+		return;
 	const ArchipelagoSlotMap* slotMap = m_slotData.findMapByLeafName(AsciiString(leaf.c_str()));
 	if (!slotMap || slotMap->capturedBuildings.empty())
 		return;
@@ -2406,6 +2679,9 @@ void ArchipelagoState::armMissionStartOptions( Bool loadingSaveGame )
 {
 	m_reinforcementOpening.arm(loadingSaveGame);
 	m_freshMoneyOpeningPending = !loadingSaveGame;
+	m_bossEncounterLoaded = FALSE;
+	m_coalitionStartDeployed = loadingSaveGame;
+	m_coalitionRadarGranted = FALSE;
 	if (loadingSaveGame)
 	{
 		m_appliedMissionStartOptions = TRUE;
@@ -3012,8 +3288,23 @@ void ArchipelagoState::deployStartingReinforcements( void )
 		||!m_slotData.findMapByLeafName(AsciiString(APMapNames::leafFromPath(TheCampaignManager->getCurrentMap().str()).c_str())))return;
 	Player* player=ThePlayerList->getLocalPlayer();if(!player||!player->getPlayerTemplate())return;
 	if(m_moneyPolicy.enabled()&&!player->getAPRewardWallet().openingApplied)return;
-	int general=-1;for(int g:getRewardGenerals())if(player->getPlayerTemplate()->getName()==APIndividualUnits::side(g))general=g;
-	if(general<0||!m_slotData.isSelectedStarterGeneral(general))return;
+	std::vector<int> targetGenerals;
+	if (isCoalitionPlayer(player))
+	{
+		for (int g : getRewardGenerals())
+			if (m_slotData.isSelectedStarterGeneral(g))
+				targetGenerals.push_back(g);
+	}
+	else
+	{
+		for (int g : getRewardGenerals())
+			if (player->getPlayerTemplate()->getName() == APIndividualUnits::side(g) && m_slotData.isSelectedStarterGeneral(g))
+			{
+				targetGenerals.push_back(g);
+				break;
+			}
+	}
+	if (targetGenerals.empty()) return;
 	Object* anchor=NULL;
 	for(Object* obj=TheGameLogic->getFirstObject();obj;obj=obj->getNextObject())
 		if(obj->getControllingPlayer()==player&&obj->isKindOf(KINDOF_COMMANDCENTER)&&!obj->isEffectivelyDead()){anchor=obj;break;}
@@ -3023,7 +3314,7 @@ void ArchipelagoState::deployStartingReinforcements( void )
 	if(!m_reinforcementOpening.seal(m_reinforcementPolicy,m_progressSeedId.str(),m_progressSlotName.str(),m_lastAppliedReceivedItemSequence))return;
 	auto unitAllowed=[&](const std::string& label){
 		const auto* unit=TheThingFactory->findTemplate(AsciiString(label.c_str()));
-		return unit&&isUnitUnlocked(AsciiString(label.c_str()))&&unit->getBuildable()!=BSTATUS_NO&&unit->getBuildable()!=BSTATUS_ONLY_BY_AI;
+		return unit&&!isTemplateBuildBlockedForPlayer(player, unit)&&unit->getBuildable()!=BSTATUS_NO&&unit->getBuildable()!=BSTATUS_ONLY_BY_AI;
 	};
 	auto eligible=[&](const APReinforcementCatalog::Entry& r){
 		if(!unitAllowed(r.engine))return false;
@@ -3036,7 +3327,12 @@ void ArchipelagoState::deployStartingReinforcements( void )
 		for(const auto& child:children.objectValue)if(!unitAllowed(child.first))return false;
 		return true;
 	};
-	const auto army=APReinforcements::army(m_reinforcementPolicy,m_receivedReinforcements,general,m_reinforcementOpening.cursor,eligible);
+	std::vector<const APReinforcementCatalog::Entry*> army;
+	for (int tg : targetGenerals)
+	{
+		const auto part = APReinforcements::army(m_reinforcementPolicy, m_receivedReinforcements, tg, m_reinforcementOpening.cursor, eligible);
+		army.insert(army.end(), part.begin(), part.end());
+	}
 	const auto* map=m_slotData.findMapByLeafName(AsciiString(APMapNames::leafFromPath(TheCampaignManager->getCurrentMap().str()).c_str()));
 	struct Position {const ThingTemplate* unit;Coord3D pos;};std::vector<Position> planned;
 	bool valid=true;Region3D extent;TheTerrainLogic->getExtent(&extent);
@@ -3076,7 +3372,8 @@ void ArchipelagoState::deployStartingReinforcements( void )
 		staged.push_back(obj);obj->setPosition(&proposed.pos);
 		// Object construction already applies this player's native starting rank.
 	}
-	DEBUG_LOG(("[Archipelago] Starting reinforcements deployed: general=%d roots=%d cursor=%d",general,(int)staged.size(),m_reinforcementOpening.cursor));
+	DEBUG_LOG(("[Archipelago] Starting reinforcements deployed: general=%d roots=%d cursor=%d",
+		targetGenerals.empty() ? -1 : targetGenerals[0], (int)staged.size(), m_reinforcementOpening.cursor));
 }
 
 void ArchipelagoState::deployExtraStartingBuilders( void )
@@ -3089,6 +3386,12 @@ void ArchipelagoState::deployExtraStartingBuilders( void )
 	Player* player = ThePlayerList->getLocalPlayer();
 	if (!player || player->m_apExtraBuildersGrantedThisMatch || !expandedRewardsReady(player))
 		return;
+	// Coalition Boss spawns its Extra Starting Builders round-robin in deployBossCoalitionStart().
+	if (isCoalitionPlayer(player))
+	{
+		player->m_apExtraBuildersGrantedThisMatch = TRUE;
+		return;
+	}
 	const Int count = getExtraStartingBuilderCount(player);
 	if (TheGameLogic->getFrame() > (UnsignedInt)(10 * LOGICFRAMES_PER_SECOND))
 	{
@@ -3542,7 +3845,7 @@ void ArchipelagoState::pingLocalBaseRadar( Int radarEventType, Real durationSec 
 	TheRadar->createEvent(&pos, static_cast<RadarEventType>(radarEventType), durationSec);
 }
 
-void ArchipelagoState::playAPEvacue( Int evaMessage )
+void ArchipelagoState::playAPEvacue( Int evaMessage, Bool bypassThrottle )
 {
 	if (!TheEva)
 		return;
@@ -3555,7 +3858,7 @@ void ArchipelagoState::playAPEvacue( Int evaMessage )
 	if (!m_evaCuesEnabled)
 		return;
 	const UnsignedInt frame = TheGameLogic ? TheGameLogic->getFrame() : 0u;
-	if (m_lastEvaCueFrame != 0u && frame >= m_lastEvaCueFrame && (frame - m_lastEvaCueFrame) < (LOGICFRAMES_PER_SECOND * 3u))
+	if (!bypassThrottle && m_lastEvaCueFrame != 0u && frame >= m_lastEvaCueFrame && (frame - m_lastEvaCueFrame) < (LOGICFRAMES_PER_SECOND * 3u))
 		return;
 	m_lastEvaCueFrame = frame;
 	TheEva->setShouldPlay(static_cast<EvaMessage>(evaMessage));
@@ -4308,6 +4611,23 @@ void ArchipelagoState::importBridgeState( Bool logChanges )
 			notice.format("%s Medal", label);
 			notifyUnlock(notice, TRUE);
 		}
+	// Fire one-time Final Boss Unlocked celebration when crossing medalsRequired threshold.
+	const Int medalsReq = getMedalsRequiredForBoss();
+	const Bool bossNowUnlocked = ArchipelagoProgress::hasAllVictoryMedals(m_receivedVictoryMedals, medalsReq);
+	if (bossNowUnlocked && !m_bossUnlockAnnounced)
+	{
+		m_bossUnlockAnnounced = TRUE;
+		if (TheInGameUI)
+		{
+			UnicodeString tag;
+			tag.set(L"[FINAL BOSS UNLOCKED]");
+			UnicodeString msg;
+			msg.format(L"General Leang's Citadel is now open! (%d/%d Medals)", (Int)m_receivedVictoryMedals.size(), medalsReq);
+			TheInGameUI->showAPToast(InGameUI::AP_TOAST_BOSS_UNLOCK, tag, msg, 7000u);
+		}
+		pingLocalBaseRadar(RADAR_EVENT_INFORMATION, 6.0f);
+		playAPEvacue(EVA_GeneralLevelUp, TRUE);
+	}
 	if (appliedAll)
 		m_lastImportedBridgeHash = hash;
 	reconcileStartingMoney(); // Only reached after the actual progress writer succeeds.
@@ -4592,4 +4912,440 @@ void ArchipelagoState::ensureDefaultStartingGenerals( void )
 	}
 
 	saveToFile();
+}
+
+//-------------------------------------------------------------------------------------------------
+// Boss Finale Coalition Runtime (FactionAPCoalition on GC_ChinaBoss)
+//-------------------------------------------------------------------------------------------------
+
+Bool ArchipelagoState::isCoalitionPlayer( const Player *player ) const
+{
+	return player != NULL && player->getSide().compareNoCase("APCoalition") == 0;
+}
+
+Bool ArchipelagoState::coalitionMatchesGeneral( const Player *player, Int generalIndex ) const
+{
+	if (!player || !player->getPlayerTemplate())
+		return FALSE;
+	if (isCoalitionPlayer(player))
+		return m_slotData.isSelectedStarterGeneral(generalIndex) && getRewardGenerals().count(generalIndex) != 0;
+	return player->getPlayerTemplate()->getName() == APIndividualUnits::side(generalIndex);
+}
+
+Bool ArchipelagoState::coalitionHasSelectedRewardGeneral( const Player *player ) const
+{
+	if (!isCoalitionPlayer(player))
+		return FALSE;
+	for (Int g : getRewardGenerals())
+	{
+		if (m_slotData.isSelectedStarterGeneral(g))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+Bool ArchipelagoState::hasUnlockedGeneralInFaction( Int factionIdx ) const
+{
+	const Int lo = factionIdx * 3;
+	const Int hi = lo + 2;
+	for (Int g = lo; g <= hi; ++g)
+	{
+		if (m_unlockedGenerals.count(g) != 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+Bool ArchipelagoState::canEnterBossAsCoalition( void ) const
+{
+	if (m_unlockedGenerals.empty())
+		return FALSE;
+	if (!m_slotDataReferencePresent && m_progressSeedId.isEmpty() && m_progressSlotName.isEmpty()
+		&& m_receivedVictoryMedals.empty())
+		return TRUE;
+	if (!m_slotData.isLoaded() || m_progressSeedId.isEmpty() || m_progressSlotName.isEmpty()
+		|| m_slotData.getSeedId() != m_progressSeedId || m_slotData.getSlotName() != m_progressSlotName)
+		return FALSE;
+	return ArchipelagoProgress::hasAllVictoryMedals(m_receivedVictoryMedals, getMedalsRequiredForBoss());
+}
+
+Bool ArchipelagoState::beginBossCoalitionLaunch( void )
+{
+	if (!canEnterBossAsCoalition())
+		return FALSE;
+	if (!TheCampaignManager || !ThePlayerTemplateStore || !TheGameLogic || !TheMessageStream)
+		return FALSE;
+
+	// Locate FactionAPCoalition template index.
+	Int coalIdx = -1;
+	const PlayerTemplate* coalTmpl = NULL;
+	const Int count = ThePlayerTemplateStore->getPlayerTemplateCount();
+	for (Int i = 0; i < count; ++i)
+	{
+		const PlayerTemplate* pt = ThePlayerTemplateStore->getNthPlayerTemplate(i);
+		if (pt && pt->getName().compareNoCase("FactionAPCoalition") == 0)
+		{
+			coalIdx = i;
+			coalTmpl = pt;
+			break;
+		}
+	}
+	if (coalIdx < 0 || !coalTmpl)
+		return FALSE;
+
+	// Find GC_ChinaBoss mission inside any Challenge campaign (prefer an unlocked general's campaign first).
+	AsciiString foundCampaign;
+	AsciiString foundMission;
+	const GeneralPersona* generals = TheChallengeGenerals ? TheChallengeGenerals->getChallengeGenerals() : NULL;
+	for (Int pass = 0; pass < 2 && foundMission.isEmpty(); ++pass)
+	{
+		for (Int bi = 0; generals && bi < 9 && foundMission.isEmpty(); ++bi)
+		{
+			if (pass == 0 && m_unlockedGenerals.count(bi) == 0)
+				continue;
+			const GeneralPersona* gp = &generals[bi];
+			const Campaign* cc = TheCampaignManager->findCampaign(gp->getCampaign());
+			if (!cc || !cc->m_isChallengeCampaign)
+				continue;
+			for (Campaign::MissionList::const_iterator mit = cc->m_missions.begin(); mit != cc->m_missions.end(); ++mit)
+			{
+				Mission* m = *mit;
+				if (!m) continue;
+				const std::string leaf = APMapNames::leafFromPath(m->m_mapName.str());
+				if (APMapNames::matches("boss", leaf.c_str()))
+				{
+					foundCampaign = cc->m_name;
+					foundMission = m->m_name;
+					break;
+				}
+			}
+		}
+	}
+	if (foundCampaign.isEmpty() || foundMission.isEmpty())
+		return FALSE;
+
+	TheCampaignManager->setCampaignAndMission(foundCampaign, foundMission);
+	if (TheChallengeGenerals)
+	{
+		TheChallengeGenerals->setCurrentPlayerTemplateNum(coalIdx);
+		TheCampaignManager->setGameDifficulty(TheChallengeGenerals->getCurrentDifficulty());
+		if (TheScriptEngine)
+			TheScriptEngine->setGlobalDifficulty(TheChallengeGenerals->getCurrentDifficulty());
+	}
+
+	// Leaving ChallengeMenu.wnd deletes TheChallengeGameInfo; lazily recreate it
+	// matching retail ChallengeMenuInit / GameEngine / APTestFixture conventions.
+	if (!TheChallengeGameInfo)
+		TheChallengeGameInfo = NEW SkirmishGameInfo;
+	TheChallengeGameInfo->init();
+	TheChallengeGameInfo->clearSlotList();
+	TheChallengeGameInfo->reset();
+	TheChallengeGameInfo->enterGame();
+
+	GameSlot slot;
+	slot.setState(SLOT_PLAYER, coalTmpl->getDisplayName());
+	slot.setPlayerTemplate(coalIdx);
+	TheChallengeGameInfo->setSlot(0, slot);
+
+	AsciiString pendingMap = TheCampaignManager->getCurrentMap();
+	if (pendingMap.isNotEmpty())
+	{
+		TheChallengeGameInfo->setMap(pendingMap);
+		if (TheWritableGlobalData)
+		{
+			TheWritableGlobalData->m_initialFile = pendingMap;
+			TheWritableGlobalData->m_pendingFile = pendingMap;
+		}
+	}
+
+	if (TheGameLogic->isInGame())
+		TheGameLogic->clearGameData(FALSE);
+
+	m_pendingChallengeMapKey = "boss";
+	GameMessage* msg = TheMessageStream->appendMessage(GameMessage::MSG_NEW_GAME);
+	msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
+	msg->appendIntegerArgument(TheCampaignManager->getGameDifficulty());
+	msg->appendIntegerArgument(TheCampaignManager->getRankPoints());
+	msg->appendIntegerArgument(LOGICFRAMES_PER_SECOND);
+	cancelChallengeMissionSelection();
+	InitRandom(0);
+	return TRUE;
+}
+
+void ArchipelagoState::deployBossCoalitionStart( void )
+{
+	if (m_coalitionStartDeployed || !TheGameLogic || !ThePlayerList || !TheThingFactory)
+		return;
+	if (TheGameLogic->getGameMode() != GAME_SINGLE_PLAYER || TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave())
+		return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame < 2u || frame > LOGICFRAMES_PER_SECOND * 10u)
+		return;
+	Player* player = ThePlayerList->getLocalPlayer();
+	if (!isCoalitionPlayer(player))
+		return;
+
+	// Locate Coalition CC anchor.
+	Object* ccAnchor = NULL;
+	std::vector<Object*> existingUSADozers;
+	for (Object* obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject())
+	{
+		if (obj->isEffectivelyDead() || obj->getControllingPlayer() != player || !obj->getTemplate())
+			continue;
+		if (!ccAnchor && obj->isKindOf(KINDOF_COMMANDCENTER))
+			ccAnchor = obj;
+		if (obj->getTemplate()->getName().compareNoCase("AP_CoalitionUSADozer") == 0)
+			existingUSADozers.push_back(obj);
+	}
+	if (!ccAnchor)
+		return;
+
+	m_coalitionStartDeployed = TRUE;
+	const Coord3D ccPos = *ccAnchor->getPosition();
+
+	const Bool wantUSA = hasUnlockedGeneralInFaction(0);
+	const Bool wantChina = hasUnlockedGeneralInFaction(1);
+	const Bool wantGLA = hasUnlockedGeneralInFaction(2);
+
+	std::vector<const char*> desired;
+	if (wantUSA) desired.push_back("AP_CoalitionUSADozer");
+	if (wantChina) desired.push_back("AP_CoalitionChinaDozer");
+	if (wantGLA) desired.push_back("AP_CoalitionGLAWorker");
+
+	// Remove starter USA dozer if USA faction is locked.
+	if (!wantUSA)
+	{
+		for (Object* d : existingUSADozers)
+			TheGameLogic->destroyObject(d);
+		existingUSADozers.clear();
+	}
+
+	auto spawnNearCC = [&](const char* tmplName, Real baseDist) -> void
+	{
+		const ThingTemplate* t = TheThingFactory->findTemplate(tmplName);
+		if (!t)
+			return;
+		Coord3D pos = ccPos;
+		if (ThePartitionManager)
+		{
+			FindPositionOptions fpOpts;
+			fpOpts.minRadius = baseDist;
+			fpOpts.maxRadius = baseDist + 160.0f;
+			fpOpts.flags = FPF_CLEAR_CELLS_ONLY;
+			Coord3D found;
+			if (ThePartitionManager->findPositionAround(&ccPos, &fpOpts, &found))
+				pos = found;
+		}
+		Object* unit = TheThingFactory->newObject(t, player->getDefaultTeam());
+		if (unit)
+		{
+			unit->setPosition(&pos);
+			if (TheAI && TheAI->pathfinder())
+				TheAI->pathfinder()->addObjectToPathfindMap(unit);
+		}
+	};
+
+	if (wantUSA && existingUSADozers.empty())
+		spawnNearCC("AP_CoalitionUSADozer", 85.0f);
+	if (wantChina)
+		spawnNearCC("AP_CoalitionChinaDozer", 105.0f);
+	if (wantGLA)
+		spawnNearCC("AP_CoalitionGLAWorker", 125.0f);
+
+	// Extra Starting Dozer / Worker AP upgrades round-robin across unlocked factions.
+	const Int extraCount = getExtraStartingBuilderCount(player);
+	if (!desired.empty() && extraCount > 0)
+	{
+		for (Int i = 0; i < extraCount; ++i)
+			spawnNearCC(desired[static_cast<size_t>(i) % desired.size()], 145.0f + (Real)(i * 15));
+	}
+}
+
+void ArchipelagoState::reconcileCoalitionRadarAndSciences( void )
+{
+	if (!TheGameLogic || !ThePlayerList || !TheScienceStore)
+		return;
+	if (TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave())
+		return;
+	Player* player = ThePlayerList->getLocalPlayer();
+	if (!isCoalitionPlayer(player))
+		return;
+
+	// Instant AP Radar on AP_CoalitionCommandCenter (no $500 tax).
+	if (!m_coalitionRadarGranted && !player->hasRadar())
+	{
+		Bool ownsRadarUnlock = isUnitUnlocked("Upgrade_AmericaRadar") || isUnitUnlocked("Upgrade_ChinaRadar")
+			|| isUnitUnlocked("Upgrade_Radar") || isUnitUnlocked("GLAVehicleRadarVan");
+		if (ownsRadarUnlock)
+		{
+			player->addRadar(FALSE);
+			m_coalitionRadarGranted = TRUE;
+		}
+	}
+
+	// Auto-grant unit-enabling Sciences when compatible faction unlocked.
+	static const struct { const char* science; Int factionIdx; } kUnitSciences[] = {
+		{ "SCIENCE_Pathfinder", 0 },
+		{ "SCIENCE_StealthFighter", 0 },
+		{ "SCIENCE_NukeLauncher", 1 },
+		{ "SCIENCE_MarauderTank", 2 },
+		{ "SCIENCE_ScudLauncher", 2 },
+	};
+	for (size_t i = 0; i < sizeof(kUnitSciences) / sizeof(kUnitSciences[0]); ++i)
+	{
+		if (!hasUnlockedGeneralInFaction(kUnitSciences[i].factionIdx))
+			continue;
+		const ScienceType sci = TheScienceStore->getScienceFromInternalName(AsciiString(kUnitSciences[i].science));
+		if (TheScienceStore->isValidScience(sci) && !player->hasScience(sci))
+			player->grantScience(sci);
+	}
+
+	// Coalition All-Star shuffled / shuffled_optional parity: auto-grant collected equivalents.
+	if (APPromotionPolicy::isShuffled(m_promotionMode.str()))
+	{
+		static const struct { const char* coalitionSci; const char* keySubstring; } kAllStars[] = {
+			{ "SCIENCE_SpyDrone", "spydrone" },
+			{ "SCIENCE_EmergencyRepair1", "emergencyrepair1" },
+			{ "SCIENCE_EmergencyRepair2", "emergencyrepair2" },
+			{ "SCIENCE_EmergencyRepair3", "emergencyrepair3" },
+			{ "SCIENCE_ArtilleryTraining", "artillerytraining" },
+			{ "SCIENCE_CashBounty1", "cashbounty1" },
+			{ "SCIENCE_A10ThunderboltMissileStrike1", "a10thunderboltmissilestrike1" },
+			{ "SCIENCE_A10ThunderboltMissileStrike2", "a10thunderboltmissilestrike2" },
+			{ "SCIENCE_A10ThunderboltMissileStrike3", "a10thunderboltmissilestrike3" },
+			{ "SCIENCE_ArtilleryBarrage1", "artillerybarrage1" },
+			{ "SCIENCE_ArtilleryBarrage2", "artillerybarrage2" },
+			{ "SCIENCE_ArtilleryBarrage3", "artillerybarrage3" },
+			{ "SCIENCE_RebelAmbush1", "rebelambush1" },
+			{ "SCIENCE_RebelAmbush2", "rebelambush2" },
+			{ "SCIENCE_RebelAmbush3", "rebelambush3" },
+			{ "SCIENCE_DaisyCutter", "daisycutter" },
+			{ "SCIENCE_EMPPulse", "emppulse" },
+			{ "SCIENCE_SneakAttack", "sneakattack" },
+		};
+		for (const auto& pk : m_receivedPromotions)
+		{
+			const std::string low = toLowerString(pk.str());
+			for (size_t i = 0; i < sizeof(kAllStars) / sizeof(kAllStars[0]); ++i)
+			{
+				if (low.find(kAllStars[i].keySubstring) != std::string::npos)
+				{
+					const ScienceType sci = TheScienceStore->getScienceFromInternalName(AsciiString(kAllStars[i].coalitionSci));
+					if (TheScienceStore->isValidScience(sci) && !player->hasScience(sci))
+						player->grantScience(sci);
+				}
+			}
+		}
+	}
+}
+
+Int ArchipelagoState::getCoalitionBaseCostOverride( const Player *player, const ThingTemplate *tmpl, Int nativeBaseCost ) const
+{
+	if (!tmpl || !isCoalitionPlayer(player))
+		return nativeBaseCost;
+	const AsciiString nm = tmpl->getName();
+	const Bool hasAirF = m_unlockedGenerals.count(GENERAL_USA_AIRFORCE) != 0;
+	const Bool hasLasr = m_unlockedGenerals.count(GENERAL_USA_LASER) != 0;
+	const Bool hasSupW = m_unlockedGenerals.count(GENERAL_USA_SUPERWEAPON) != 0;
+	const Bool hasTank = m_unlockedGenerals.count(GENERAL_CHINA_TANK) != 0;
+	const Bool hasInfa = m_unlockedGenerals.count(GENERAL_CHINA_INFANTRY) != 0;
+	const Bool hasNuke = m_unlockedGenerals.count(GENERAL_CHINA_NUKE) != 0;
+	const Bool hasToxn = m_unlockedGenerals.count(GENERAL_GLA_TOXIN) != 0;
+	const Bool hasDemo = m_unlockedGenerals.count(GENERAL_GLA_DEMOLITION) != 0;
+
+	// USA exact locked prices (with clean fallbacks when sub-general is locked)
+	if (nm.compareNoCase("AP_CoalitionCrusader") == 0) return 750;
+	if (nm.compareNoCase("Lazr_AmericaTankCrusader") == 0) return 900;
+	if (nm.compareNoCase("AirF_AmericaJetRaptor") == 0) return 1400;
+	if (nm.compareNoCase("SupW_AmericaJetAurora") == 0) return hasSupW ? 2500 : 2000;
+	if (nm.compareNoCase("SupW_AmericaPatriotBattery") == 0 || nm.compareNoCase("Lazr_AmericaPatriotBattery") == 0) return 1000;
+	if (nm.compareNoCase("SupW_AmericaPowerPlant") == 0) return hasSupW ? 800 : 1000;
+	if (nm.endsWithNoCase("AmericaVehicleAvenger")) return hasLasr ? 1500 : 2000;
+	if (nm.endsWithNoCase("AmericaVehicleComanche")) return hasAirF ? 1200 : 1500;
+	if (nm.endsWithNoCase("AmericaParticleCannonUplink")) return hasSupW ? 3500 : 5000;
+
+	// China exact locked Chimera prices
+	if (nm.compareNoCase("AP_CoalitionBattleMaster") == 0) return (hasTank && hasNuke) ? 1000 : (hasNuke ? 900 : 800);
+	if (nm.compareNoCase("AP_CoalitionOverlord") == 0) return (hasTank && hasNuke) ? 2400 : 2000;
+	if (nm.compareNoCase("AP_CoalitionHelix") == 0) return (hasInfa && hasNuke) ? 1800 : (hasInfa ? 1750 : 1500);
+	if (nm.endsWithNoCase("ChinaNuclearMissileLauncher")) return 5000;
+
+	// GLA exact locked Chimera prices (zero defense surcharge!)
+	if (nm.compareNoCase("AP_CoalitionTunnel") == 0) return 800;
+	if (nm.compareNoCase("AP_CoalitionStinger") == 0) return 900;
+	if (nm.compareNoCase("AP_CoalitionSCUD") == 0) return (hasToxn && hasDemo) ? 1350 : 1200;
+	if (nm.endsWithNoCase("GLAScudStorm")) return 5000;
+	if (hasToxn && hasDemo && (nm.endsWithNoCase("GLATankScorpion") || nm.endsWithNoCase("GLATankMarauder") || nm.endsWithNoCase("GLAVehicleRocketBuggy")))
+		return nativeBaseCost + 100;
+
+	return nativeBaseCost;
+}
+
+Bool ArchipelagoState::isCoalitionSuperweaponCapped( const Player *player, const ThingTemplate *tmpl ) const
+{
+	if (!player || !tmpl || !isCoalitionPlayer(player) || !TheGameLogic)
+		return FALSE;
+	const AsciiString nm = tmpl->getName();
+	Int swSlot = -1;
+	Int maxAllowed = 99;
+	if (nm.endsWithNoCase("ParticleCannonUplink"))
+	{
+		swSlot = APBossEncounterLogic::BOSS_SEAL_PARTICLE;
+		maxAllowed = APBossEncounterLogic::superweaponCapForCoalition(swSlot, m_unlockedGenerals.count(GENERAL_USA_SUPERWEAPON) != 0);
+	}
+	else if (nm.endsWithNoCase("NuclearMissileLauncher"))
+	{
+		swSlot = APBossEncounterLogic::BOSS_SEAL_NUKE;
+		maxAllowed = APBossEncounterLogic::superweaponCapForCoalition(swSlot, m_unlockedGenerals.count(GENERAL_CHINA_NUKE) != 0);
+	}
+	else if (nm.endsWithNoCase("GLAScudStorm") || nm.endsWithNoCase("ScudStorm"))
+	{
+		swSlot = APBossEncounterLogic::BOSS_SEAL_SCUD;
+		maxAllowed = APBossEncounterLogic::superweaponCapForCoalition(swSlot, false);
+	}
+	else
+	{
+		return FALSE;
+	}
+
+	Int owned = 0;
+	for (Object* obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject())
+	{
+		if (obj->isEffectivelyDead() || obj->getControllingPlayer() != player || !obj->getTemplate())
+			continue;
+		const AsciiString onm = obj->getTemplate()->getName();
+		if (swSlot == APBossEncounterLogic::BOSS_SEAL_PARTICLE && onm.endsWithNoCase("ParticleCannonUplink")) ++owned;
+		else if (swSlot == APBossEncounterLogic::BOSS_SEAL_NUKE && onm.endsWithNoCase("NuclearMissileLauncher")) ++owned;
+		else if (swSlot == APBossEncounterLogic::BOSS_SEAL_SCUD && (onm.endsWithNoCase("GLAScudStorm") || onm.endsWithNoCase("ScudStorm"))) ++owned;
+	}
+	return owned >= maxAllowed;
+}
+
+Bool ArchipelagoState::isCoalitionCommandBlocked( const Player *player, const Object *obj, const AsciiString &commandName ) const
+{
+	if (!isCoalitionPlayer(player))
+		return FALSE;
+	// GLA Fake Structures Page-2 drawer visible only when Stealth or Demo general is unlocked.
+	if (commandName.compareNoCase("AP_Command_GLAFakePage2") == 0)
+		return (m_unlockedGenerals.count(GENERAL_GLA_STEALTH) == 0 && m_unlockedGenerals.count(GENERAL_GLA_DEMOLITION) == 0);
+	// Block unowned-faction All-Star Promotion Purchase buttons on Coalition tree.
+	if (startsWithNoCase(commandName, "Command_PurchaseScience"))
+	{
+		const Int fac = coalitionScienceFaction(commandName.str());
+		if (fac >= 0 && !hasUnlockedGeneralInFaction(fac))
+			return TRUE;
+	}
+	// Disable Sell on the player's last living Coalition Command Center so they can't softlock.
+	if (commandName.compareNoCase("Command_Sell") == 0 && obj && obj->isKindOf(KINDOF_COMMANDCENTER) && TheGameLogic)
+	{
+		Int ccCount = 0;
+		for (Object* cand = TheGameLogic->getFirstObject(); cand != NULL; cand = cand->getNextObject())
+		{
+			if (!cand->isEffectivelyDead() && cand->getControllingPlayer() == player && cand->isKindOf(KINDOF_COMMANDCENTER))
+				++ccCount;
+		}
+		if (ccCount <= 1)
+			return TRUE;
+	}
+	return FALSE;
 }

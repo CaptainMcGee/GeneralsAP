@@ -91,8 +91,8 @@ class Wave3BossZeroCampsTests(unittest.TestCase):
         fc.validate_bundle(self.bundle)
         self.assertEqual(len(self.bundle["camps"]), 82)
         self.assertEqual(self.bundle["validation"]["campCount"], 82)
-        self.assertEqual(self.bundle["validation"]["techBuildingCount"], 46)
-        self.assertEqual(len(self.bundle["techBuildings"]), 46)
+        self.assertEqual(self.bundle["validation"]["techBuildingCount"], 37)
+        self.assertEqual(len(self.bundle["techBuildings"]), 37)
 
         expected_camps_by_map = {
             "air_force": 12,
@@ -109,8 +109,8 @@ class Wave3BossZeroCampsTests(unittest.TestCase):
             for mk in const.MAP_SLOTS
         }
         self.assertEqual(actual_camps_by_map, expected_camps_by_map)
-        self.assertEqual(sum(1 for tb in self.bundle["techBuildings"] if tb["mapKey"] == "boss"), 9)
-        self.assertEqual(len(self.bundle["maps"]["boss"]["capturedBuildings"]), 9)
+        self.assertEqual(sum(1 for tb in self.bundle["techBuildings"] if tb["mapKey"] == "boss"), 0)
+        self.assertEqual(len(self.bundle["maps"]["boss"]["capturedBuildings"]), 0)
 
         # Authored clusters / access rules omit Boss camps while identityRegistry keeps reserved Boss slots
         src = self.bundle["authoredSource"]
@@ -122,7 +122,7 @@ class Wave3BossZeroCampsTests(unittest.TestCase):
         res_locs = foundry_pkg.reserved_locations(self.bundle)
         self.assertIn("Cluster Clear - Boss General c00", res_locs)
         self.assertIn("Cluster Unit - Boss General c00 u01", res_locs)
-        self.assertIn("Captured Building - Boss General b009", res_locs)
+        self.assertNotIn("Captured Building - Boss General b009", res_locs)
 
         # Verify v3 tightened radii (165 / 285 / 385) and 5..8 explicit unit roots across all 82 camps
         for camp in self.bundle["camps"]:
@@ -277,11 +277,11 @@ class Wave3BossZeroCampsTests(unittest.TestCase):
             for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin", "boss")
         }
 
-        # 1) Boss: 0 camps, 9 Tech Buildings
+        # 1) Boss: 0 camps, 0 AP Tech Buildings (Pure Finale Mode)
         self.assertTrue(by_map_summary["boss"]["disabled"])
         self.assertEqual(by_map_summary["boss"]["campCount"], 0)
         self.assertEqual(len(by_map_camps["boss"]), 0)
-        self.assertEqual(len(by_map_tech["boss"]), 9)
+        self.assertEqual(len(by_map_tech["boss"]), 0)
 
         # 2) Stealth: 5 hold-tier Tech Buildings, >= 508u radial clearance, 0 Hard blockers,
         #    b001 FREE, b002-b003 0 Med/Hard blockers
@@ -414,18 +414,17 @@ class Wave3BossZeroCampsTests(unittest.TestCase):
                 last_slot_data = sd
                 loc_ids = set(rec["_parity_payload"]["allLocIds"])
 
-                # Boss has 0 clusters, 9 capturedBuildings, and active mission.boss.victory goal metadata
+                # Boss Pure Finale Mode: 0 clusters, 0 capturedBuildings, and active mission.boss.victory goal metadata
                 self.assertEqual(sd["maps"]["boss"]["clusters"], [])
-                self.assertEqual(len(sd["maps"]["boss"]["capturedBuildings"]), 9)
+                self.assertEqual(sd["maps"]["boss"]["capturedBuildings"], [])
                 self.assertEqual(
                     sd["maps"]["boss"]["missionVictory"],
                     {"apLocationId": 270000007, "runtimeKey": "mission.boss.victory"},
                 )
                 # Zero Boss camp location IDs (270080000..270089999) in MultiWorld fillable locations
                 self.assertFalse(any(270080000 <= lid < 270090000 for lid in loc_ids))
-                # All 9 Boss Tech Building location IDs (270093501..270093509) ARE active fillable locations
-                for b_idx in range(1, 10):
-                    self.assertIn(270093500 + b_idx, loc_ids)
+                # Zero Boss Tech Building location IDs (270093501..270093599) in MultiWorld fillable locations
+                self.assertFalse(any(270093500 <= lid < 270094000 for lid in loc_ids))
                 # All 7 main maps have exact expectedMainCamps
                 for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin"):
                     self.assertEqual(len(sd["maps"][mk]["clusters"]), cfg["expectedMainCamps"])
@@ -486,11 +485,13 @@ class Wave3BossZeroCampsTests(unittest.TestCase):
                 lmap = json.loads((ap_dir / "Logic-Map-State.json").read_text(encoding="utf-8"))
                 boss_lmap = lmap["maps"]["boss"]
                 self.assertEqual(boss_lmap["camps"], [])
-                self.assertEqual(len(boss_lmap["techBuildings"]), 9)
-                self.assertEqual(boss_lmap["counts"]["total"], 9)
+                self.assertEqual(boss_lmap["techBuildings"], [])
+                self.assertEqual(boss_lmap["counts"]["total"], 0)
                 self.assertTrue(boss_lmap["entryAllowed"])
+                self.assertTrue(boss_lmap["coalitionRoute"]["entryAllowed"])
+                self.assertTrue(boss_lmap["coalitionRoute"]["win"])
+                self.assertGreaterEqual(len(boss_lmap["coalitionRoute"]["pillars"]), 2)
                 self.assertTrue(any(r["entryAllowed"] and r["win"] for r in boss_lmap["routes"].values()))
-                self.assertGreater(boss_lmap["counts"]["inLogic"], 0)
 
             # Verify C++ & C# source-level slot validators & UI guards
             cpp_val = (

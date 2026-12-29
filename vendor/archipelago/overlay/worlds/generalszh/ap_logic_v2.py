@@ -953,10 +953,184 @@ def camp_access(world, bundle: dict, camp: dict, state, *, routes=None, native_s
     return False
 
 
+def explain_coalition_boss(
+    world,
+    bundle: dict,
+    state,
+    *,
+    routes=None,
+    comfort_override: str | None = None,
+) -> dict:
+    """Evaluate Coalition Union Boss Logic v2 across all unlocked legal generals, with per-capability attribution."""
+    from .reward_pool import selected_policy
+    from .rules import foundry_routes, medals_required_for_boss
+
+    policy = selected_policy(world)
+    scope = world.scope_policy() if hasattr(world, "scope_policy") else None
+    comfort = (
+        comfort_override
+        if comfort_override in ("standard", "tight", "comfortable")
+        else comfort_mode(world)
+    )
+    pmode = promotion_mode(world)
+    sig = _state_sig(state, world.player)
+
+    active_routes = (
+        foundry_routes(world, state, map_key="boss")
+        if routes is None
+        else list(routes)
+    )
+    # Keep only legal routes with valid general keys, sorted for deterministic attribution.
+    # For Coalition Union, unlocked generals govern capability union; entryAllowed additionally checks medal gate.
+    unlocked_by_key: dict[str, Route] = {}
+    for route in active_routes:
+        gen = _route_general_key(route)
+        if gen and native_general_can_enter("boss", gen):
+            unlocked_by_key[gen] = route
+    unlocked_gens = sorted(unlocked_by_key.keys())
+
+    medals_needed = medals_required_for_boss(world)
+    owned_medals = sum(1 for m in VICTORY_MEDAL_ITEM_NAMES.values() if state.has(m, world.player))
+    entry_allowed = bool(owned_medals >= medals_needed and len(unlocked_gens) >= 1)
+
+    cash = _effective_cash(policy, state.count, world.player)
+    hold_credit = max(
+        (
+            _hold_economy_credit(
+                policy, state.count, ap_state_has(state), world.player, "boss",
+                stage="hold", route=unlocked_by_key[g], scope_policy=scope,
+            )
+            for g in unlocked_gens
+        ),
+        default=0,
+    )
+    win_credit = max(
+        (
+            _hold_economy_credit(
+                policy, state.count, ap_state_has(state), world.player, "boss",
+                stage="win", route=unlocked_by_key[g], scope_policy=scope,
+            )
+            for g in unlocked_gens
+        ),
+        default=0,
+    )
+    hold_cash = cash + hold_credit
+    win_cash = cash + win_credit
+
+    cap_keys_hold = (
+        ("lethalUnit", "hasLethalUnit"),
+        ("antiHeavyArmor", "hasAntiHeavyArmor"),
+        ("antiInfLight", "hasAntiInfLight"),
+        ("heavyAA", "hasHeavyAA"),
+        ("antiArty", "hasAntiArty"),
+        ("baseDetect", "hasBaseDetect"),
+        ("baseDefenses", "hasBaseDefenses"),
+        ("secondaryIncome", "hasSecondaryIncome"),
+    )
+    cap_keys_win = (
+        ("techTier", "hasTechTier"),
+        ("mobileDetect", "hasMobileDetect"),
+        ("secondaryIncomeWin", "hasSecondaryIncome"),
+    )
+    attribution: dict[str, list[str]] = {k: [] for k, _ in cap_keys_hold}
+    for k, _ in cap_keys_win:
+        attribution[k] = []
+    pillar_attr: dict[str, list[str]] = {}
+
+    for g in unlocked_gens:
+        rt = unlocked_by_key[g]
+        kit_h = buildable_kit(
+            bundle, policy, scope, ap_state_has(state), state.count, world.player, rt,
+            allow_earned_science=False, promo_mode=pmode, state_cache_key=sig,
+        )
+        kit_w = buildable_kit(
+            bundle, policy, scope, ap_state_has(state), state.count, world.player, rt,
+            allow_earned_science=True, promo_mode=pmode, state_cache_key=sig,
+        )
+        for out_k, src_k in cap_keys_hold:
+            if kit_h[src_k]:
+                attribution[out_k].append(g)
+        for out_k, src_k in cap_keys_win:
+            if kit_w[src_k]:
+                attribution[out_k].append(g)
+        for pillar in sorted(kit_w["baseBreakerPillars"]):
+            pillar_attr.setdefault(pillar, []).append(g)
+
+    pillars = sorted(pillar_attr.keys())
+    attribution["pillars"] = pillar_attr
+
+    miss_open: list[str] = []
+    o_cash = cash_floor("boss", "opening", comfort)
+    if not unlocked_gens:
+        miss_open.append("unlocked_general")
+    if cash < o_cash:
+        miss_open.append(f"cash>={o_cash}")
+    if not attribution["lethalUnit"]:
+        miss_open.append("lethal_unit")
+    ok_open = not miss_open
+
+    miss_hold: list[str] = []
+    if not ok_open:
+        miss_hold.append("opening")
+    h_cash = cash_floor("boss", "hold", comfort)
+    if hold_cash < h_cash:
+        miss_hold.append(f"cash>={h_cash}")
+    if not attribution["antiHeavyArmor"]:
+        miss_hold.append("AntiHeavyArmor")
+    if not attribution["antiInfLight"]:
+        miss_hold.append("AntiInf_Light")
+    if not attribution["heavyAA"]:
+        miss_hold.append("HeavyAA")
+    if not attribution["antiArty"]:
+        miss_hold.append("AntiArty")
+    if not attribution["baseDetect"]:
+        miss_hold.append("BaseDetect")
+    if not attribution["secondaryIncome"]:
+        miss_hold.append("SecondaryIncome")
+    if not attribution["baseDefenses"]:
+        miss_hold.append("BaseDefenses")
+    ok_hold = not miss_hold
+
+    miss_win: list[str] = []
+    if not ok_hold:
+        miss_win.append("hold")
+    w_cash = cash_floor("boss", "win", comfort)
+    if win_cash < w_cash:
+        miss_win.append(f"cash>={w_cash}")
+    if not attribution["techTier"]:
+        miss_win.append("TechTier")
+    if len(pillars) < 2:
+        miss_win.append("BaseBreaker(>=2_pillars)")
+    if not attribution["mobileDetect"]:
+        miss_win.append("MobileDetect")
+    if not attribution["secondaryIncomeWin"]:
+        miss_win.append("SecondaryIncome")
+    ok_win = not miss_win
+
+    return {
+        "legal": bool(unlocked_gens),
+        "entryAllowed": entry_allowed,
+        "unlockedGenerals": unlocked_gens,
+        "comfort": comfort,
+        "cash": cash,
+        "holdEconomyCredit": hold_credit,
+        "winEconomyCredit": win_credit,
+        "opening": ok_open,
+        "hold": ok_hold,
+        "win": ok_win,
+        "pillars": pillars,
+        "missing": {"opening": miss_open, "hold": miss_hold, "win": miss_win},
+        "attribution": attribution,
+    }
+
+
 def mission_access(world, bundle: dict, map_key: str, state, *, routes=None) -> bool:
     from .rules import foundry_routes
 
     active_routes = foundry_routes(world, state, map_key=map_key) if routes is None else routes
+    if map_key == "boss":
+        res = explain_coalition_boss(world, bundle, state, routes=active_routes)
+        return bool(res["entryAllowed"] and res["win"])
     return any(win_access(world, bundle, map_key, route, state) for route in active_routes)
 
 
@@ -1139,7 +1313,7 @@ def _count_bundle_locations_v2(
             if native_general_can_enter(mk, GENERAL_KEYS[gid])
         )
     if tech_building_checks_enabled:
-        total += len(bundle.get("techBuildings", ()))
+        total += sum(1 for tb in bundle.get("techBuildings", ()) if tb.get("mapKey") != "boss")
     for camp in bundle["camps"]:
         mk = camp["mapKey"]
         mult = (
@@ -1277,7 +1451,9 @@ def _pool_components_v2(
             and not any(u.startswith(ex + " (") for ex in _V2_EXCLUDED_UPGRADE_NAMES)
         ]
 
-    tech_capture_required = bool(tech_building_checks_enabled and bundle.get("techBuildings"))
+    tech_capture_required = bool(
+        tech_building_checks_enabled and any(tb.get("mapKey") != "boss" for tb in bundle.get("techBuildings", ()))
+    )
     prog_upgrades = [
         u for u in all_upgrades
         if u in PROGRESSION_UPGRADE_NAMES
@@ -1592,7 +1768,9 @@ def plan_pool_v2(
     trap_names = {n for n, _ in TRAP_ITEMS.values()}
     filler_names = {n for n, _ in FILLER_ITEMS.values()}
     expanded_names = {n for n, _ in EXPANDED_REWARD_ITEMS.values()}
-    tech_capture_required = bool(tech_building_checks_enabled and bundle.get("techBuildings"))
+    tech_capture_required = bool(
+        tech_building_checks_enabled and any(tb.get("mapKey") != "boss" for tb in bundle.get("techBuildings", ()))
+    )
     deprio_eco_set = {
         name
         for name in all_names

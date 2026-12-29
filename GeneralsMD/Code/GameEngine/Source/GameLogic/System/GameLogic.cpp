@@ -1198,14 +1198,26 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	if (m_gameMode == GAME_SINGLE_PLAYER && TheArchipelagoState
 		&& (!TheArchipelagoState->canEnterChallengeMap(admissionMap)||!entryGeneralAllowed))
 	{
-		DEBUG_LOG(("[Archipelago] Challenge entry refused: verified owned general, mission entry and Boss medals required"));
-		if (loadingSaveGame)
-			throw SC_INVALID_DATA; // Existing load failure handling; do not continue restoring objects.
-		m_startNewGame = FALSE;
-		setLoadingMap(FALSE);
-		clearGameData(FALSE); // No score screen or victory reporting for refused entry.
-		TheShell->showShell();
-		return;
+		const Int slotIndex = TheChallengeGameInfo ? TheChallengeGameInfo->getLocalSlotNum() : -1;
+		const GameSlot* slot = slotIndex >= 0 ? TheChallengeGameInfo->getConstSlot(slotIndex) : NULL;
+		const Int templateIndex = slot ? slot->getPlayerTemplate() : -1;
+		const PlayerTemplate* pt = (ThePlayerTemplateStore && templateIndex >= 0 && templateIndex < ThePlayerTemplateStore->getPlayerTemplateCount())
+			? ThePlayerTemplateStore->getNthPlayerTemplate(templateIndex) : NULL;
+		const Bool isCoalitionTemplate = pt && pt->getSide().compareNoCase("APCoalition") == 0;
+		const Bool coalitionBossOk = (isCoalitionTemplate || loadingSaveGame)
+			&& APMapNames::matches("boss", APMapNames::leafFromPath(admissionMap.str()).c_str())
+			&& TheArchipelagoState->canEnterBossAsCoalition();
+		if (!coalitionBossOk)
+		{
+			DEBUG_LOG(("[Archipelago] Challenge entry refused: verified owned general, mission entry and Boss medals required"));
+			if (loadingSaveGame)
+				throw SC_INVALID_DATA; // Existing load failure handling; do not continue restoring objects.
+			m_startNewGame = FALSE;
+			setLoadingMap(FALSE);
+			clearGameData(FALSE); // No score screen or victory reporting for refused entry.
+			TheShell->showShell();
+			return;
+		}
 	}
 
 	#ifdef DUMP_PERF_STATS
@@ -1330,7 +1342,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					     ThePlayerTemplateStore && slot->getPlayerTemplate() < ThePlayerTemplateStore->getPlayerTemplateCount() )
 					{
 						const PlayerTemplate* pt = ThePlayerTemplateStore->getNthPlayerTemplate( slot->getPlayerTemplate() );
-						if ( pt && pt->getSide().str() && strstr( pt->getSide().str(), "SuperWeapon" ) != nullptr )
+						if ( pt && pt->getSide().str() && pt->getSide().compareNoCase( "APCoalition" ) == 0 )
+							swLimit = 6; // Per-type caps (3 Particle / 2 Nuke / 1 SCUD) enforced by ArchipelagoState.
+						else if ( pt && pt->getSide().str() && strstr( pt->getSide().str(), "SuperWeapon" ) != nullptr )
 							swLimit = 2;
 					}
 				}

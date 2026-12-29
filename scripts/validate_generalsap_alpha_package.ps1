@@ -466,7 +466,7 @@ function Assert-ExpectedEntries {
 
     $payloadRoot = Join-Path $PackageRoot "payload"
     Assert-DirectoryExists -Root $PackageRoot -RelativePath "payload"
-    $allowedPayloadEntries = @("Game", "Bridge", "APWorld", "Docs")
+    $allowedPayloadEntries = @("Game", "Bridge", "APWorld", "Docs", "PopTracker")
     foreach ($entry in (Get-ChildItem -LiteralPath $payloadRoot -Force)) {
         if ($allowedPayloadEntries -notcontains $entry.Name) {
             throw "Unexpected package payload entry: payload/$($entry.Name)"
@@ -597,6 +597,43 @@ function Assert-ExpectedAlphaPackage {
     elseif ($apworldPayload -eq "apworld") {
         Assert-FileExists -Root $PackageRoot -RelativePath "payload/APWorld/generalszh.apworld"
     }
+
+    if ($Manifest.payload.PSObject.Properties.Name -contains "popTrackerPath" -and $Manifest.payload.popTrackerPath) {
+        $ptRel = [string]$Manifest.payload.popTrackerPath
+        Assert-FileExists -Root $PackageRoot -RelativePath $ptRel
+        $ptZipPath = Join-PackagePath -Root $PackageRoot -RelativePath $ptRel
+        Assert-SafeZipEntries -ZipPath $ptZipPath
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $ptArchive = [System.IO.Compression.ZipFile]::OpenRead($ptZipPath)
+        try {
+            $ptEntries = @($ptArchive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+            foreach ($req in @(
+                "manifest.json",
+                "maps/maps.json",
+                "locations/locations.json",
+                "items/items.json",
+                "scripts/autotracking/location_mapping.lua",
+                "scripts/autotracking/item_mapping.lua"
+            )) {
+                if ($ptEntries -notcontains $req) {
+                    throw "Bundled PopTracker ZIP missing required entry '$req': $ptRel"
+                }
+            }
+            $ptManifestEntry = $ptArchive.Entries | Where-Object { ($_.FullName -replace '\\', '/') -eq "manifest.json" } | Select-Object -First 1
+            if ($ptManifestEntry -and (Test-Path -LiteralPath (Join-PackagePath -Root $PackageRoot -RelativePath "payload/APWorld/Foundry-Input-Binding.json") -PathType Leaf)) {
+                $reader = [System.IO.StreamReader]::new($ptManifestEntry.Open(), [System.Text.Encoding]::UTF8)
+                try { $ptManifest = $reader.ReadToEnd() | ConvertFrom-Json }
+                finally { $reader.Dispose() }
+                $bindingObj = Get-Content -LiteralPath (Join-PackagePath -Root $PackageRoot -RelativePath "payload/APWorld/Foundry-Input-Binding.json") -Raw | ConvertFrom-Json
+                if ($ptManifest.source_bundle_hash -and $bindingObj.bundleHash -and ($ptManifest.source_bundle_hash -ne $bindingObj.bundleHash)) {
+                    throw "PopTracker source_bundle_hash mismatch: tracker=$($ptManifest.source_bundle_hash) binding=$($bindingObj.bundleHash)"
+                }
+            }
+        }
+        finally {
+            $ptArchive.Dispose()
+        }
+    }
 }
 
 function Assert-BoundFileHash {
@@ -669,7 +706,12 @@ function Assert-FoundryBinding {
                 'Data/Archipelago/UI/Maps/map_geometry.json',
                 'Data/INI/MappedImages/HandCreated/zz_ArchipelagoLock.ini',
                 'Data/INI/MappedImages/HandCreated/zz_ArchipelagoMaps.ini',
-                'Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini')) {
+                'Data/INI/WindowTransitions/zz_ArchipelagoTransitions.ini',
+                'Data/INI/PlayerTemplate/zz_APCoalitionPlayerTemplate.ini',
+                'Data/INI/ControlBarScheme/zz_APCoalitionControlBarScheme.ini',
+                'Data/INI/CommandButton/zz_APCoalitionCommandButtons.ini',
+                'Data/INI/CommandSet/zz_APCoalitionCommandSets.ini',
+                'Data/INI/Object/zz_APCoalitionObjects.ini')) {
             if (-not $gameFiles.ContainsKey($name)) { throw "Player setup is missing $name" }
         }
         $receiptPath = 'payload/Docs/Native-Build-Receipt.json'

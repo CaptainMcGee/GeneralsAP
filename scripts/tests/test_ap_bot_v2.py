@@ -626,5 +626,345 @@ class TestApBotV2(unittest.TestCase):
         )
 
 
+    def test_win_threat_adaptive_defense_budget_and_hold_unchanged(self) -> None:
+        from ap_bot.config import merge_general_config
+        from ap_bot.defense import DefenseManager
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["tank"])
+        m_nuke = sweep.MAP_PROFILES["nuke"]
+        groups = {"Shared_BaseDefenses", "Shared_WarFactoriesArmsDealers"}
+        notes: list[str] = []
+
+        # Early Win-mode nuke keeps lean core (3/2), then scales to (5/3) once economy/army is online.
+        dm_nuke = DefenseManager(g, m_nuke, groups, "win_sw", map_key="nuke")
+        base_ctx = {
+            "frame": 3000,
+            "cash": 3000,
+            "idle_builders": 2,
+            "cc_cnt": 1,
+            "base_anchor": (307.0, 320.0),
+            "all_structs": {"Tank_ChinaBarracks": 1, "Tank_ChinaWarFactory": 1, "Tank_ChinaGattlingCannon": 3, "Tank_ChinaBunker": 2},
+            "done_structs": {"Tank_ChinaBarracks": 1, "Tank_ChinaWarFactory": 1, "Tank_ChinaGattlingCannon": 3, "Tank_ChinaBunker": 2},
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "supply_income": 5000,
+            "alt_done": False,
+            "mobile_combat_cnt": 4,
+            "wave_u": 0,
+            "note": notes.append,
+        }
+        # Early frame < 7200: capped at 3 AA / 2 Sec -> no extra turret yet.
+        self.assertIsNone(dm_nuke.maybe_build_defense(base_ctx))
+
+        # Mid/late frame >= 7200 with economy online: scales up to 5 AA / 3 Sec.
+        late_ctx = dict(base_ctx, frame=8400, alt_done=True, supply_income=26000, mobile_combat_cnt=12)
+        act_aa4 = dm_nuke.maybe_build_defense(late_ctx)
+        self.assertIsNotNone(act_aa4)
+        self.assertEqual(act_aa4["template"], "Tank_ChinaGattlingCannon")
+        # Offset rotates when a prior placement retry did not increase live count.
+        pos1 = act_aa4["pos"]
+        late_ctx_retry = dict(late_ctx, frame=8800, cash=3000, idle_builders=2)
+        act_retry = dm_nuke.maybe_build_defense(late_ctx_retry)
+        self.assertIsNotNone(act_retry)
+        self.assertNotEqual(act_retry["pos"], pos1)
+
+        # Stealth map scales up to 5 AA / 4 Sec and gets early 4/3 protection.
+        dm_stealth = DefenseManager(g, sweep.MAP_PROFILES["stealth"], groups, "win_full", map_key="stealth")
+        early_st = dict(base_ctx, frame=3000, base_anchor=(2516.0, 579.0))
+        act_st = dm_stealth.maybe_build_defense(early_st)
+        self.assertIsNotNone(act_st)
+        self.assertEqual(act_st["template"], "Tank_ChinaGattlingCannon")
+
+        # Hold mode behavior stays unchanged (5 AA / 2 Sec before 9000f).
+        dm_hold = DefenseManager(g, m_nuke, groups, "hold_combined", map_key="nuke")
+        hold_ctx = dict(base_ctx, frame=3000, all_structs={"Tank_ChinaBarracks": 1, "Tank_ChinaWarFactory": 1, "Tank_ChinaGattlingCannon": 5, "Tank_ChinaBunker": 2})
+        self.assertIsNone(dm_hold.maybe_build_defense(hold_ctx))
+
+    def test_win_stealth_detector_escort_and_anti_defense_siege_composition(self) -> None:
+        from ap_bot.army import ArmyManager
+        from ap_bot.config import merge_general_config
+        from ap_bot.tactics import TacticsManager
+
+        groups = {"Shared_Tanks", "Shared_Artillery", "Shared_WarFactoriesArmsDealers", "Shared_MachineGunVehicles", "Upgrade_Radar"}
+        notes: list[str] = []
+
+        # GLA on stealth map in Win mode trains up to 2 Radar Vans (1 home + 1 escort) then stops.
+        g_gla = merge_general_config(sweep.GENERAL_PROFILES["toxin"])
+        army_gla = ArmyManager(g_gla, sweep.MAP_PROFILES["stealth"], groups, "win_sw", "free-v3", map_key="stealth")
+        ctx_gla = {
+            "frame": 6000,
+            "cash": 3000,
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "done_structs": {"Chem_GLAArmsDealer": 1, "Chem_GLAPalace": 1, "Chem_GLABarracks": 1},
+            "army_tmpls": {"Chem_GLAVehicleQuadCannon": 2, "Chem_GLAVehicleRadarVan": 1},
+            "garrisoned_inf_cnt": 0,
+            "note": notes.append,
+        }
+        det_act = army_gla.maybe_produce_ground(ctx_gla)
+        self.assertIsNotNone(det_act)
+        self.assertEqual(det_act["template"], "Chem_GLAVehicleRadarVan")
+
+        ctx_gla["frame"] = 6300
+        ctx_gla["cash"] = 3000
+        ctx_gla["army_tmpls"]["Chem_GLAVehicleRadarVan"] = 2
+        no_spam = army_gla.maybe_produce_ground(ctx_gla)
+        self.assertIsNotNone(no_spam)
+        self.assertNotEqual(no_spam["template"], "Chem_GLAVehicleRadarVan")
+
+        # Tactics waits to launch ground push on stealth map until detector is alive (before 19800f).
+        tm_st = TacticsManager(g_gla, sweep.MAP_PROFILES["stealth"], "stealth", groups, "win_full")
+        p_ctx = {
+            "frame": 12000,
+            "wave_u": 0,
+            "army_cnt": 20,
+            "army_cost": 16000,
+            "mobile_combat_cnt": 20,
+            "mobile_combat_cost": 16000,
+            "garrisoned_inf_cnt": 0,
+            "detector_alive": 0,
+            "strat_done": True,
+            "ground_siege_cnt": 3,
+            "visible_enemy": [],
+            "base_anchor": (2516.0, 579.0),
+            "cc_cnt": 1,
+            "note": notes.append,
+        }
+        self.assertIsNone(tm_st.maybe_push_or_ferry(p_ctx))
+        p_ctx["detector_alive"] = 1
+        push_act = tm_st.maybe_push_or_ferry(p_ctx)
+        self.assertIsNotNone(push_act)
+        self.assertTrue(tm_st.pushing)
+
+        # China on stealth map raises minimum mobileAA (detector) floor to 3 before frontline tanks.
+        g_cn = merge_general_config(sweep.GENERAL_PROFILES["tank"])
+        army_cn = ArmyManager(g_cn, sweep.MAP_PROFILES["stealth"], groups, "win_full", "free-v3", map_key="stealth")
+        ctx_cn = {
+            "frame": 6000,
+            "cash": 3000,
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "done_structs": {"Tank_ChinaWarFactory": 1, "Tank_ChinaPropagandaCenter": 1, "Tank_ChinaBarracks": 1},
+            "army_tmpls": {"Tank_ChinaTankGattling": 2, "Tank_ChinaTankBattleMaster": 4},
+            "garrisoned_inf_cnt": 0,
+            "note": notes.append,
+        }
+        cn_aa = army_cn.maybe_produce_ground(ctx_cn)
+        self.assertIsNotNone(cn_aa)
+        self.assertEqual(cn_aa["template"], "Tank_ChinaTankGattling")
+
+    def test_win_siege_focus_finish_patience_and_long_blacklist(self) -> None:
+        from ap_bot.config import merge_general_config
+        from ap_bot.tactics import TacticsManager
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["infantry"])
+        m = sweep.MAP_PROFILES["air_force"]
+        tm = TacticsManager(g, m, "air_force", {"Shared_Tanks", "Shared_Artillery"}, "win_no_sw")
+        tm.pushing = True
+        notes: list[str] = []
+        vis = [
+            {"objectId": 272, "template": "AirF_AmericaSupplyCenter", "x": 1405.0, "y": 2098.0, "hpPct": 100.0, "shroud": "clear", "isSuperweapon": False, "isDefense": False, "isProducer": True, "countsForVictory": True},
+            {"objectId": 249, "template": "AirF_AmericaCommandCenter", "x": 1735.0, "y": 2267.0, "hpPct": 55.0, "shroud": "clear", "isSuperweapon": False, "isDefense": False, "isProducer": True, "countsForVictory": True},
+        ]
+        ctx = {
+            "frame": 20000,
+            "wave_u": 0,
+            "army_cnt": 30,
+            "army_cost": 24000,
+            "mobile_combat_cnt": 30,
+            "mobile_combat_cost": 24000,
+            "garrisoned_inf_cnt": 0,
+            "visible_enemy": vis,
+            "base_anchor": (268.0, 456.0),
+            "cc_cnt": 1,
+            "note": notes.append,
+        }
+        # Strongly favors finishing low-HP revealed CC (55% HP) with focused `attack` verb!
+        act1 = tm.maybe_push_or_ferry(ctx)
+        self.assertIsNotNone(act1)
+        self.assertEqual(tm.current_push_target_id, 249)
+        self.assertEqual(act1["verb"], "attack")
+        self.assertEqual(act1["targetObjectId"], 249)
+
+        # Wounded CC gets extended 3600f siege patience (NOT dropped at +2100f!).
+        ctx["frame"] = 22100
+        act_wait = tm.maybe_push_or_ferry(ctx)
+        self.assertIsNotNone(act_wait)
+        self.assertNotIn(249, tm.ignored_target_ids)
+        self.assertEqual(tm.current_push_target_id, 249)
+
+        # Blacklisted healthy (100% HP) target stays ignored for 7200f (prevents ping-pong).
+        ctx["frame"] = 23600
+        tm.current_push_target_id = 272
+        tm.push_target_started_frame = 20000
+        tm.push_target_best_hp = 100.0
+        act_bl = tm.maybe_push_or_ferry(ctx)
+        self.assertIsNotNone(act_bl)
+        self.assertEqual(tm.ignored_target_ids.get(272), 23600 + 7200)
+
+        # Anti-trickle reinforce gap in Win mode is 600f and requires >=12 mobile combat units.
+        tm.last_push_frame = 25000
+        tm.last_reinforce_frame = 25000
+        tm.current_push_target_id = 249
+        tm.push_target_started_frame = 25000
+        ctx["frame"] = 25400
+        ctx["mobile_combat_cnt"] = 10
+        self.assertIsNone(tm.maybe_push_or_ferry(ctx))
+        ctx["mobile_combat_cnt"] = 14
+        self.assertIsNone(tm.maybe_push_or_ferry(ctx))
+        ctx["frame"] = 25600
+        reinf = tm.maybe_push_or_ferry(ctx)
+        self.assertIsNotNone(reinf)
+        self.assertTrue(any("reinforce_push" in n for n in notes))
+
+    def test_win_secondary_economy_transition_and_offset_rotation(self) -> None:
+        from ap_bot.config import merge_general_config
+        from ap_bot.economy import EconomyManager
+
+        # 1. When home supply is running low (<=140), USA prioritizes finishing all 3 Drop Zones before SW saving.
+        g_usa = merge_general_config(sweep.GENERAL_PROFILES["superweapon"])
+        m_sw = sweep.MAP_PROFILES["superweapon"]
+        groups = {"Shared_BaseDefenses", "Shared_WarFactoriesArmsDealers", "Shared_StrategyBuildings", "Shared_AltMoneyBuildings", "Shared_Superweapons"}
+        eco = EconomyManager(g_usa, m_sw, groups, "win_sw", "free-v3")
+        notes: list[str] = []
+        ctx = {
+            "status": {
+                "hasCaptureUpgrade": True,
+                "commandCenterHpPct": 100.0,
+                "powerProduction": 40,
+                "powerConsumption": 20,
+                "hasSufficientPower": True,
+            },
+            "frame": 11000,
+            "cash": 2800,
+            "initial_cash": 13000,
+            "supply_income": 25000,
+            "home_supply_boxes": 100,
+            "cc_cnt": 1,
+            "cc_hp_pct": 100.0,
+            "builder_cnt": 2,
+            "idle_builders": 2,
+            "harvester_cnt": 2,
+            "army_cnt": 10,
+            "mobile_combat_cnt": 10,
+            "ground_siege_cnt": 0,
+            "all_structs": {
+                "SupW_AmericaCommandCenter": 1,
+                "SupW_AmericaPowerPlant": 4,
+                "SupW_AmericaSupplyCenter": 1,
+                "SupW_AmericaBarracks": 1,
+                "SupW_AmericaWarFactory": 1,
+                "SupW_AmericaStrategyCenter": 1,
+                "SupW_AmericaPatriotBattery": 3,
+                "SupW_AmericaFireBase": 1,
+                "SupW_AmericaSupplyDropZone": 2,
+            },
+            "done_structs": {
+                "SupW_AmericaCommandCenter": 1,
+                "SupW_AmericaPowerPlant": 4,
+                "SupW_AmericaSupplyCenter": 1,
+                "SupW_AmericaBarracks": 1,
+                "SupW_AmericaWarFactory": 1,
+                "SupW_AmericaStrategyCenter": 1,
+                "SupW_AmericaPatriotBattery": 3,
+                "SupW_AmericaFireBase": 1,
+                "SupW_AmericaSupplyDropZone": 2,
+            },
+            "army_tmpls": {},
+            "garrisoned_inf_cnt": 0,
+            "ungarrisoned_inf": 0,
+            "has_core_defenses": True,
+            "wave_u": 0,
+            "base_anchor": (920.0, 474.0),
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "note": notes.append,
+        }
+        act_alt3 = eco.maybe_core_infra(ctx)
+        self.assertIsNotNone(act_alt3)
+        self.assertEqual(act_alt3["template"], "SupW_AmericaSupplyDropZone")
+        self.assertEqual(ctx["save_reserve"], g_usa["altMoneyCost"])
+
+        # 2. Mid-game GLA recovery with both SupplyStash and Barracks lost rebuilds SupplyStash first
+        # and rotates offsets if rax_1 ever fails repeatedly.
+        g_gla = merge_general_config(sweep.GENERAL_PROFILES["demolition"])
+        eco_gla = EconomyManager(g_gla, m_sw, groups, "win_sw", "free-v3")
+        gla_ctx = {
+            **ctx,
+            "frame": 18000,
+            "cash": 2300,
+            "builder_cnt": 4,
+            "idle_builders": 4,
+            "all_structs": {"Demo_GLACommandCenter": 1},
+            "done_structs": {"Demo_GLACommandCenter": 1},
+        }
+        rec_act = eco_gla.maybe_core_infra(gla_ctx)
+        self.assertIsNotNone(rec_act)
+        self.assertEqual(rec_act["template"], "Demo_GLASupplyStash")
+
+        # Offset rotation on consecutive failed rax_1 builds during opening.
+        eco_rot = EconomyManager(g_gla, m_sw, groups, "win_sw", "free-v3")
+        o_ctx = {**gla_ctx, "frame": 300}
+        a1 = eco_rot.maybe_core_infra(o_ctx)
+        o_ctx["frame"] = 700
+        o_ctx["cash"] = 2300
+        o_ctx["idle_builders"] = 2
+        a2 = eco_rot.maybe_core_infra(o_ctx)
+        self.assertIsNotNone(a1)
+        self.assertIsNotNone(a2)
+        self.assertNotEqual(a1["pos"], a2["pos"])
+
+    def test_superweapon_bypasses_minor_cooldown_and_airfield_rotates_offsets(self) -> None:
+        from ap_bot.air_powers import AirAndPowersManager
+        from ap_bot.config import merge_general_config
+
+        g = merge_general_config(sweep.GENERAL_PROFILES["superweapon"])
+        m = sweep.MAP_PROFILES["superweapon"]
+        ap = AirAndPowersManager(g, m, "superweapon", {"Shared_AirFields", "Shared_BaseDefenses", "Shared_WarFactoriesArmsDealers"}, "win_sw")
+        notes: list[str] = []
+
+        # Minor power fired 30 frames ago must NOT block a ready Superweapon targeting an enemy SW!
+        ap.last_power_frame = 29970
+        vis = [
+            {"objectId": 10, "template": "SupW_AmericaPatriotBattery", "x": 2307.0, "y": 2100.0, "hpPct": 50.0, "shroud": "clear", "isSuperweapon": False, "isDefense": True, "isProducer": False, "countsForVictory": False},
+            {"objectId": 278, "template": "SupW_AmericaParticleCannonUplink", "x": 2339.0, "y": 2191.0, "hpPct": 100.0, "shroud": "clear", "isSuperweapon": True, "isDefense": False, "isProducer": False, "countsForVictory": True},
+        ]
+        p_ctx = {
+            "frame": 30000,
+            "ready_powers": {"SupW_SuperweaponParticleUplinkCannon", "SuperweaponA10ThunderboltMissileStrike"},
+            "visible_enemy": vis,
+            "note": notes.append,
+        }
+        sw_act = ap.maybe_fire_offensive_power(p_ctx)
+        self.assertIsNotNone(sw_act)
+        self.assertEqual(sw_act["specialPower"], "SupW_SuperweaponParticleUplinkCannon")
+        self.assertEqual(sw_act["pos"], {"x": 2339.0, "y": 2191.0})
+        self.assertEqual(ap.current_sw_target_id, 278)
+
+        # Airfield retries rotate placement offsets instead of retrying (-100, 220) endlessly.
+        af_ctx = {
+            "frame": 15000,
+            "cash": 3000,
+            "idle_builders": 2,
+            "cc_cnt": 1,
+            "army_cnt": 12,
+            "has_core_defenses": True,
+            "all_structs": {"SupW_AmericaSupplyCenter": 1, "SupW_AmericaWarFactory": 1},
+            "done_structs": {"SupW_AmericaSupplyCenter": 1, "SupW_AmericaWarFactory": 1},
+            "emergency_reserve": 0,
+            "save_reserve": 0,
+            "base_anchor": (920.0, 474.0),
+            "note": notes.append,
+        }
+        af1 = ap.maybe_build_airfield(af_ctx)
+        af_ctx["frame"] = 15600
+        af_ctx["cash"] = 3000
+        af_ctx["idle_builders"] = 2
+        af2 = ap.maybe_build_airfield(af_ctx)
+        self.assertIsNotNone(af1)
+        self.assertIsNotNone(af2)
+        self.assertNotEqual(af1["pos"], af2["pos"])
+
+
 if __name__ == "__main__":
     unittest.main()

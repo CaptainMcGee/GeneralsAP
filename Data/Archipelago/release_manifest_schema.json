@@ -152,6 +152,9 @@
         "apworldPayload": {
           "type": "string",
           "enum": ["folder", "apworld"]
+        },
+        "popTrackerPath": {
+          "type": ["string", "null"]
         }
       }
     }

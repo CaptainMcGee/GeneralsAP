@@ -22,6 +22,7 @@
 #include "Common/STLTypedefs.h"
 #include "Common/SubsystemInterface.h"
 #include "GameLogic/ArchipelagoSlotData.h"
+#include "GameLogic/APBossEncounter.h"
 
 #include <map>
 #include <set>
@@ -191,6 +192,15 @@ public:
 	Bool canEnterChallengeMap( const AsciiString& mapPath ) const;
 	const ArchipelagoSlotData* getMissionSelectionSlotData( void ) const;
 	Bool beginChallengeMissionSelection( const AsciiString& mapKey );
+	Bool canEnterBossAsCoalition( void ) const;
+	Bool beginBossCoalitionLaunch( void );
+	Bool isCoalitionPlayer( const Player *player ) const;
+	Int getCoalitionBaseCostOverride( const Player *player, const ThingTemplate *tmpl, Int nativeBaseCost ) const;
+	Bool isCoalitionSuperweaponCapped( const Player *player, const ThingTemplate *tmpl ) const;
+	Bool isCoalitionCommandBlocked( const Player *player, const Object *obj, const AsciiString &commandName ) const;
+	Bool hasUnlockedGeneralInFaction( Int factionIdx ) const;
+	APBossEncounter& getBossEncounter( void ) { return m_bossEncounter; }
+	const APBossEncounter& getBossEncounter( void ) const { return m_bossEncounter; }
 	Bool hasPendingChallengeMissionSelection( void ) const { return m_pendingChallengeMapKey.isNotEmpty(); }
 	const ArchipelagoSlotMap* getPendingChallengeMission( void ) const;
 	void cancelChallengeMissionSelection( void );
@@ -201,7 +211,7 @@ public:
 	void notifyFillerCrate( Bool isCash, Int totalAmount, Int crateCount );
 	void notifyTrapActivated( Int trapKind, Int durationSeconds, Int slowdownPercent );
 	void pingLocalBaseRadar( Int radarEventType, Real durationSec );
-	void playAPEvacue( Int evaMessage );
+	void playAPEvacue( Int evaMessage, Bool bypassThrottle = FALSE );
 	void dumpDebugState( void ) const;
 	AsciiString getSaveFilePath( void ) const;
 	AsciiString getBridgeDirectoryPath( void ) const;
@@ -219,6 +229,10 @@ private:
 	void reconcileStartingMoney( void );
 	void deployStartingReinforcements( void );
 	void deployExtraStartingBuilders( void );
+	void deployBossCoalitionStart( void );
+	void reconcileCoalitionRadarAndSciences( void );
+	Bool coalitionMatchesGeneral( const Player *player, Int generalIndex ) const;
+	Bool coalitionHasSelectedRewardGeneral( const Player *player ) const;
 	void reconcileFillerRewards( void );
 	void rebuildCapturedBuildingStateJson( void );
 	void parseCapturedBuildingStateJson( const std::string &rawJson );
@@ -349,6 +363,11 @@ private:
 	AsciiString m_lastUnlockSource;
 	AsciiString m_pendingChallengeMapKey;
 	AsciiString m_pendingChallengeSeed, m_pendingChallengeSlot, m_pendingChallengeSourceHash;
+	APBossEncounter m_bossEncounter;
+	Bool m_bossUnlockAnnounced = FALSE;
+	Bool m_coalitionStartDeployed = FALSE;
+	Bool m_coalitionRadarGranted = FALSE;
+	Bool m_bossEncounterLoaded = FALSE;
 };
 
 extern ArchipelagoState *TheArchipelagoState;

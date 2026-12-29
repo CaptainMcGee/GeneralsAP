@@ -626,6 +626,32 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		//---------------------------------------------------------------------------------------------
 		case GUI_COMMAND_STOP:
 		{
+#if defined(RTS_ZEROHOUR)
+			if (commandButton && TheInGameUI && TheControlBar)
+			{
+				const AsciiString& btnName = commandButton->getName();
+				if (btnName.compareNoCase("AP_Command_GLAFakePage2") == 0
+					|| btnName.compareNoCase("AP_Command_GLAPage1") == 0)
+				{
+					const Bool toFake = (btnName.compareNoCase("AP_Command_GLAFakePage2") == 0);
+					const DrawableList* selected = TheInGameUI->getAllSelectedDrawables();
+					if (selected)
+					{
+						for (DrawableListCIt it = selected->begin(); it != selected->end(); ++it)
+						{
+							Drawable* dr = *it;
+							Object* obj = dr ? dr->getObject() : nullptr;
+							if (obj && obj->getTemplate() && obj->getTemplate()->getName().compareNoCase("AP_CoalitionGLAWorker") == 0)
+							{
+								obj->setCommandSetStringOverride(toFake ? AsciiString("AP_CoalitionGLAWorkerFakeCommandSet") : AsciiString::TheEmptyString);
+							}
+						}
+					}
+					TheControlBar->markUIDirty();
+					break;
+				}
+			}
+#endif
 			// This message always works on the currently selected team
 			TheMessageStream->appendMessage(GameMessage::MSG_DO_STOP);
 			break;

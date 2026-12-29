@@ -44,8 +44,8 @@ class MacroBotV2Controller:
         self.reached_core_defenses = False
         self.apm = ApmGovernor(max_orders_per_step=2, combat_step_frames=75, macro_step_frames=90)
         self.economy = EconomyManager(self.g, self.m, self.groups, self.mode, upgrade_mode)
-        self.defense = DefenseManager(self.g, self.m, self.groups, self.mode)
-        self.army = ArmyManager(self.g, self.m, self.groups, self.mode, upgrade_mode)
+        self.defense = DefenseManager(self.g, self.m, self.groups, self.mode, map_key=self.map_key)
+        self.army = ArmyManager(self.g, self.m, self.groups, self.mode, upgrade_mode, map_key=self.map_key)
         self.air_powers = AirAndPowersManager(
             self.g, self.m, map_key, self.groups, self.mode, promotion_mode=promotion_mode
         )
@@ -196,12 +196,31 @@ class MacroBotV2Controller:
         mobile_combat_cost = int(status.get("mobileCombatCost", int(status.get("armyTotalCost", 0))))
         builder_cnt = int(status.get("builderCount", 1 if cc_cnt > 0 else 0))
 
+        # Legal own-army stealth detector count (used for stealth-map escort discipline).
+        det_tmpls: set[str] = set()
+        if self.g.get("detector"):
+            det_tmpls.add(str(self.g["detector"]))
+        if self.g["faction"] == "usa" and self.g.get("mobileAA"):
+            det_tmpls.add(str(self.g["mobileAA"]))
+        elif self.g["faction"] == "china" and self.g.get("mobileAA"):
+            det_tmpls.add(str(self.g["mobileAA"]))
+        elif self.g["faction"] == "gla" and self.g.get("radar"):
+            det_tmpls.add(str(self.g["radar"]))
+        detector_alive = sum(int(army_tmpls.get(t, 0)) for t in det_tmpls)
+        home_supply_boxes = int(status.get("homeSupplyBoxesRemaining", -1))
+        alt_done = int(done_structs.get(self.g.get("altMoney", ""), 0)) >= 1 if self.g.get("altMoney") else False
+        strat_done = int(done_structs.get(self.g.get("strategy", ""), 0)) >= 1 if self.g.get("strategy") else False
+
         ctx: dict[str, Any] = {
             "status": status,
             "frame": frame,
             "cash": cash,
             "initial_cash": self.initial_cash_observed if self.initial_cash_observed is not None else cash,
             "supply_income": int(status.get("supplyIncomeTotal", 0)),
+            "home_supply_boxes": home_supply_boxes,
+            "alt_done": alt_done,
+            "strat_done": strat_done,
+            "detector_alive": detector_alive,
             "cc_cnt": cc_cnt,
             "cc_hp_pct": float(status.get("commandCenterHpPct", 100.0)),
             "prod_cnt": prod_cnt,
@@ -317,7 +336,7 @@ class MacroBotV2Controller:
                 parts.append(f"save=${int(ctx['save_reserve'])}")
         else:
             parts.append(f"army={ctx['army_cnt']}(mob={ctx['mobile_combat_cnt']})")
-        if ctx.get("pushing") or note.startswith(("push ", "push_hole ", "regroup_pullback ", "blacklist_stuck_target ")):
+        if ctx.get("pushing") or note.startswith(("push ", "push_hole ", "push_focus ", "regroup_pullback ", "blacklist_stuck_target ")):
             parts.append(f"push={'on' if ctx.get('pushing') else 'off'}")
         return " ".join(parts)
 

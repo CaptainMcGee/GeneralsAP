@@ -147,10 +147,10 @@ internal static class YamlPresetHelper
         };
         int trapPct = Math.Clamp(ParseInt(Get(opts, "trap_percent", "0"), 0), 0, 10);
 
-        // Empirical v3 82-camp pool location estimates (7 main maps, 0-camp Boss, 46 tech buildings).
-        // Per-unit average across v3 camps is ~6.85 units/camp (~336 at 7 camps/map, ~288 at 6, ~385 at 8, ~434 at 9).
+        // Empirical v3 82-camp pool location estimates (7 main maps, 0-camp / 0-tech Boss, 37 tech buildings).
+        // Per-unit average across v3 camps is ~6.85 units/camp (~339 at 7 camps/map, ~292 at 6, ~388 at 8, ~436 at 9).
         int mainMaps = 7;
-        int avgUnitsPerCamp7 = 339; // 393 total - 8 vic - 46 tech = 339
+        int avgUnitsPerCamp7 = 339; // 384 total - 8 vic - 37 tech = 339
         int estCampChecks;
         if (gran == "per_camp")
         {
@@ -173,7 +173,7 @@ internal static class YamlPresetHelper
         }
 
         int victoryChecks = 8;
-        int techLocs = techChecks ? 46 : 0;
+        int techLocs = techChecks ? 37 : 0;
         int pgvChecks = perGenVic ? (numGens * mainMaps - Math.Min(numGens, mainMaps)) : 0;
         int totalLocs = victoryChecks + techLocs + pgvChecks + estCampChecks;
 

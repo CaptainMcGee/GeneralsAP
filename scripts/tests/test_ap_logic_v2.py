@@ -696,6 +696,100 @@ class ApLogicV2Tests(unittest.TestCase):
         self.assertGreater(rep_ov["droppedOptionalCount"], 0)
         self.assertEqual(len(pool_ov), rep_ov["locationCount"])
 
+    def test_coalition_union_boss_passes_jointly_and_attributes_generals(self) -> None:
+        b8 = json.loads((REPO / "vendor/archipelago/overlay/worlds/generalszh/data/foundry-content.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(b8["techBuildings"]), 37)
+        self.assertEqual(sum(1 for tb in b8["techBuildings"] if tb["mapKey"] == "boss"), 0)
+
+        medals = list(self.v2.VICTORY_MEDAL_ITEM_NAMES.values())
+
+        class CoalitionFakeWorld(FakeWorld):
+            def __init__(self, bundle):
+                super().__init__(bundle, starters=(0, 6), cash=8500)
+            def scope_policy(self):
+                return {"units": "grouped", "upgrades": "shared"}
+            def mission_entry_policy(self):
+                return None
+
+        world = CoalitionFakeWorld(b8)
+        items = [
+            *medals,
+            "Shared War Factories and Arms Dealers",
+            "Shared Base Defenses",
+            "Shared Strategy Buildings",
+            "Shared Airfields",
+            "Shared Planes",
+            "Shared Helicopters",
+            "Shared Rocket Infantry",
+            "Shared Artillery",
+            "Shared Tanks",
+            "Shared Machine Gun Vehicles",
+            "Income Buildings",
+            "Superweapon Buildings",
+            "Scout Drones",
+            "Upgrade Radar",
+        ]
+        state = FakeState(items)
+        res = self.v2.explain_coalition_boss(world, b8, state)
+        self.assertTrue(res["entryAllowed"])
+        self.assertTrue(res["opening"])
+        self.assertTrue(res["hold"])
+        self.assertTrue(res["win"])
+        self.assertEqual(res["unlockedGenerals"], ["air_force", "toxin"])
+        self.assertGreaterEqual(len(res["pillars"]), 2)
+        self.assertIn("air_force", res["attribution"]["heavyAA"])
+        self.assertIn("toxin", res["attribution"]["secondaryIncome"])
+        self.assertTrue(self.v2.mission_access(world, b8, "boss", state))
+
+        # Split-general win case: neither Air Force nor Toxin passes Boss Win solo,
+        # yet Coalition Union passes Boss Win with both attributed!
+        class SplitCoalitionWorld(FakeWorld):
+            def __init__(self, bundle):
+                super().__init__(bundle, starters=(0, 6), cash=8500)
+                self.options.unit_unlock_mode.value = 3
+                self.options.upgrade_unlock_mode.value = 1
+            def scope_policy(self):
+                return {"units": "grouped_per_general", "upgrades": "per_general"}
+            def mission_entry_policy(self):
+                return None
+
+        split_world = SplitCoalitionWorld(b8)
+        split_items = [
+            *medals,
+            "Shared Airfields",
+            "Shared War Factories and Arms Dealers",
+            "Shared Strategy Buildings",
+            "Shared Base Defenses",
+            "Income Buildings",
+            "Superweapon Buildings",
+            "Upgrade Radar",
+            "Planes (Air Force General)",
+            "Helicopters (Air Force General)",
+            "Scout Drones (Air Force General)",
+            "Rocket Infantry (Air Force General)",
+            "Tanks (Toxin General)",
+            "Artillery (Toxin General)",
+        ]
+        split_state = FakeState(split_items)
+        af_solo = self.v2.explain_mission(split_world, b8, "boss", self.Route(*self.GENERAL_ROUTES["air_force"]), split_state)
+        tx_solo = self.v2.explain_mission(split_world, b8, "boss", self.Route(*self.GENERAL_ROUTES["toxin"]), split_state)
+        self.assertFalse(af_solo["win"], f"Air Force unexpectedly soloed Boss: {af_solo}")
+        self.assertFalse(tx_solo["win"], f"Toxin unexpectedly soloed Boss: {tx_solo}")
+        split_res = self.v2.explain_coalition_boss(split_world, b8, split_state)
+        self.assertTrue(split_res["entryAllowed"])
+        self.assertTrue(split_res["win"], f"Coalition Union failed split Boss Win: {split_res}")
+        self.assertIn("air_force", split_res["attribution"]["heavyAA"])
+        self.assertIn("toxin", split_res["attribution"]["antiHeavyArmor"])
+        self.assertIn("air_force", split_res["attribution"]["pillars"].get("strike_air", []))
+        self.assertIn("toxin", split_res["attribution"]["pillars"].get("siege", []))
+
+        # Missing medals -> entryAllowed False!
+        state_no_medals = FakeState([x for x in items if x not in medals])
+        res_locked = self.v2.explain_coalition_boss(world, b8, state_no_medals)
+        self.assertFalse(res_locked["entryAllowed"])
+        self.assertTrue(res_locked["win"])
+        self.assertFalse(self.v2.mission_access(world, b8, "boss", state_no_medals))
+
 
 if __name__ == "__main__":
     unittest.main()

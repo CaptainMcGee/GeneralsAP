@@ -1010,6 +1010,119 @@ internal sealed class LogicV2Evaluator
         return (ok, bestCode, bestRatio, bestAfp);
     }
 
+    public sealed class CoalitionBossEval
+    {
+        public bool Legal { get; set; }
+        public bool EntryAllowed { get; set; }
+        public List<string> UnlockedGenerals { get; } = [];
+        public string Comfort { get; set; } = "standard";
+        public int Cash { get; set; }
+        public int HoldEconomyCredit { get; set; }
+        public int WinEconomyCredit { get; set; }
+        public bool Opening { get; set; }
+        public bool Hold { get; set; }
+        public bool Win { get; set; }
+        public List<string> Pillars { get; } = [];
+        public List<string> MissingOpening { get; } = [];
+        public List<string> MissingHold { get; } = [];
+        public List<string> MissingWin { get; } = [];
+        public Dictionary<string, List<string>> Attribution { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<string>> PillarAttribution { get; } = new(StringComparer.Ordinal);
+    }
+
+    public CoalitionBossEval ExplainCoalitionBoss(SlotPolicy policy, IReadOnlyDictionary<string, int> counts, string? comfortOverride = null)
+    {
+        string comfort = comfortOverride is "standard" or "tight" or "comfortable" ? comfortOverride : policy.LogicComfort;
+        CoalitionBossEval ev = new() { Comfort = comfort };
+
+        List<string> unlockedGens = policy.EnabledGenerals
+            .Select(i => _cat.GeneralKeys[i])
+            .Where(g => NativeGeneralCanEnter("boss", g) && IsGeneralUnlocked(policy, counts, g))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(g => g, StringComparer.Ordinal)
+            .ToList();
+        ev.UnlockedGenerals.AddRange(unlockedGens);
+        ev.Legal = unlockedGens.Count > 0;
+
+        int ownedMedals = _cat.VictoryMedals.Values.Count(m => counts.GetValueOrDefault(m, 0) > 0);
+        ev.EntryAllowed = ev.Legal && ownedMedals >= policy.MedalsRequiredForBoss;
+
+        int cash = EffectiveCash(policy, counts);
+        int holdCredit = unlockedGens.Count == 0 ? 0 : unlockedGens.Max(g => HoldEconomyCredit(policy, counts, "boss", g, "hold"));
+        int winCredit = unlockedGens.Count == 0 ? 0 : unlockedGens.Max(g => HoldEconomyCredit(policy, counts, "boss", g, "win"));
+        int holdCash = cash + holdCredit;
+        int winCash = cash + winCredit;
+        ev.Cash = cash;
+        ev.HoldEconomyCredit = holdCredit;
+        ev.WinEconomyCredit = winCredit;
+
+        string[] capKeys =
+        [
+            "lethalUnit", "antiHeavyArmor", "antiInfLight", "heavyAA", "antiArty",
+            "baseDetect", "baseDefenses", "secondaryIncome",
+            "techTier", "mobileDetect", "secondaryIncomeWin",
+        ];
+        foreach (string k in capKeys) ev.Attribution[k] = [];
+
+        foreach (string g in unlockedGens)
+        {
+            KitResult kitH = BuildableKit(policy, counts, g, allowEarnedScience: false);
+            KitResult kitW = BuildableKit(policy, counts, g, allowEarnedScience: true);
+
+            if (kitH.HasLethalUnit) ev.Attribution["lethalUnit"].Add(g);
+            if (kitH.HasAntiHeavyArmor) ev.Attribution["antiHeavyArmor"].Add(g);
+            if (kitH.HasAntiInfLight) ev.Attribution["antiInfLight"].Add(g);
+            if (kitH.HasHeavyAA) ev.Attribution["heavyAA"].Add(g);
+            if (kitH.HasAntiArty) ev.Attribution["antiArty"].Add(g);
+            if (kitH.HasBaseDetect) ev.Attribution["baseDetect"].Add(g);
+            if (kitH.HasBaseDefenses) ev.Attribution["baseDefenses"].Add(g);
+            if (kitH.HasSecondaryIncome) ev.Attribution["secondaryIncome"].Add(g);
+
+            if (kitW.HasTechTier) ev.Attribution["techTier"].Add(g);
+            if (kitW.HasMobileDetect) ev.Attribution["mobileDetect"].Add(g);
+            if (kitW.HasSecondaryIncome) ev.Attribution["secondaryIncomeWin"].Add(g);
+
+            foreach (string pillar in kitW.BaseBreakerPillars.OrderBy(p => p, StringComparer.Ordinal))
+            {
+                if (!ev.PillarAttribution.TryGetValue(pillar, out List<string>? plist))
+                {
+                    plist = [];
+                    ev.PillarAttribution[pillar] = plist;
+                }
+                plist.Add(g);
+            }
+        }
+        ev.Pillars.AddRange(ev.PillarAttribution.Keys.OrderBy(p => p, StringComparer.Ordinal));
+
+        int oCash = CashFloor("boss", "opening", comfort);
+        if (unlockedGens.Count == 0) ev.MissingOpening.Add("unlocked_general");
+        if (cash < oCash) ev.MissingOpening.Add($"cash>={oCash}");
+        if (ev.Attribution["lethalUnit"].Count == 0) ev.MissingOpening.Add("lethal_unit");
+        ev.Opening = ev.MissingOpening.Count == 0;
+
+        if (!ev.Opening) ev.MissingHold.Add("opening");
+        int hCash = CashFloor("boss", "hold", comfort);
+        if (holdCash < hCash) ev.MissingHold.Add($"cash>={hCash}");
+        if (ev.Attribution["antiHeavyArmor"].Count == 0) ev.MissingHold.Add("AntiHeavyArmor");
+        if (ev.Attribution["antiInfLight"].Count == 0) ev.MissingHold.Add("AntiInf_Light");
+        if (ev.Attribution["heavyAA"].Count == 0) ev.MissingHold.Add("HeavyAA");
+        if (ev.Attribution["antiArty"].Count == 0) ev.MissingHold.Add("AntiArty");
+        if (ev.Attribution["baseDetect"].Count == 0) ev.MissingHold.Add("BaseDetect");
+        if (ev.Attribution["secondaryIncome"].Count == 0) ev.MissingHold.Add("SecondaryIncome");
+        if (ev.Attribution["baseDefenses"].Count == 0) ev.MissingHold.Add("BaseDefenses");
+        ev.Hold = ev.MissingHold.Count == 0;
+
+        if (!ev.Hold) ev.MissingWin.Add("hold");
+        int wCash = CashFloor("boss", "win", comfort);
+        if (winCash < wCash) ev.MissingWin.Add($"cash>={wCash}");
+        if (ev.Attribution["techTier"].Count == 0) ev.MissingWin.Add("TechTier");
+        if (ev.Pillars.Count < 2) ev.MissingWin.Add("BaseBreaker(>=2_pillars)");
+        if (ev.Attribution["mobileDetect"].Count == 0) ev.MissingWin.Add("MobileDetect");
+        if (ev.Attribution["secondaryIncomeWin"].Count == 0) ev.MissingWin.Add("SecondaryIncome");
+        ev.Win = ev.MissingWin.Count == 0;
+        return ev;
+    }
+
     public bool IsGeneralUnlocked(SlotPolicy policy, IReadOnlyDictionary<string, int> counts, string genKey)
     {
         int idx = Array.IndexOf(_cat.GeneralKeys, genKey);
@@ -1439,6 +1552,57 @@ internal sealed class LogicV2Evaluator
                     ["missingOpening"] = new JsonArray(ev.MissingOpening.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash)).ToArray()),
                     ["missingHold"] = new JsonArray(ev.MissingHold.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash + ev.HoldEconomyCredit)).ToArray()),
                     ["missingWin"] = new JsonArray(ev.MissingWin.Select(m => (JsonNode)FriendlyMissing(m, faction, policy, effCash + ev.WinEconomyCredit)).ToArray()),
+                };
+            }
+
+            CoalitionBossEval? coalBoss = null;
+            JsonObject? coalitionRouteJson = null;
+            if (mk == "boss")
+            {
+                coalBoss = ExplainCoalitionBoss(policy, effectiveCounts, activeComfort);
+                CoalitionBossEval coalTight = ExplainCoalitionBoss(policy, effectiveCounts, "tight");
+                bool coalTightWin = coalBoss.EntryAllowed && (activeComfort == "tight" ? coalBoss.Win : (coalBoss.Win || coalTight.Win));
+                bool coalWinHard = coalBoss.EntryAllowed && !coalBoss.Win && (coalBoss.Hold || coalTightWin);
+                anyEntryAllowed = coalBoss.EntryAllowed;
+                anySimHold = coalBoss.EntryAllowed && coalBoss.Hold;
+                anySimWin = coalBoss.EntryAllowed && coalBoss.Win;
+                anySimWinHard = coalWinHard;
+                if (whatIfActive)
+                {
+                    CoalitionBossEval coalReal = ExplainCoalitionBoss(policy, realItemCounts, activeComfort);
+                    anyRealHold = coalReal.EntryAllowed && coalReal.Hold;
+                    anyRealWin = coalReal.EntryAllowed && coalReal.Win;
+                }
+                JsonObject attrObj = new();
+                foreach (var kv in coalBoss.Attribution)
+                    attrObj[kv.Key] = new JsonArray(kv.Value.Select(g => (JsonNode)g).ToArray());
+                JsonObject pillarAttrObj = new();
+                foreach (var kv in coalBoss.PillarAttribution)
+                    pillarAttrObj[kv.Key] = new JsonArray(kv.Value.Select(g => (JsonNode)g).ToArray());
+                coalitionRouteJson = new JsonObject
+                {
+                    ["legal"] = coalBoss.Legal,
+                    ["entryAllowed"] = coalBoss.EntryAllowed,
+                    ["opening"] = coalBoss.Opening,
+                    ["hold"] = coalBoss.Hold,
+                    ["win"] = coalBoss.Win,
+                    ["winHard"] = coalWinHard,
+                    ["cash"] = coalBoss.Cash,
+                    ["holdEconomyCredit"] = coalBoss.HoldEconomyCredit,
+                    ["winEconomyCredit"] = coalBoss.WinEconomyCredit,
+                    ["unlockedGenerals"] = new JsonArray(coalBoss.UnlockedGenerals.Select(g => (JsonNode)g).ToArray()),
+                    ["pillars"] = new JsonArray(coalBoss.Pillars.Select(p => (JsonNode)p).ToArray()),
+                    ["cashFloors"] = new JsonObject
+                    {
+                        ["opening"] = CashFloor("boss", "opening", activeComfort),
+                        ["hold"] = CashFloor("boss", "hold", activeComfort),
+                        ["win"] = CashFloor("boss", "win", activeComfort),
+                    },
+                    ["missingOpening"] = new JsonArray(coalBoss.MissingOpening.Select(m => (JsonNode)FriendlyMissing(m, "USA", policy, effCash)).ToArray()),
+                    ["missingHold"] = new JsonArray(coalBoss.MissingHold.Select(m => (JsonNode)FriendlyMissing(m, "USA", policy, effCash + coalBoss.HoldEconomyCredit)).ToArray()),
+                    ["missingWin"] = new JsonArray(coalBoss.MissingWin.Select(m => (JsonNode)FriendlyMissing(m, "USA", policy, effCash + coalBoss.WinEconomyCredit)).ToArray()),
+                    ["attribution"] = attrObj,
+                    ["pillarAttribution"] = pillarAttrObj,
                 };
             }
 
@@ -2115,6 +2279,7 @@ internal sealed class LogicV2Evaluator
                     ["hinted"] = mapHinted,
                 },
                 ["routes"] = routesJson,
+                ["coalitionRoute"] = coalitionRouteJson,
                 ["camps"] = campsArr,
                 ["techBuildings"] = techBuildingsArr,
                 ["perGeneralVictories"] = perGeneralVictoriesArr,
@@ -2701,7 +2866,43 @@ internal sealed class LogicV2Evaluator
                     techOut.Add(ok);
                 }
             }
-            results.Add(new JsonObject { ["missions"] = missionsOut, ["camps"] = campsOut, ["techBuildings"] = techOut });
+            JsonObject caseOut = new() { ["missions"] = missionsOut, ["camps"] = campsOut, ["techBuildings"] = techOut };
+            if (c["coalitionBossQueries"] is JsonArray cbqArr)
+            {
+                JsonArray cbOut = new();
+                foreach (var bn in cbqArr)
+                {
+                    var bq = bn!.AsObject();
+                    string? comfortOv = bq["comfort"]?.GetValue<string>();
+                    var bev = eval.ExplainCoalitionBoss(pol, counts, comfortOv);
+                    JsonObject attrJson = new();
+                    foreach (var kv in bev.Attribution)
+                        attrJson[kv.Key] = new JsonArray(kv.Value.Select(g => (JsonNode)g).ToArray());
+                    JsonObject pAttrJson = new();
+                    foreach (var kv in bev.PillarAttribution)
+                        pAttrJson[kv.Key] = new JsonArray(kv.Value.Select(g => (JsonNode)g).ToArray());
+                    attrJson["pillars"] = pAttrJson;
+                    cbOut.Add(new JsonObject
+                    {
+                        ["legal"] = bev.Legal,
+                        ["entryAllowed"] = bev.EntryAllowed,
+                        ["unlockedGenerals"] = new JsonArray(bev.UnlockedGenerals.Select(g => (JsonNode)g).ToArray()),
+                        ["cash"] = bev.Cash,
+                        ["holdEconomyCredit"] = bev.HoldEconomyCredit,
+                        ["winEconomyCredit"] = bev.WinEconomyCredit,
+                        ["opening"] = bev.Opening,
+                        ["hold"] = bev.Hold,
+                        ["win"] = bev.Win,
+                        ["pillars"] = new JsonArray(bev.Pillars.Select(p => (JsonNode)p).ToArray()),
+                        ["missingOpening"] = new JsonArray(bev.MissingOpening.Select(x => (JsonNode)x).ToArray()),
+                        ["missingHold"] = new JsonArray(bev.MissingHold.Select(x => (JsonNode)x).ToArray()),
+                        ["missingWin"] = new JsonArray(bev.MissingWin.Select(x => (JsonNode)x).ToArray()),
+                        ["attribution"] = attrJson,
+                    });
+                }
+                caseOut["coalitionBoss"] = cbOut;
+            }
+            results.Add(caseOut);
         }
         Console.WriteLine(new JsonObject { ["hash"] = LogicV2CatalogData.Hash, ["results"] = results }.ToJsonString());
         return 0;

@@ -31,6 +31,13 @@ class EconomyManager:
         self.capture_upgrade_queued = False
         self.did_initial_dozer_order = False
         self.build_slots = 0
+        self.build_retry_idx: dict[str, int] = {}
+
+    def _pick_offset(self, key: str, ring: list[tuple[float, float]]) -> dict[str, Any]:
+        idx = self.build_retry_idx.get(key, 0)
+        self.build_retry_idx[key] = idx + 1
+        fwd, rgt = ring[idx % len(ring)]
+        return cc_offset(self.m, fwd, rgt)
 
     def _next_power_offset(self, count: int) -> dict[str, Any]:
         ring = [
@@ -180,9 +187,24 @@ class EconomyManager:
                 ctx["cash"] -= g["builderCost"]
                 ctx["note"](f"train opening worker ({g['builder']})")
                 return {"type": "build", "template": g["builder"], "softFailOnQueue": True}
-            rax_pos = cc_offset(m, -40, -180) if dock_hazard else cc_offset(m, 140, 80)
+            # Mid-game GLA recovery: if SupplyStash AND Barracks are both lost after a raid,
+            # rebuild SupplyStash first so Workers immediately resume income instead of retrying rax_1.
+            if (
+                can_build_struct
+                and supply_cnt == 0
+                and frame >= 3600
+                and (frame - self.last_supply_attempt_frame >= 240)
+                and cash >= g["supplyCost"]
+            ):
+                self.last_supply_attempt_frame = frame
+                return emit_struct(g["supply"], {"x": pdx, "y": pdy}, g["supplyCost"], "supply_main", tag="supply_main")
+            rax_ring = (
+                [(-40, -180), (-140, -120), (80, -210), (-180, 40)]
+                if dock_hazard
+                else [(140, 80), (40, -190), (-140, 140), (190, -80), (-80, 220)]
+            )
             if can_build_struct and rax_cnt == 0 and cash >= g["raxCost"]:
-                return emit_struct(g["rax"], rax_pos, g["raxCost"], "rax_1", tag="rax_1")
+                return emit_struct(g["rax"], self._pick_offset("rax_1", rax_ring), g["raxCost"], "rax_1", tag="rax_1")
             if (
                 can_build_struct
                 and supply_cnt == 0
@@ -281,10 +303,13 @@ class EconomyManager:
         # (< 90% HP), or when mobile combat force is thin (< 6) — prevents single-dock maps from
         # starving base/army rebuilds during active waves.
         save_reserve = 0
+        is_win_mode = self.mode in ("win_no_sw", "win_full", "win_sw")
         veh_combat_cnt = int(ctx.get("veh_combat_cnt", 0))
         ground_siege_cnt = int(ctx.get("ground_siege_cnt", 0))
         mobile_cnt = int(ctx.get("mobile_combat_cnt", ctx["army_cnt"]))
         cc_hp_pct = float(ctx.get("cc_hp_pct", float((ctx.get("status") or {}).get("commandCenterHpPct", 100.0))))
+        home_boxes = int(ctx.get("home_supply_boxes", -1))
+        home_supply_low = (0 <= home_boxes <= 140)
         single_dock_map = (not supply_2_eligible) and (supply_cnt <= 1)
         safe_to_save = (wave_u == 0) and (cc_hp_pct >= 90.0) and (mobile_cnt >= 6)
         if emergency_reserve == 0 and not is_hold_only and core_defenses_up and safe_to_save:
@@ -293,6 +318,7 @@ class EconomyManager:
             hacker_tmpl_m = g.get("hacker", "")
             hacker_cnt_m = int(ctx["army_tmpls"].get(hacker_tmpl_m, 0)) if hacker_tmpl_m else 0
             china_hackers_ok = (self.faction != "china") or (not hacker_tmpl_m) or (hacker_cnt_m >= 4)
+            alt_urgent = is_win_mode and (home_supply_low or (single_dock_map and frame >= 7200))
             siege_ready = (
                 ground_siege_cnt >= 2
                 or g.get("siege") == g.get("heli")
@@ -313,8 +339,8 @@ class EconomyManager:
             elif (
                 strat_done
                 and "Shared_AltMoneyBuildings" in self.groups
-                and alt_cnt < min(2, target_alt)
-                and (single_dock_map or siege_ready)
+                and alt_cnt < (target_alt if alt_urgent else min(2, target_alt))
+                and (single_dock_map or alt_urgent or siege_ready)
             ):
                 save_reserve = g["altMoneyCost"]
             elif (
@@ -322,6 +348,7 @@ class EconomyManager:
                 and "Shared_Superweapons" in self.groups
                 and sw_cnt < 1
                 and (alt_done or "Shared_AltMoneyBuildings" not in self.groups)
+                and (not (alt_urgent and alt_cnt < target_alt and "Shared_AltMoneyBuildings" in self.groups))
                 and china_hackers_ok
                 and sw_army_ready
             ):
@@ -331,6 +358,7 @@ class EconomyManager:
         ctx["save_reserve"] = save_reserve
 
         # 5. War Factory / Arms Dealer (build 1st once supply is done; defense-first gate holds tech/expansion after)
+        fac_1_ring = [(-20, 230), (120, 220), (-140, 220), (-40, -240), (160, -180)]
         if (
             can_build_struct
             and "Shared_WarFactoriesArmsDealers" in self.groups
@@ -338,7 +366,7 @@ class EconomyManager:
             and fac_cnt == 0
             and cash >= g["factoryCost"] + 100
         ):
-            return emit_struct(g["factory"], cc_offset(m, -20, 230), g["factoryCost"], "fac_1", tag="fac_1")
+            return emit_struct(g["factory"], self._pick_offset("fac_1", fac_1_ring), g["factoryCost"], "fac_1", tag="fac_1")
 
         # Defense-first gate: ensure core turrets + bunker/firebase/tunnel are placed before expansion/tech/alt money.
         if not core_defenses_up and "Shared_BaseDefenses" in self.groups:
@@ -360,6 +388,7 @@ class EconomyManager:
 
         # 7. Tech / Strategy Center / Propaganda Center / Palace
         strat_req = "Shared_BaseDefenses" if self.faction == "china" else "Shared_StrategyBuildings"
+        strat_ring = [(-140, -140), (-220, -40), (-80, -250), (-250, 90)]
         if (
             can_build_struct
             and strat_req in self.groups
@@ -367,9 +396,10 @@ class EconomyManager:
             and strat_cnt == 0
             and cash >= g["strategyCost"] + 150
         ):
-            return emit_struct(g["strategy"], cc_offset(m, -140, -140), g["strategyCost"], "strat_1", tag="strat_1")
+            return emit_struct(g["strategy"], self._pick_offset("strat_1", strat_ring), g["strategyCost"], "strat_1", tag="strat_1")
 
         # 8. Second War Factory / Arms Dealer for faster replenishment in mid/late game
+        fac_2_ring = [(-120, 310), (40, 320), (-240, 260), (140, 260)]
         if (
             can_build_struct
             and not is_hold_only
@@ -380,16 +410,19 @@ class EconomyManager:
             and wave_u == 0
             and cash >= g["factoryCost"] + 1500
         ):
-            return emit_struct(g["factory"], cc_offset(m, -120, 310), g["factoryCost"], "fac_2", tag="fac_2")
+            return emit_struct(g["factory"], self._pick_offset("fac_2", fac_2_ring), g["factoryCost"], "fac_2", tag="fac_2")
 
         # 9. Secondary Income Buildings (3 Drop Zones / 3 Black Markets / 1 Internet Center)
         if can_build_struct and "Shared_AltMoneyBuildings" in self.groups and strat_done and not is_hold_only:
             target_alt = 1 if self.faction == "china" else 3
-            pad = 150 if alt_cnt < min(2, target_alt) else 400
+            alt_urgent = is_win_mode and (home_supply_low or (single_dock_map and frame >= 7200))
+            pad = 150 if (alt_urgent or alt_cnt < min(2, target_alt)) else 400
             if alt_cnt < target_alt and cash >= g["altMoneyCost"] + pad:
-                return emit_struct(g["altMoney"], self._next_alt_offset(alt_cnt), g["altMoneyCost"], f"alt_{alt_cnt + 1}")
+                alt_ring = [(-220, 90), (-290, 140), (-220, 210), (-300, 20), (-340, -140), (-160, 260)]
+                return emit_struct(g["altMoney"], self._pick_offset(f"alt_{alt_cnt + 1}", alt_ring), g["altMoneyCost"], f"alt_{alt_cnt + 1}")
 
         # 10. Superweapon (2 Particle Cannons for USA superweapon general, 1 for others)
+        sw_ring = [(-260, -100), (-360, -180), (-310, 60), (-220, -240), (-390, -40)]
         if (
             can_build_struct
             and "Shared_Superweapons" in self.groups
@@ -399,7 +432,7 @@ class EconomyManager:
             sw_target = 2 if g["key"] == "superweapon" else 1
             pad = 150 if sw_cnt == 0 else 700
             if sw_cnt < sw_target and cash >= g["superweaponCost"] + pad:
-                return emit_struct(g["superweapon"], cc_offset(m, -260 - (sw_cnt * 100), -100 - (sw_cnt * 80)), g["superweaponCost"], f"sw_{sw_cnt + 1}", tag=f"sw_{sw_cnt + 1}")
+                return emit_struct(g["superweapon"], self._pick_offset(f"sw_{sw_cnt + 1}", sw_ring), g["superweaponCost"], f"sw_{sw_cnt + 1}", tag=f"sw_{sw_cnt + 1}")
 
         # 11. China Hackers (priority boost once InternetCenter is up so hackers print cash permanently!)
         hacker_tmpl = g.get("hacker", "")
@@ -413,9 +446,10 @@ class EconomyManager:
             and (alt_done or ctx["army_cnt"] >= 10)
         ):
             hacker_cnt = int(ctx["army_tmpls"].get(hacker_tmpl, 0))
-            target_hackers = 8 if alt_done else 3
+            target_hackers = (10 if (is_win_mode and home_supply_low) else 8) if alt_done else 3
+            h_gap = 240 if (is_win_mode and home_supply_low and alt_done) else 360
             h_pad = 150 if alt_done else 750
-            if hacker_cnt < target_hackers and cash >= g["hackerCost"] + h_pad and (frame - self.last_hacker_frame) >= 360:
+            if hacker_cnt < target_hackers and cash >= g["hackerCost"] + h_pad and (frame - self.last_hacker_frame) >= h_gap:
                 self.last_hacker_frame = frame
                 ctx["cash"] -= g["hackerCost"]
                 ctx["note"](f"train hacker #{hacker_cnt + 1}")

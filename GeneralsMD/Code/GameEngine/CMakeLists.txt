@@ -243,6 +243,8 @@ set(GAMEENGINE_SRC
     Include/GameLogic/APCampLoadout.h
     Include/GameLogic/APCampProfile.h
     Include/GameLogic/APCampSetup.h
+    Include/GameLogic/APBossEncounterLogic.h
+    Include/GameLogic/APBossEncounter.h
     Include/GameLogic/APCombatBehavior.h
     Include/GameLogic/APCombatPolicy.h
     Include/GameLogic/APFreeAddonPolicy.h
@@ -1115,6 +1117,7 @@ set(GAMEENGINE_SRC
     Source/GameLogic/Object/Weapon.cpp
     Source/GameLogic/Object/WeaponSet.cpp
     Source/GameLogic/APCampSetup.cpp
+    Source/GameLogic/APBossEncounter.cpp
     Source/GameLogic/APCombatBehavior.cpp
     Source/GameLogic/ArchipelagoSlotData.cpp
     Source/GameLogic/ArchipelagoState.cpp

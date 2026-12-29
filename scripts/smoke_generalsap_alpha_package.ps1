@@ -40,6 +40,11 @@ function New-FixtureRuntime {
     Set-Content -LiteralPath (Join-Path $runtime "Data\INI\ArchipelagoChallengeUnitProtection.ini") -Value "; fixture protection" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $runtime "Data\INI\UnlockableChecksDemo.ini") -Value "; fixture checks" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $runtime "Data\INI\MappedImages\HandCreated\zz_ArchipelagoLock.ini") -Value "; fixture image" -Encoding ASCII
+    foreach ($coalSub in @("PlayerTemplate\zz_APCoalitionPlayerTemplate.ini", "ControlBarScheme\zz_APCoalitionControlBarScheme.ini", "CommandButton\zz_APCoalitionCommandButtons.ini", "CommandSet\zz_APCoalitionCommandSets.ini", "Object\zz_APCoalitionObjects.ini")) {
+        $coalFull = Join-Path $runtime ("Data\INI\" + $coalSub)
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $coalFull) | Out-Null
+        Set-Content -LiteralPath $coalFull -Value "; fixture coalition ini" -Encoding ASCII
+    }
     return $runtime
 }
 

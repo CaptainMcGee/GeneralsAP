@@ -676,6 +676,8 @@ def build_seed_data(bundle, seed_id, slot_name, nonce, *, starter_generals=None,
         by_map_tb = {}
         for tb in bundle.get('techBuildings', ()):
             mk = tb['mapKey']
+            if mk == 'boss':
+                continue
             b_idx = int(tb['buildingIndex']) if 'buildingIndex' in tb else int(str(tb['buildingKey']).removeprefix('b'))
             pos = tb.get('position', tb)
             by_map_tb.setdefault(mk, []).append({

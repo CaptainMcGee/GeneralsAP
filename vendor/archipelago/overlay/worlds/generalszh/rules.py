@@ -294,6 +294,8 @@ def install_foundry_camp_rules(world, bundle, *, mission_gate=None, native_scien
     if tech_building_checks_enabled(world):
         for tb in bundle.get('techBuildings', ()):
             map_key = tb['mapKey']
+            if map_key == 'boss':
+                continue
             b_idx = _tech_building_index(tb)
             name = captured_building_location_name(map_key, b_idx)
             expected_id = captured_building_location_id(map_key, b_idx)

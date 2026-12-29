@@ -618,7 +618,7 @@ class Wave2TrackBParityAndPackagingTests(unittest.TestCase):
         for n_camps in (6, 7, 8, 9):
             sd = _build_slot_data(camps_per_mission=n_camps)
             self.assertEqual(len(sd["maps"]["boss"]["clusters"]), 0)
-            self.assertEqual(len(sd["maps"]["boss"]["capturedBuildings"]), 9)
+            self.assertEqual(len(sd["maps"]["boss"]["capturedBuildings"]), 0)
             for mk in ("air_force", "laser", "superweapon", "tank", "nuke", "stealth", "toxin"):
                 self.assertEqual(len(sd["maps"][mk]["clusters"]), n_camps)
 

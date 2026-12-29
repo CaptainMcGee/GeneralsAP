@@ -138,6 +138,7 @@ PREFIX_TO_FACTION = {
     "Toxin": "GLA",
     "Demo": "GLA",
     "Slth": "GLA",
+    "AP": "APCoalition",
 }
 
 
